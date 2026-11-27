@@ -245,7 +245,10 @@ def time_since(instant: datetime | None, *, now=None):
 
 def change_marker(baby) -> str:
     """Cheap ETag material: latest write and how many visible rows."""
-    rows = Event.objects.filter(baby=baby, kind__in=VISIBLE_KINDS)
+    rows = Event.objects.filter(
+        baby=baby,
+        kind__in=(*VISIBLE_KINDS, Event.Kind.SLEEP),
+    )
     latest = rows.order_by('-updated_at').values_list('updated_at', 'version').first()
     count = rows.count()
     if latest is None:

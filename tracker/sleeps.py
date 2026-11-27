@@ -1,0 +1,230 @@
+"""Active and manual sleep.
+
+One active sleep per baby. The partial unique index and the baby row lock
+both enforce that. Notes stay on the event and out of logs.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from django.core.exceptions import ValidationError
+from django.db import IntegrityError, transaction
+from django.utils import timezone
+
+from tracker.clock import ensure_aware, reject_if_too_far_future, require_key
+from tracker.extra_models import RequestKey
+from tracker.models import BabyProfile, Event
+
+logger = logging.getLogger(__name__)
+
+
+def open_sleep(baby):
+    return (
+        Event.objects.filter(
+            baby=baby,
+            kind=Event.Kind.SLEEP,
+            sleep_active=True,
+        )
+        .order_by('occurred_at')
+        .first()
+    )
+
+
+def start_sleep(
+    *,
+    actor,
+    baby,
+    occurred_at,
+    idempotency_key: str,
+    now=None,
+):
+    key = require_key(idempotency_key)
+    occurred_at = ensure_aware(occurred_at, 'occurred_at')
+    now = now or timezone.now()
+    reject_if_too_far_future(occurred_at, now=now)
+    try:
+        with transaction.atomic():
+            _lock_baby(baby)
+            prior = _replay(actor, key)
+            if prior is not None:
+                return prior.event, True
+            existing = open_sleep(baby)
+            if existing is not None:
+                _remember(actor, key, 'start', existing)
+                return existing, False
+            event = Event(
+                baby=baby,
+                kind=Event.Kind.SLEEP,
+                occurred_at=occurred_at,
+                recorded_at=now,
+                sleep_active=True,
+                archive=_archive(occurred_at, None),
+            )
+            event.save(actor=actor)
+            _remember(actor, key, 'start', event)
+            return event, False
+    except IntegrityError:
+        prior = _replay(actor, key)
+        if prior is not None:
+            return prior.event, True
+        existing = open_sleep(baby)
+        if existing is not None:
+            return existing, False
+        raise
+
+
+def stop_sleep(
+    *,
+    actor,
+    baby,
+    idempotency_key: str,
+    expected_version: int | None,
+    now=None,
+):
+    key = require_key(idempotency_key)
+    now = now or timezone.now()
+    with transaction.atomic():
+        _lock_baby(baby)
+        prior = _replay(actor, key)
+        if prior is not None:
+            return prior.event, True
+        event = open_sleep(baby)
+        if event is None:
+            raise ValidationError('There is no active sleep.')
+        _check_version(event, expected_version)
+        _apply(event, event.occurred_at, now, event.notes)
+        event.save(actor=actor, expected_version=event.version)
+        _remember(actor, key, 'stop', event)
+        event.refresh_from_db()
+        return event, False
+
+
+def save_sleep(
+    *,
+    actor,
+    baby,
+    occurred_at,
+    ended_at,
+    notes: str,
+    idempotency_key: str,
+    expected_version: int | None = None,
+    event_id=None,
+    now=None,
+):
+    """Create a nap, or update the one already started or stopped."""
+    key = require_key(idempotency_key)
+    occurred_at = ensure_aware(occurred_at, 'occurred_at')
+    now = now or timezone.now()
+    reject_if_too_far_future(occurred_at, now=now)
+    notes = _notes(notes)
+    if ended_at is not None:
+        ended_at = ensure_aware(ended_at, 'ended_at')
+        reject_if_too_far_future(ended_at, now=now, field='ended_at')
+        if ended_at < occurred_at:
+            raise ValidationError({'ended_at': 'End is before the start.'})
+    try:
+        with transaction.atomic():
+            _lock_baby(baby)
+            prior = _replay(actor, key)
+            if prior is not None:
+                return prior.event, True
+            event = _event_for_save(baby, event_id)
+            if event is None:
+                if ended_at is None and open_sleep(baby) is not None:
+                    raise ValidationError('A sleep is already running.')
+                event = Event(
+                    baby=baby,
+                    kind=Event.Kind.SLEEP,
+                    occurred_at=occurred_at,
+                    recorded_at=now,
+                    notes=notes,
+                    sleep_active=ended_at is None,
+                    archive=_archive(occurred_at, ended_at),
+                )
+                event.save(actor=actor)
+            else:
+                if event.kind != Event.Kind.SLEEP:
+                    raise ValidationError('That entry is not a sleep.')
+                _check_version(event, expected_version)
+                event.notes = notes
+                _apply(event, occurred_at, ended_at, notes)
+                event.save(actor=actor, expected_version=event.version)
+            _remember(actor, key, 'save', event)
+            event.refresh_from_db()
+            return event, False
+    except IntegrityError:
+        prior = _replay(actor, key)
+        if prior is not None:
+            return prior.event, True
+        raise ValidationError('A sleep is already running.')
+
+
+def _event_for_save(baby, event_id):
+    if not event_id:
+        return None
+    event = Event.objects.filter(pk=event_id, baby=baby).first()
+    if event is None:
+        raise ValidationError('That sleep is no longer available.')
+    return event
+
+
+def _apply(event, start, end, notes):
+    event.occurred_at = start
+    event.notes = notes
+    event.sleep_active = end is None
+    event.archive = _archive(start, end)
+
+
+def _archive(start, end):
+    if end is None:
+        return {'duration_seconds': '', 'ended_at': ''}
+    return {
+        'duration_seconds': max(int((end - start).total_seconds()), 0),
+        'ended_at': end.isoformat(),
+    }
+
+
+def _notes(notes: str) -> str:
+    notes = notes or ''
+    if len(notes) > 2000:
+        raise ValidationError({'notes': 'Notes are limited to 2000 characters.'})
+    return notes
+
+
+def _check_version(event, expected_version):
+    from tracker.exceptions import VersionConflict
+
+    if expected_version is None or event.version != expected_version:
+        raise VersionConflict(
+            model_label=Event._meta.label,
+            pk=event.pk,
+            expected_version=expected_version if expected_version is not None else -1,
+            current_version=event.version,
+        )
+
+
+def _lock_baby(baby):
+    return BabyProfile.all_objects.select_for_update().get(pk=baby.pk)
+
+
+def _replay(actor, key):
+    return (
+        RequestKey.objects.filter(actor=actor, scope='sleep', key=key)
+        .select_related('event')
+        .first()
+    )
+
+
+def _remember(actor, key, action, event):
+    RequestKey.objects.create(
+        actor=actor,
+        scope='sleep',
+        key=key,
+        action=action,
+        event=event,
+    )
+
+
+def log_sleep_failure() -> None:
+    logger.warning('sleep save failed')

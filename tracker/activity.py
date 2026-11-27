@@ -471,10 +471,7 @@ def _event_ml(event) -> float:
 
 
 def _sleep_open(event) -> bool:
-    archive = event.archive or {}
-    if archive.get('ended_at') or archive.get('duration_seconds') not in (None, ''):
-        return False
-    return True
+    return bool(event.sleep_active)
 
 
 def _sleep_end(event):

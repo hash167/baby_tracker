@@ -142,19 +142,15 @@
 <article class="act-card act-sleep" id="sleep-card">
   <header class="act-head">
     <h2>Sleep</h2>
-    <details class="quick">
-      <summary class="add" aria-label="Add sleep">+</summary>
-      <form class="quick-panel" method="post" action="{% url 'sleep-create' %}" hx-post="{% url 'sleep-create' %}" hx-target="#log-toast" hx-swap="innerHTML" data-idempotent>
-        {% csrf_token %}
-        <input type="hidden" name="idempotency_key" value="">
-        <label>Minutes (blank if still sleeping)<input name="minutes" inputmode="decimal" autocomplete="off"></label>
-        <button type="submit">Save sleep</button>
-      </form>
-    </details>
+    <button type="button" class="sleep-launch" data-open-sleep aria-label="Add sleep">+</button>
   </header>
   <div class="act-hero">
     <span class="blob blob-sleep" aria-hidden="true">{% include "tracker/icon_moon.html" %}</span>
-    <p class="hero-sleep">{{ sleep.text }}</p>
+    {% if sleep.active %}
+      <button type="button" class="hero-sleep" data-open-sleep>{{ sleep.text }}</button>
+    {% else %}
+      <p class="hero-sleep">{{ sleep.text }}</p>
+    {% endif %}
   </div>
   <ul class="act-rows">
     {% for row in sleeps.preview %}

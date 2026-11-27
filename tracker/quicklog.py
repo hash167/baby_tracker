@@ -57,35 +57,17 @@ def create_sleep(
     notes: str = '',
     now=None,
 ):
-    key = require_key(idempotency_key)
-    occurred_at = ensure_aware(occurred_at, 'occurred_at')
-    reject_if_too_far_future(occurred_at, now=now)
-    notes = notes or ''
-    if len(notes) > 2000:
-        raise ValidationError({'notes': 'Notes are limited to 2000 characters.'})
-    archive = {'duration_seconds': '', 'ended_at': ''}
-    if ended_at is not None:
-        ended_at = ensure_aware(ended_at, 'ended_at')
-        if ended_at < occurred_at:
-            raise ValidationError({'ended_at': 'End is before the start.'})
-        archive = {
-            'duration_seconds': int((ended_at - occurred_at).total_seconds()),
-            'ended_at': ended_at.isoformat(),
-        }
-    event, replay = _once(
-        actor,
-        baby,
-        key,
-        'sleep',
-        Event.Kind.SLEEP,
-        occurred_at,
-        archive,
-        now,
+    from tracker.sleeps import save_sleep
+
+    return save_sleep(
+        actor=actor,
+        baby=baby,
+        occurred_at=occurred_at,
+        ended_at=ended_at,
+        notes=notes,
+        idempotency_key=idempotency_key,
+        now=now,
     )
-    if not replay and notes:
-        event.notes = notes
-        event.save(actor=actor, expected_version=event.version)
-    return event, replay
 
 
 def _ml(volume: str):

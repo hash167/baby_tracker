@@ -481,6 +481,7 @@ class Event(AuditableModel):
     import_fingerprint = models.CharField(max_length=64, blank=True, default='')
     photo_names = models.JSONField(default=list, blank=True)
     archive = models.JSONField(null=True, blank=True)
+    sleep_active = models.BooleanField(default=False)
 
     class Meta:
         constraints = [
@@ -517,6 +518,15 @@ class Event(AuditableModel):
                     feed_state__in=['active', 'paused'],
                 ),
                 name='one_open_feed_per_baby',
+            ),
+            models.UniqueConstraint(
+                fields=['baby'],
+                condition=models.Q(
+                    kind='sleep',
+                    deleted_at__isnull=True,
+                    sleep_active=True,
+                ),
+                name='one_open_sleep_per_baby',
             ),
         ]
         indexes = [

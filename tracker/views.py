@@ -71,8 +71,9 @@ from tracker.policy import (
     can_import,
     can_restore_event,
 )
-from tracker.quicklog import create_pump, create_sleep, end_after
+from tracker.quicklog import create_pump
 from tracker.quicklog import log_save_failure as log_quick_failure
+from tracker.sleeps import open_sleep, save_sleep, start_sleep, stop_sleep
 from tracker.summary import (
     RANGE_LABELS,
     RANGE_LINKS,
@@ -622,8 +623,98 @@ def pump_create(request):
     return _log_saved(request, _event, replay, 'Pump')
 
 
+def _parse_optional_when(request, name):
+    raw = (request.POST.get(name) or '').strip()
+    if not raw:
+        return None
+    zone = ZoneInfo(request.household.timezone)
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError as exc:
+        raise ValidationError({name: 'Enter a valid time.'}) from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=zone)
+    return ensure_aware(parsed, name)
+
+
+def _clock_parts(instant, zone):
+    local = instant.astimezone(zone)
+    hour24 = local.hour
+    hour = hour24 % 12 or 12
+    return {
+        'date': local.date().isoformat(),
+        'hour': str(hour),
+        'minute': f'{local.minute:02d}',
+        'ampm': 'AM' if hour24 < 12 else 'PM',
+        'local_value': local.strftime('%Y-%m-%dT%H:%M'),
+    }
+
+
+def _sleep_days(today):
+    days = []
+    for offset in range(14, -1, -1):
+        day = today - timedelta(days=offset)
+        if day == today:
+            label = 'Today'
+        else:
+            label = f'{day.strftime("%a %b")} {day.day}'
+        days.append({'value': day.isoformat(), 'label': label})
+    return days
+
+
+def _sleep_sheet_context(request, *, event=None, error=''):
+    from tracker.activity import when_stamp
+
+    baby = _baby(request)
+    now = timezone.now()
+    zone = ZoneInfo(request.household.timezone)
+    local_now = now.astimezone(zone)
+    if event is None and baby is not None:
+        event = open_sleep(baby)
+    start_at = event.occurred_at if event is not None else now
+    end_at = None
+    if event is not None and not event.sleep_active:
+        from tracker.activity import _sleep_end
+
+        end_at = _sleep_end(event)
+    running = bool(event and event.sleep_active)
+    editable = event is None or can_edit_event(request.membership, event)
+    return {
+        'event': event,
+        'error': error,
+        'running': running,
+        'editable': editable,
+        'zone': request.household.timezone,
+        'server_now': now.isoformat(),
+        'start_iso': start_at.isoformat() if running or end_at else '',
+        'end_iso': end_at.isoformat() if end_at else '',
+        'start': _clock_parts(start_at, zone),
+        'end': _clock_parts(end_at, zone) if end_at else None,
+        'start_label': when_stamp(start_at, now=now),
+        'end_label': when_stamp(end_at, now=now) if end_at else '',
+        'notes': event.notes if event is not None else '',
+        'days': _sleep_days(local_now.date()),
+        'hours': [str(hour) for hour in range(1, 13)],
+        'minutes': [f'{minute:02d}' for minute in range(60)],
+        'ampm': ('AM', 'PM'),
+        'act_url': reverse('sleep-act'),
+    }
+
+
+@require_GET
+def sleep_sheet(request):
+    denied = _require(request)
+    if denied:
+        return denied
+    return render(
+        request,
+        'tracker/sleep_sheet.html',
+        _sleep_sheet_context(request),
+    )
+
+
 @require_POST
-def sleep_create(request):
+def sleep_act(request):
     denied = _require(request)
     if denied:
         return denied
@@ -632,31 +723,88 @@ def sleep_create(request):
     baby = _baby(request)
     if baby is None:
         return HttpResponseForbidden('You cannot do that.')
+    action = (request.POST.get('action') or '').strip()
     record_functional_attributes(event_type='sleep', role=_role(request))
     try:
-        start = _parse_when(request)
-        _event, replay = create_sleep(
-            actor=request.user,
-            baby=baby,
-            occurred_at=start,
-            ended_at=end_after(start, request.POST.get('minutes') or ''),
-            notes='',
-            idempotency_key=request.POST.get('idempotency_key') or '',
+        event_id = (request.POST.get('event_id') or '').strip() or None
+        version_raw = (request.POST.get('version') or '').strip()
+        expected = int(version_raw) if version_raw else None
+        if action == 'start':
+            event, replay = start_sleep(
+                actor=request.user,
+                baby=baby,
+                occurred_at=_parse_when(request),
+                idempotency_key=request.POST.get('idempotency_key') or '',
+            )
+        elif action == 'stop':
+            event = open_sleep(baby)
+            if event is not None and not can_edit_event(request.membership, event):
+                return HttpResponseForbidden('You cannot do that.')
+            event, replay = stop_sleep(
+                actor=request.user,
+                baby=baby,
+                idempotency_key=request.POST.get('idempotency_key') or '',
+                expected_version=expected,
+            )
+        elif action in {'save', 'revise'}:
+            if event_id:
+                current = Event.objects.filter(pk=event_id, baby=baby).first()
+                if current is not None and not can_edit_event(
+                    request.membership, current
+                ):
+                    return HttpResponseForbidden('You cannot do that.')
+            event, replay = save_sleep(
+                actor=request.user,
+                baby=baby,
+                occurred_at=_parse_when(request),
+                ended_at=_parse_optional_when(request, 'ended_at'),
+                notes=request.POST.get('notes') or '',
+                idempotency_key=request.POST.get('idempotency_key') or '',
+                expected_version=expected,
+                event_id=event_id,
+            )
+        else:
+            raise ValidationError({'action': 'Unknown sleep action.'})
+    except VersionConflict:
+        record_functional_attributes(event_type='sleep', outcome='conflict')
+        return render(
+            request,
+            'tracker/sleep_sheet.html',
+            _sleep_sheet_context(
+                request,
+                error='This entry changed. Reload and try again.',
+            ),
+            status=409,
         )
     except ValidationError as exc:
         record_functional_attributes(event_type='sleep', outcome='failure')
         return render(
             request,
-            'tracker/save_result.html',
-            {'error': ' '.join(exc.messages), 'saved': False},
+            'tracker/sleep_sheet.html',
+            _sleep_sheet_context(request, error=' '.join(exc.messages)),
             status=400,
         )
     except Exception:
         log_quick_failure('sleep')
         record_functional_attributes(event_type='sleep', outcome='save_failed')
-        return render(request, 'tracker/save_result.html', {'saved': False}, status=500)
+        return render(
+            request,
+            'tracker/sleep_sheet.html',
+            _sleep_sheet_context(request, error='Not saved'),
+            status=500,
+        )
     record_functional_attributes(event_type='sleep', outcome='success')
-    return _log_saved(request, _event, replay, 'Sleep')
+    if action == 'save':
+        response = _log_saved(request, event, replay, 'Sleep')
+        response['HX-Retarget'] = '#log-toast'
+        response['HX-Reswap'] = 'innerHTML'
+        response['HX-Trigger'] = '{"refresh-timeline": true, "close-sleep": true}'
+        return response
+    return render(
+        request,
+        'tracker/sleep_sheet.html',
+        _sleep_sheet_context(request, event=event),
+    )
 
 
 @require_POST
@@ -1404,17 +1552,18 @@ def service_worker(request):
 const SHELL = [
   '/static/css/app.css',
   '/static/js/app.js',
+  '/static/js/sleep.js',
   '/static/js/htmx.min.js',
   '/static/icons/icon-192.png',
 ];
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open('shell-v2').then((cache) => cache.addAll(SHELL)));
+  event.waitUntil(caches.open('shell-v3').then((cache) => cache.addAll(SHELL)));
   self.skipWaiting();
 });
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((key) => key !== 'shell-v2').map((key) => caches.delete(key)))
+      Promise.all(keys.filter((key) => key !== 'shell-v3').map((key) => caches.delete(key)))
     ).then(() => self.clients.claim())
   );
 });

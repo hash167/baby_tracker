@@ -820,6 +820,14 @@ def _write_row(batch, row, actor):
         'source_activity_id': row.source_activity_id,
         'import_batch': batch,
     }
+    if kind == Event.Kind.SLEEP:
+        archive = fields.get('archive') or {}
+        sleep_end = ''
+        duration = None
+        if isinstance(archive, dict):
+            sleep_end = archive.get('ended_at') or ''
+            duration = archive.get('duration_seconds')
+        fields['sleep_active'] = not sleep_end and duration in (None, '')
     if kind == Event.Kind.DIAPER:
         fields['diaper_type'] = mapped.get('diaper_type') or ''
         if not fields['diaper_type']:
@@ -907,6 +915,7 @@ MUTABLE_REVERT = (
     'import_fingerprint',
     'photo_names',
     'archive',
+    'sleep_active',
     'kind',
     'source_system',
     'source_activity_id',
