@@ -534,8 +534,28 @@ button.quiet { background: transparent; color: var(--warn); border: 1px solid va
   color: var(--ink);
 }
 .sheet-dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
-.sheet-bar { display: flex; align-items: center; justify-content: space-between; }
-.sheet-bar h2 { margin: 0.2rem 0 0.6rem; }
+.sheet-bar {
+  display: grid;
+  grid-template-columns: 3.2rem 1fr 3.2rem;
+  align-items: center;
+}
+.sheet-bar h2 { margin: 0.2rem 0 0.6rem; text-align: center; }
+.sheet-x {
+  width: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #f4f6fb;
+  font-size: 1.85rem;
+  font-weight: 700;
+  line-height: 1;
+}
+.sleep-bar .sheet-x { color: #0b1f33; }
+.feed-bar .sheet-x { color: #2a2208; }
 .sheet-list { list-style: none; padding: 0; margin: 0.6rem 0 0; }
 .sheet-list li {
   display: flex;
@@ -885,4 +905,16 @@ button.hero-feed {
   color: inherit;
   font: inherit;
   font-weight: 700;
+}
+button.sheet-x {
+  width: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 1.85rem;
+  font-weight: 700;
+  line-height: 1;
 }

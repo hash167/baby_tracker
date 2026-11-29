@@ -4,8 +4,9 @@
 {% else %}
 <div class="sheet" role="document" aria-label="Summary">
   <div class="sheet-bar">
+    <button type="button" class="sheet-x" data-close-sheet aria-label="Close">×</button>
     <h2>Summary</h2>
-    <button type="button" class="icon-button" data-close-sheet aria-label="Close">×</button>
+    <span></span>
   </div>
   <div class="range-switch" role="group" aria-label="Summary range">
     {% for key, label in summary_choices %}

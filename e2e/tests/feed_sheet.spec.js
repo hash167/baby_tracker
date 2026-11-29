@@ -71,6 +71,12 @@ test('feed menu, breast timer, bottle amount, and solids', async ({ page }) => {
   const headerColors = await colors(header);
   expect(contrastRatio(headerColors.foreground, headerColors.background)).toBeGreaterThanOrEqual(4.5);
   await page.screenshot({ path: '/opt/cursor/artifacts/breastfeed-sheet.png' });
+  const leftPill = breast.locator('[data-side="left"] .side-pill');
+  await expect(leftPill).toBeVisible();
+  if ((await leftPill.innerText()).includes('Pause')) {
+    await leftPill.click();
+    await expect(breast.getByRole('button', { name: 'Start Left' })).toBeVisible();
+  }
   await breast.getByRole('button', { name: 'Start Left' }).click();
   await expect(breast.getByRole('button', { name: 'Pause' })).toBeVisible();
   await breast.getByRole('button', { name: 'Start Right' }).click();

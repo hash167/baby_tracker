@@ -140,6 +140,13 @@
     }
   });
 
+  var summarySheet = document.getElementById('summary-sheet');
+  if (summarySheet) {
+    summarySheet.addEventListener('click', function (event) {
+      if (event.target === summarySheet && summarySheet.close) summarySheet.close();
+    });
+  }
+
   function tick() {
     var root = pollRoot();
     if (!root || document.visibilityState !== 'visible') return;
