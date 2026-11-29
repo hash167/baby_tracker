@@ -1,5 +1,5 @@
 <li>
-  <a class="act-line" href="{% url 'event-edit' row.pk %}">
+  <a class="act-line" href="{% url 'event-edit' row.pk %}" data-open-feed data-feed-kind="{% if row.kind == 'bottle' %}bottle{% elif row.kind == 'solids' %}solids{% else %}breast{% endif %}" data-event-id="{{ row.pk }}">
     <span class="when">{{ row.clock }}</span>
     <span class="mini-icon" aria-hidden="true">
       {% if row.icon == 'bottle' %}{% include "tracker/icon_bottle.html" %}{% else %}{% include "tracker/icon_breast.html" %}{% endif %}

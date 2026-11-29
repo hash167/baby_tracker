@@ -23,6 +23,11 @@
     <label>When
       <input type="datetime-local" name="occurred_at" value="{{ event.occurred_at|date:'Y-m-d' }}T{{ event.occurred_at|date:'H:i' }}">
     </label>
+    {% if event.kind == 'sleep' %}
+      <label>End time
+        <input type="datetime-local" name="ended_at" value="{{ sleep_end_value }}">
+      </label>
+    {% endif %}
     {% if event.kind == 'diaper' %}
       <p class="event-title">
         <strong class="diaper-type diaper-{{ event.diaper_type }}">

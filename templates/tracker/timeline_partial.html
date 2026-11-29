@@ -31,7 +31,11 @@
         {% if event.notes %}<p>{{ event.notes }}</p>{% endif %}
         <p class="muted">Logged by {{ event.created_by.username }}</p>
         <p class="event-actions">
-          <a href="{% url 'event-edit' event.pk %}">Edit</a>
+          <a href="{% url 'event-edit' event.pk }}"
+             {% if event.kind == 'sleep' %}data-open-sleep data-sleep-id="{{ event.pk }}"{% endif %}
+             {% if event.kind == 'feed' %}data-open-feed data-feed-kind="breast" data-event-id="{{ event.pk }}"{% endif %}
+             {% if event.kind == 'bottle' %}data-open-feed data-feed-kind="bottle" data-event-id="{{ event.pk }}"{% endif %}
+             {% if event.kind == 'solids' %}data-open-feed data-feed-kind="solids" data-event-id="{{ event.pk }}"{% endif %}>Edit</a>
           <a href="{% url 'event-history' event.pk %}">History</a>
           {% if event.created_by_id == request.user.pk or nav_membership.role == 'admin' or nav_membership.role == 'parent' %}
             <form method="post" action="{% url 'event-delete' event.pk %}">

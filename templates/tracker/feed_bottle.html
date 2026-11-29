@@ -1,0 +1,65 @@
+<div class="feed-sheet" id="feed-bottle" data-feed-sheet data-zone="{{ zone }}" data-server-now="{{ server_now }}">
+  <header class="feed-bar">
+    <button type="button" class="feed-close" data-close-feed aria-label="Close">×</button>
+    <h2 class="feed-title">Bottle Feed</h2>
+    <button type="submit" class="feed-save" form="bottle-save">Save</button>
+  </header>
+  <form id="bottle-save" class="feed-body" method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#feed-sheet-host" hx-swap="innerHTML" data-idempotent data-feed-form>
+    {% csrf_token %}
+    <input type="hidden" name="idempotency_key" value="">
+    <input type="hidden" name="kind" value="bottle">
+    <input type="hidden" name="action" value="save">
+    <input type="hidden" name="version" value="{{ event.version|default:'' }}">
+    <input type="hidden" name="event_id" value="{{ event.pk|default:'' }}">
+    <input type="hidden" name="occurred_at" id="feed-start-value" value="{{ start.local_value }}">
+    {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    <div class="bottle-toggles" role="radiogroup" aria-label="Bottle type">
+      <label class="bottle-toggle">
+        <input type="radio" name="bottle_type" value="breast_milk" {% if bottle_type == 'breast_milk' %}checked{% endif %}>
+        <span>breast milk</span>
+      </label>
+      <label class="bottle-toggle">
+        <input type="radio" name="bottle_type" value="formula" {% if bottle_type == 'formula' %}checked{% endif %}>
+        <span>formula</span>
+      </label>
+      <label class="bottle-toggle">
+        <input type="radio" name="bottle_type" value="mixed" {% if bottle_type == 'mixed' %}checked{% endif %}>
+        <span>mixed</span>
+      </label>
+    </div>
+    <button type="button" class="sleep-row" data-toggle-picker="start" aria-expanded="false">
+      <span>Start Time</span>
+      <span data-start-label>{{ start_label }}</span>
+      <span class="sleep-row-action" data-row-action="start" hidden>Done</span>
+    </button>
+    <div class="wheel" data-picker="start" hidden>
+      {% include "tracker/sleep_wheel.html" with picked=start %}
+    </div>
+    <button type="button" class="sleep-row" data-show-amount>
+      <span>Amount</span>
+      <span>{% if amount %}{{ amount }} {{ unit }}{% else %}Add{% endif %}</span>
+    </button>
+    <div class="amount-entry" {% if not amount %}hidden{% endif %} data-amount-entry>
+      <label>Amount
+        <input name="volume" inputmode="decimal" value="{{ amount }}" autocomplete="off">
+      </label>
+      <label>Unit
+        <select name="unit">
+          <option value="ml" {% if unit == 'ml' %}selected{% endif %}>mL</option>
+          <option value="floz" {% if unit == 'floz' %}selected{% endif %}>fl oz</option>
+        </select>
+      </label>
+    </div>
+    {% if last_ml is not None %}
+      <p class="last-amount">Use last amount: {{ last_ml }} mL?
+        <button type="button" data-use-last="{{ last_ml }}">Yes</button>
+      </p>
+    {% endif %}
+    <label class="sleep-notes" for="bottle-notes">Notes
+      <textarea id="bottle-notes" name="notes" maxlength="2000" rows="3">{{ notes }}</textarea>
+    </label>
+    {% if event %}
+      <p class="sheet-links"><a href="{% url 'event-history' event.pk %}">History</a></p>
+    {% endif %}
+  </form>
+</div>

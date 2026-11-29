@@ -35,12 +35,19 @@ from tracker.access import (
     update_membership,
 )
 from tracker.activity import SUMMARY_LABELS, activity_board, sheet, summary_range
-from tracker.bottles import create_bottle
+from tracker.bottles import create_bottle, last_bottle_ml
 from tracker.bottles import log_save_failure as log_bottle_failure
 from tracker.clock import ensure_aware, reject_if_too_far_future
 from tracker.diapers import create_diaper, log_save_failure
 from tracker.exceptions import DeletedRecord, VersionConflict
 from tracker.extra_models import ImportBatch, Membership, Role
+from tracker.feed_sheets import (
+    press_side,
+    save_bottle_sheet,
+    save_breast,
+    save_combo,
+    save_solids,
+)
 from tracker.feeds import (
     apply_timer,
     create_manual_feed,
@@ -623,6 +630,22 @@ def pump_create(request):
     return _log_saved(request, _event, replay, 'Pump')
 
 
+def _local_input(instant):
+    if instant is None:
+        return ''
+    return timezone.localtime(instant).strftime('%Y-%m-%dT%H:%M')
+
+
+def _edit_context(event, **extra):
+    context = {'event': event, **extra}
+    if event.kind == Event.Kind.SLEEP:
+        from tracker.activity import _sleep_end
+
+        end = None if event.sleep_active else _sleep_end(event)
+        context['sleep_end_value'] = _local_input(end)
+    return context
+
+
 def _parse_optional_when(request, name):
     raw = (request.POST.get(name) or '').strip()
     if not raw:
@@ -650,10 +673,13 @@ def _clock_parts(instant, zone):
     }
 
 
-def _sleep_days(today):
+def _sleep_days(today, extra=None):
+    dates = [today - timedelta(days=offset) for offset in range(14, -1, -1)]
+    if extra is not None and extra not in dates:
+        dates.append(extra)
+        dates.sort()
     days = []
-    for offset in range(14, -1, -1):
-        day = today - timedelta(days=offset)
+    for day in dates:
         if day == today:
             label = 'Today'
         else:
@@ -693,7 +719,7 @@ def _sleep_sheet_context(request, *, event=None, error=''):
         'start_label': when_stamp(start_at, now=now),
         'end_label': when_stamp(end_at, now=now) if end_at else '',
         'notes': event.notes if event is not None else '',
-        'days': _sleep_days(local_now.date()),
+        'days': _sleep_days(local_now.date(), start_at.astimezone(zone).date()),
         'hours': [str(hour) for hour in range(1, 13)],
         'minutes': [f'{minute:02d}' for minute in range(60)],
         'ampm': ('AM', 'PM'),
@@ -706,10 +732,16 @@ def sleep_sheet(request):
     denied = _require(request)
     if denied:
         return denied
+    event = None
+    raw = (request.GET.get('event') or '').strip()
+    if raw:
+        event = _event_for(request, raw)
+        if event.kind != Event.Kind.SLEEP or event.deleted_at is not None:
+            raise Http404()
     return render(
         request,
         'tracker/sleep_sheet.html',
-        _sleep_sheet_context(request),
+        _sleep_sheet_context(request, event=event),
     )
 
 
@@ -892,6 +924,20 @@ def event_edit(request, event_id):
                     notes=request.POST.get('notes') or '',
                     occurred_at=_parse_when(request),
                 )
+            elif event.kind == Event.Kind.SLEEP:
+                from tracker.sleeps import save_sleep
+
+                save_sleep(
+                    actor=request.user,
+                    baby=event.baby,
+                    occurred_at=_parse_when(request),
+                    ended_at=_parse_optional_when(request, 'ended_at'),
+                    notes=request.POST.get('notes') or '',
+                    idempotency_key=request.POST.get('idempotency_key')
+                    or f'edit-{event.pk}-{expected}',
+                    expected_version=expected,
+                    event_id=event.pk,
+                )
             elif event.kind == Event.Kind.DIAPER:
                 event.diaper_type = request.POST.get('diaper_type') or ''
                 event.notes = request.POST.get('notes') or ''
@@ -916,10 +962,11 @@ def event_edit(request, event_id):
             return render(
                 request,
                 'tracker/event_form.html',
-                {'event': event, 'conflict': True},
+                _edit_context(event, conflict=True, error=''),
                 status=409,
             )
         except (ValidationError, DeletedRecord) as exc:
+            event.refresh_from_db()
             error = ' '.join(getattr(exc, 'messages', []) or [str(exc)])
             status = 400
         else:
@@ -928,7 +975,7 @@ def event_edit(request, event_id):
     return render(
         request,
         'tracker/event_form.html',
-        {'event': event, 'conflict': False, 'error': error},
+        _edit_context(event, conflict=False, error=error),
         status=status,
     )
 
@@ -956,7 +1003,7 @@ def event_delete(request, event_id):
         return render(
             request,
             'tracker/event_form.html',
-            {'event': event, 'conflict': True},
+            _edit_context(event, conflict=True, error=''),
             status=409,
         )
     if request.headers.get('HX-Request'):
@@ -1028,6 +1075,252 @@ def _feed_payload(session):
         'segments': segments,
         'source': session.feed_source if session else '',
     }
+
+
+def _picker_bits(request, instant):
+    from tracker.activity import when_stamp
+
+    now = timezone.now()
+    zone = ZoneInfo(request.household.timezone)
+    today = now.astimezone(zone).date()
+    moment = instant or now
+    return {
+        'zone': request.household.timezone,
+        'server_now': now.isoformat(),
+        'start': _clock_parts(moment, zone),
+        'start_label': when_stamp(moment, now=now),
+        'days': _sleep_days(today, moment.astimezone(zone).date()),
+        'hours': [str(hour) for hour in range(1, 13)],
+        'minutes': [f'{minute:02d}' for minute in range(60)],
+        'ampm': ('AM', 'PM'),
+    }
+
+
+def _feed_sheet_context(request, kind, event=None, error=''):
+    baby = _baby(request)
+    now = timezone.now()
+    session = open_feed(baby) if baby else None
+    editing = event if event is not None else None
+    if kind == 'breast' and editing is None and session is not None:
+        editing = session
+    start_at = editing.occurred_at if editing is not None else now
+    context = _picker_bits(request, start_at)
+    left = right = 0
+    running_side = ''
+    if editing is not None and editing.kind == Event.Kind.FEED:
+        shown_left, shown_right = display_totals(editing, now=now)
+        left = int(shown_left or 0)
+        right = int(shown_right or 0)
+        if editing.feed_state == Event.FeedState.ACTIVE:
+            running_side = current_side(editing, now=now)
+    last_ml = last_bottle_ml(baby, exclude=getattr(editing, 'pk', None))
+    context.update(
+        {
+            'kind': kind,
+            'event': editing if kind != 'menu' else None,
+            'error': error,
+            'baby': baby,
+            'show_timer': kind == 'breast'
+            and (editing is None or editing.feed_state in ('active', 'paused')),
+            'running_side': running_side,
+            'left_seconds': left,
+            'right_seconds': right,
+            'left_minutes': left // 60,
+            'right_minutes': right // 60,
+            'last_side': last_side_used(baby) if baby else '',
+            'notes': editing.notes if editing is not None else '',
+            'bottle_type': (
+                (editing.archive or {}).get('bottle_type') if editing else ''
+            )
+            or 'breast_milk',
+            'amount': '',
+            'unit': 'ml',
+            'foods': '',
+            'reaction': '',
+            'last_ml': None if last_ml is None else int(round(last_ml)),
+            'act_url': reverse('feed-sheet'),
+        }
+    )
+    if editing is not None and editing.kind == Event.Kind.BOTTLE:
+        archive = editing.archive or {}
+        volume = archive.get('volume') or {}
+        context['bottle_type'] = archive.get('bottle_type') or 'breast_milk'
+        context['amount'] = '' if volume.get('amount') is None else volume.get('amount')
+        context['unit'] = volume.get('unit') or 'ml'
+    if editing is not None and editing.kind == Event.Kind.SOLIDS:
+        archive = editing.archive or {}
+        context['foods'] = archive.get('foods') or ''
+        context['amount'] = archive.get('amount') or ''
+        context['reaction'] = archive.get('reaction') or ''
+    return context
+
+
+@require_GET
+def feed_menu(request):
+    denied = _require(request)
+    if denied:
+        return denied
+    return render(request, 'tracker/feed_menu.html', {})
+
+
+@require_http_methods(['GET', 'POST'])
+def feed_sheet(request):
+    denied = _require(request)
+    if denied:
+        return denied
+    if request.method == 'POST' and not can_create(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    baby = _baby(request)
+    if baby is None:
+        return HttpResponseForbidden('You cannot do that.')
+    kind = (request.POST.get('kind') or request.GET.get('kind') or 'breast').strip()
+    if kind not in {'breast', 'bottle', 'solids', 'combo'}:
+        raise Http404()
+    event = None
+    raw_id = (request.POST.get('event_id') or request.GET.get('event') or '').strip()
+    if raw_id:
+        event = _event_for(request, raw_id)
+    if request.method == 'GET':
+        return render(
+            request,
+            _feed_template(kind),
+            _feed_sheet_context(request, kind, event),
+        )
+    action = (request.POST.get('action') or 'save').strip()
+    record_functional_attributes(event_type='feed', role=_role(request))
+    try:
+        version_raw = (request.POST.get('version') or '').strip()
+        expected = int(version_raw) if version_raw else None
+        key = request.POST.get('idempotency_key') or ''
+        if action in {'start', 'pause', 'switch', 'resume'}:
+            press_side(
+                actor=request.user,
+                baby=baby,
+                side=request.POST.get('side') or '',
+                idempotency_key=key,
+                expected_version=expected,
+            )
+            kind = 'breast'
+            event = None
+        elif kind == 'breast' or action == 'save' and kind == 'breast':
+            event, _replay = save_breast(
+                actor=request.user,
+                baby=baby,
+                occurred_at=_parse_when(request),
+                left_seconds=_minutes_to_seconds(
+                    request.POST.get('left_minutes'), 'left_minutes'
+                ),
+                right_seconds=_minutes_to_seconds(
+                    request.POST.get('right_minutes'), 'right_minutes'
+                ),
+                notes=request.POST.get('notes') or '',
+                idempotency_key=key,
+                event_id=raw_id or None,
+                expected_version=expected,
+            )
+            return _feed_saved(request, event, 'Breastfeed')
+        elif kind == 'bottle':
+            event, _replay = save_bottle_sheet(
+                actor=request.user,
+                baby=baby,
+                bottle_type=request.POST.get('bottle_type') or '',
+                volume=request.POST.get('volume') or '',
+                unit=request.POST.get('unit') or 'ml',
+                occurred_at=_parse_when(request),
+                notes=request.POST.get('notes') or '',
+                idempotency_key=key,
+                event_id=raw_id or None,
+                expected_version=expected,
+            )
+            return _feed_saved(request, event, 'Bottle')
+        elif kind == 'solids':
+            event, _replay = save_solids(
+                actor=request.user,
+                baby=baby,
+                foods=request.POST.get('foods') or '',
+                amount=request.POST.get('amount') or '',
+                reaction=request.POST.get('reaction') or '',
+                occurred_at=_parse_when(request),
+                notes=request.POST.get('notes') or '',
+                idempotency_key=key,
+                event_id=raw_id or None,
+                expected_version=expected,
+            )
+            return _feed_saved(request, event, 'Solids')
+        elif kind == 'combo':
+            feed, _bottle = save_combo(
+                actor=request.user,
+                baby=baby,
+                occurred_at=_parse_when(request),
+                left_seconds=_minutes_to_seconds(
+                    request.POST.get('left_minutes'), 'left_minutes'
+                ),
+                right_seconds=_minutes_to_seconds(
+                    request.POST.get('right_minutes'), 'right_minutes'
+                ),
+                bottle_type=request.POST.get('bottle_type') or 'breast_milk',
+                volume=request.POST.get('volume') or '',
+                unit=request.POST.get('unit') or 'ml',
+                notes=request.POST.get('notes') or '',
+                idempotency_key=key,
+            )
+            return _feed_saved(request, feed, 'Combo feed')
+        else:
+            raise ValidationError({'action': 'Unknown feed action.'})
+    except VersionConflict:
+        record_functional_attributes(event_type='feed', outcome='conflict')
+        return render(
+            request,
+            _feed_template(kind),
+            _feed_sheet_context(
+                request,
+                kind,
+                event,
+                error='This entry changed. Reload and try again.',
+            ),
+            status=409,
+        )
+    except ValidationError as exc:
+        record_functional_attributes(event_type='feed', outcome='failure')
+        return render(
+            request,
+            _feed_template(kind),
+            _feed_sheet_context(request, kind, event, error=' '.join(exc.messages)),
+            status=400,
+        )
+    except Exception:
+        log_timer_failure()
+        record_functional_attributes(event_type='feed', outcome='save_failed')
+        return render(
+            request,
+            _feed_template(kind),
+            _feed_sheet_context(request, kind, event, error='Not saved'),
+            status=500,
+        )
+    record_functional_attributes(event_type='feed', outcome='success')
+    return render(
+        request,
+        _feed_template('breast'),
+        _feed_sheet_context(request, 'breast'),
+    )
+
+
+def _feed_template(kind):
+    return {
+        'breast': 'tracker/feed_breast.html',
+        'bottle': 'tracker/feed_bottle.html',
+        'solids': 'tracker/feed_solids.html',
+        'combo': 'tracker/feed_combo.html',
+    }.get(kind, 'tracker/feed_breast.html')
+
+
+def _feed_saved(request, event, label):
+    record_functional_attributes(event_type='feed', outcome='success')
+    response = _log_saved(request, event, False, label)
+    response['HX-Retarget'] = '#log-toast'
+    response['HX-Reswap'] = 'innerHTML'
+    response['HX-Trigger'] = '{"refresh-timeline": true, "close-feed": true}'
+    return response
 
 
 @require_GET
@@ -1553,17 +1846,18 @@ const SHELL = [
   '/static/css/app.css',
   '/static/js/app.js',
   '/static/js/sleep.js',
+  '/static/js/feed_sheet.js',
   '/static/js/htmx.min.js',
   '/static/icons/icon-192.png',
 ];
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open('shell-v3').then((cache) => cache.addAll(SHELL)));
+  event.waitUntil(caches.open('shell-v4').then((cache) => cache.addAll(SHELL)));
   self.skipWaiting();
 });
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((key) => key !== 'shell-v3').map((key) => caches.delete(key)))
+      Promise.all(keys.filter((key) => key !== 'shell-v4').map((key) => caches.delete(key)))
     ).then(() => self.clients.claim())
   );
 });

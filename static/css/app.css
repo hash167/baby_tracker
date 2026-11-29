@@ -63,19 +63,38 @@ h2 { font-size: 1.15rem; margin: 1.2rem 0 0.4rem; }
 
 label { display: block; margin: 0.75rem 0; font-weight: 700; }
 
+.card, .narrow, .quick-panel, form, label {
+  min-width: 0;
+  max-width: 100%;
+}
+
 input, select, textarea, button {
   font: inherit;
+  box-sizing: border-box;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   margin-top: 0.3rem;
 }
 
 input, select, textarea {
+  display: block;
   padding: 0.7rem 0.75rem;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: #171b28;
   color: #f4f6fb;
   color-scheme: dark;
+}
+
+input[type="datetime-local"],
+input[type="date"],
+input[type="time"] {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 button, .actions button {
@@ -537,7 +556,8 @@ button.quiet { background: transparent; color: var(--warn); border: 1px solid va
 .pill-sleep { background: #6aa8c4; color: #10242c; }
 .text-button { display: inline-flex; min-height: 44px; align-items: center; font-weight: 700; }
 
-.sleep-launch {
+.sleep-launch,
+.feed-launch {
   position: absolute;
   right: 0.8rem;
   bottom: -22px;
@@ -719,3 +739,143 @@ button.hero-sleep {
   font-weight: 700;
 }
 .sleep-notes textarea { margin-top: 0.35rem; }
+
+.feed-sheet {
+  max-height: 92vh;
+  overflow: auto;
+  border-radius: 22px 22px 0 0;
+  background: #1f2433;
+  color: #f4f6fb;
+}
+.feed-sheet button { width: auto; margin-top: 0; }
+.feed-bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: 3.2rem 1fr 3.6rem;
+  align-items: center;
+  background: #f6c94a;
+  color: #2a2208;
+  padding: 0.2rem 0.35rem;
+  border-radius: 22px 22px 0 0;
+}
+.feed-title {
+  margin: 0;
+  text-align: center;
+  font-family: Georgia, "Iowan Old Style", Palatino, serif;
+  font-weight: 500;
+  font-size: 1.55rem;
+  color: #2a2208;
+}
+.feed-close, .feed-save {
+  min-width: 44px;
+  min-height: 44px;
+  border: 0;
+  background: transparent;
+  color: #2a2208;
+  font-weight: 700;
+}
+.feed-body, .feed-menu-list { padding: 0.6rem 0.8rem 1rem; }
+.feed-choice {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0.8rem;
+  min-height: 64px;
+  margin: 0.35rem 0;
+  padding: 0.4rem 0.2rem;
+  border: 0;
+  border-bottom: 1px solid #3d4558;
+  background: transparent;
+  color: #f4f6fb;
+  text-align: left;
+}
+.choice-label {
+  font-family: Georgia, "Iowan Old Style", Palatino, serif;
+  font-size: 1.35rem;
+}
+.menu-svg { width: 48px; height: 48px; display: block; }
+.side-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
+.side-col { text-align: center; }
+.side-name { margin: 0.2rem 0; font-weight: 700; }
+.side-count { margin: 0.2rem 0 0.6rem; font-size: 2rem; font-weight: 200; }
+.side-count .unit { font-size: 0.85rem; font-weight: 700; }
+.pencil {
+  min-width: 44px;
+  min-height: 44px;
+  border: 0;
+  background: transparent;
+  color: #f6c94a;
+  font-size: 1.1rem;
+}
+.side-pill {
+  min-height: 44px;
+  padding: 0.45rem 0.8rem;
+  border-radius: 999px;
+  border: 2px solid #f6c94a;
+  background: transparent;
+  color: #f6c94a;
+  font-weight: 700;
+}
+.last-side {
+  margin: 0;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: #2a2208;
+  background: #f6c94a;
+  border-radius: 999px;
+  display: inline-block;
+  padding: 0.1rem 0.45rem;
+}
+.last-side-empty { visibility: hidden; }
+.static-row { cursor: default; }
+.bottle-toggles { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.6rem 0; }
+.bottle-toggle { position: relative; margin: 0; font-weight: 500; }
+.bottle-toggle input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+.bottle-toggle span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0.4rem 0.8rem;
+  border: 2px solid #f6c94a;
+  border-radius: 999px;
+  color: #f4f6fb;
+}
+.bottle-toggle input:checked + span,
+.bottle-toggle input:focus-visible + span {
+  background: #f6c94a;
+  color: #2a2208;
+}
+.last-amount { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.last-amount button {
+  width: auto;
+  min-height: 44px;
+  background: #f6c94a;
+  color: #2a2208;
+}
+.sheet-links {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin: 0.6rem 0 0;
+}
+.sheet-links form { margin: 0; }
+.sheet-links button { width: auto; }
+button.hero-feed {
+  width: auto;
+  margin: 0 0 0 auto;
+  padding: 0.2rem 0.4rem;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+}

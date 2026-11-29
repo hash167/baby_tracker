@@ -33,24 +33,27 @@ def test_range_renders_day_headers_and_midnight_span(client):
     )
     login(client, parent)
     now = timezone.now()
+    yesterday = (now - timedelta(days=1)).replace(
+        hour=15, minute=0, second=0, microsecond=0
+    )
     _event(
         parent,
         baby,
-        now - timedelta(hours=1),
+        now,
         kind=Event.Kind.DIAPER,
         diaper_type='wet',
     )
     _event(
         parent,
         baby,
-        now - timedelta(hours=26),
+        yesterday,
         kind=Event.Kind.DIAPER,
         diaper_type='dry',
     )
     _event(
         parent,
         baby,
-        now - timedelta(days=3),
+        yesterday - timedelta(days=2),
         kind=Event.Kind.DIAPER,
         diaper_type='dirty',
     )

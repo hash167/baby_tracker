@@ -130,9 +130,17 @@ def save_sleep(
             if prior is not None:
                 return prior.event, True
             event = _event_for_save(baby, event_id)
+            other = open_sleep(baby)
+            if (
+                ended_at is None
+                and other is not None
+                and (event is None or other.pk != event.pk)
+            ):
+                raise ValidationError(
+                    'This baby already has an open sleep. '
+                    'End that one before clearing this end time.'
+                )
             if event is None:
-                if ended_at is None and open_sleep(baby) is not None:
-                    raise ValidationError('A sleep is already running.')
                 event = Event(
                     baby=baby,
                     kind=Event.Kind.SLEEP,

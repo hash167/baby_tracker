@@ -420,6 +420,7 @@ class Event(AuditableModel):
         BOTTLE = 'bottle', 'bottle'
         PUMP = 'pump', 'pump'
         SLEEP = 'sleep', 'sleep'
+        SOLIDS = 'solids', 'Solids'
         GROWTH = 'growth', 'growth'
         MEDICAL = 'medical', 'medical'
         UNKNOWN = 'unknown', 'unknown'

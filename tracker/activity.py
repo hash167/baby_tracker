@@ -273,28 +273,53 @@ def _split(rows: list[dict]) -> dict:
 
 
 def _is_feed_card(event) -> bool:
-    return event.kind in (Event.Kind.FEED, Event.Kind.BOTTLE)
+    return event.kind in (
+        Event.Kind.FEED,
+        Event.Kind.BOTTLE,
+        Event.Kind.SOLIDS,
+    )
 
 
 def _hero_feed(baby, now):
+    from tracker.feeds import open_feed
+
+    active = open_feed(baby)
+    if active is not None:
+        return {
+            'ago': ago_label(now - active.occurred_at),
+            'when': when_stamp(active.occurred_at, now=now),
+            'amount': _feed_amount(active) or '—',
+            'kind': active.kind,
+            'active': True,
+            'text': 'Feeding',
+        }
     event = (
         Event.objects.filter(
             baby=baby,
             household=baby.household,
-            kind__in=(Event.Kind.FEED, Event.Kind.BOTTLE),
+            kind__in=(Event.Kind.FEED, Event.Kind.BOTTLE, Event.Kind.SOLIDS),
         )
         .prefetch_related('segments')
         .order_by('-occurred_at')
         .first()
     )
     if event is None:
-        return {'ago': '—', 'amount': '—', 'kind': '', 'when': ''}
+        return {
+            'ago': '—',
+            'amount': '—',
+            'kind': '',
+            'when': '',
+            'active': False,
+            'text': '',
+        }
     amount = _feed_amount(event)
     return {
         'ago': ago_label(now - event.occurred_at),
         'when': when_stamp(event.occurred_at, now=now),
         'amount': amount or '—',
         'kind': event.kind,
+        'active': False,
+        'text': '',
     }
 
 
@@ -333,10 +358,23 @@ def _hero_diaper(baby, now):
 
 def _hero_sleep(baby, now):
     event = (
-        Event.objects.filter(baby=baby, household=baby.household, kind=Event.Kind.SLEEP)
+        Event.objects.filter(
+            baby=baby,
+            household=baby.household,
+            kind=Event.Kind.SLEEP,
+            sleep_active=True,
+        )
         .order_by('-occurred_at')
         .first()
     )
+    if event is None:
+        event = (
+            Event.objects.filter(
+                baby=baby, household=baby.household, kind=Event.Kind.SLEEP
+            )
+            .order_by('-occurred_at')
+            .first()
+        )
     if event is None:
         return {'text': 'No sleep logged', 'active': False}
     if _sleep_open(event):
@@ -358,6 +396,18 @@ def _hero_sleep(baby, now):
 
 def _feed_row(event, zone: str, now) -> dict:
     del now
+    if event.kind == Event.Kind.SOLIDS:
+        archive = event.archive or {}
+        foods = (archive.get('foods') or '').strip() or 'Solids'
+        return {
+            'pk': event.pk,
+            'clock': clock_label(event.occurred_at, zone),
+            'label': foods,
+            'value': (archive.get('amount') or '').strip(),
+            'bar': 0,
+            'icon': 'solids',
+            'kind': 'solids',
+        }
     if event.kind == Event.Kind.BOTTLE:
         amount = _event_ml(event)
         bottle_type = (event.archive or {}).get('bottle_type') or ''
@@ -452,6 +502,8 @@ def _diaper_word(value: str) -> str:
 
 
 def _feed_amount(event) -> str:
+    if event.kind == Event.Kind.SOLIDS:
+        return ((event.archive or {}).get('amount') or '').strip()
     if event.kind == Event.Kind.BOTTLE:
         return ml_label(_event_ml(event))
     left, right = display_totals(event)

@@ -109,12 +109,14 @@ test('a manual nap uses the start and end pickers', async ({ page }) => {
   await login(page, 'synth_parent');
   await page.getByRole('button', { name: 'Add sleep' }).click();
   const sheet = page.locator('#sleep-sheet');
+  await expect(sheet.getByRole('button', { name: /Timer/ })).toBeVisible();
   const stop = sheet.getByRole('button', { name: 'Stop Timer' });
   if (await stop.count()) {
     await stop.click();
     await sheet.getByRole('button', { name: 'Save' }).click();
     await expect(page.locator('#log-toast')).toContainText('Saved Sleep');
     await page.getByRole('button', { name: 'Add sleep' }).click();
+    await expect(sheet.getByRole('button', { name: 'Start Timer' })).toBeVisible();
   }
   await sheet.locator('[data-toggle-picker="start"]').click();
   await expect(sheet.locator('.wheel[data-picker="start"] button', { hasText: 'Today' })).toBeVisible();

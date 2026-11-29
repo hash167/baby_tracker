@@ -16,6 +16,7 @@
   <script src="{% static 'js/htmx.min.js' %}" defer></script>
   <script src="{% static 'js/app.js' %}" defer></script>
   <script src="{% static 'js/sleep.js' %}" defer></script>
+  <script src="{% static 'js/feed_sheet.js' %}" defer></script>
 </head>
 <body class="{% if nav_membership %}app-shell{% endif %}">
   {% if nav_membership %}
@@ -75,6 +76,12 @@
     </nav>
     <dialog id="summary-sheet" class="sheet-dialog">
       <div id="summary-body"></div>
+    </dialog>
+    <dialog id="sleep-dialog" class="sleep-dialog" data-sheet-url="{% url 'sleep-sheet' %}">
+      <div id="sleep-sheet-host"></div>
+    </dialog>
+    <dialog id="feed-dialog" class="sleep-dialog" data-menu-url="{% url 'feed-menu' %}" data-sheet-url="{% url 'feed-sheet' %}">
+      <div id="feed-sheet-host"></div>
     </dialog>
   {% endif %}
 </body>

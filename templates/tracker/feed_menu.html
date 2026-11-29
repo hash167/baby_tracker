@@ -1,0 +1,25 @@
+<div class="feed-sheet feed-menu" id="feed-menu">
+  <header class="feed-bar">
+    <button type="button" class="feed-close" data-close-feed aria-label="Close">×</button>
+    <h2 class="feed-title">Feed</h2>
+    <span></span>
+  </header>
+  <div class="feed-menu-list">
+    <button type="button" class="feed-choice" data-feed-kind="breast">
+      <span class="choice-icon" aria-hidden="true">{% include "tracker/icon_menu_breast.html" %}</span>
+      <span class="choice-label">Breastfeed</span>
+    </button>
+    <button type="button" class="feed-choice" data-feed-kind="bottle">
+      <span class="choice-icon" aria-hidden="true">{% include "tracker/icon_menu_bottle.html" %}</span>
+      <span class="choice-label">Bottle Feed</span>
+    </button>
+    <button type="button" class="feed-choice" data-feed-kind="solids">
+      <span class="choice-icon" aria-hidden="true">{% include "tracker/icon_menu_solids.html" %}</span>
+      <span class="choice-label">Solids</span>
+    </button>
+    <button type="button" class="feed-choice" data-feed-kind="combo">
+      <span class="choice-icon" aria-hidden="true">{% include "tracker/icon_menu_combo.html" %}</span>
+      <span class="choice-label">Combo Feed</span>
+    </button>
+  </div>
+</div>

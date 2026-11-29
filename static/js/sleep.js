@@ -246,10 +246,14 @@
   document.addEventListener('click', function (event) {
     var opener = event.target.closest && event.target.closest('[data-open-sleep]');
     if (opener) {
+      if (opener.tagName === 'A') event.preventDefault();
       var dialog = document.getElementById('sleep-dialog');
       if (!dialog || !window.htmx) return;
       pendingOpen = true;
-      htmx.ajax('GET', dialog.getAttribute('data-sheet-url'), {
+      var url = dialog.getAttribute('data-sheet-url');
+      var sleepId = opener.getAttribute('data-sleep-id');
+      if (sleepId) url += '?event=' + encodeURIComponent(sleepId);
+      htmx.ajax('GET', url, {
         target: '#sleep-sheet-host',
         swap: 'innerHTML',
       });
