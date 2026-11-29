@@ -1851,13 +1851,13 @@ const SHELL = [
   '/static/icons/icon-192.png',
 ];
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open('shell-v4').then((cache) => cache.addAll(SHELL)));
+  event.waitUntil(caches.open('shell-v5').then((cache) => cache.addAll(SHELL)));
   self.skipWaiting();
 });
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((key) => key !== 'shell-v4').map((key) => caches.delete(key)))
+      Promise.all(keys.filter((key) => key !== 'shell-v5').map((key) => caches.delete(key)))
     ).then(() => self.clients.claim())
   );
 });

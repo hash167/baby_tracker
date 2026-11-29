@@ -63,7 +63,7 @@ h2 { font-size: 1.15rem; margin: 1.2rem 0 0.4rem; }
 
 label { display: block; margin: 0.75rem 0; font-weight: 700; }
 
-.card, .narrow, .quick-panel, form, label {
+.card, .narrow, form, label {
   min-width: 0;
   max-width: 100%;
 }
@@ -422,8 +422,11 @@ button.quiet { background: transparent; color: var(--warn); border: 1px solid va
 .act-diaper .act-head { background: var(--diaper); color: #2a2418; }
 .act-sleep .act-head { background: var(--sleep); color: #16323d; }
 
-.quick { position: absolute; right: 0.8rem; bottom: -22px; }
+.quick { position: static; }
 .quick summary.add {
+  position: absolute;
+  right: 0.8rem;
+  bottom: -22px;
   width: 48px;
   height: 48px;
   border-radius: 999px;
@@ -439,9 +442,13 @@ button.quiet { background: transparent; color: var(--warn); border: 1px solid va
 .quick summary::-webkit-details-marker { display: none; }
 .quick-panel {
   position: absolute;
-  right: 0;
-  top: 52px;
-  width: min(18rem, 80vw);
+  right: 0.8rem;
+  top: 4.2rem;
+  box-sizing: border-box;
+  width: min(18rem, calc(100vw - 2rem));
+  max-width: calc(100vw - 2rem);
+  max-height: 70vh;
+  overflow: auto;
   background: #f7f8fb;
   color: #1c2430;
   border-radius: 16px;
