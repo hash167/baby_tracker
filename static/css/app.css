@@ -132,6 +132,13 @@ button.quiet { background: transparent; color: var(--warn); border: 1px solid va
   border-radius: 12px;
   font-weight: 700;
 }
+.feed-sheet > .banner {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  margin: 0;
+  border-radius: 0;
+}
 .event-title {
   display: flex;
   flex-wrap: wrap;
@@ -584,7 +591,9 @@ button.quiet { background: transparent; color: var(--warn); border: 1px solid va
 .text-button { display: inline-flex; min-height: 44px; align-items: center; font-weight: 700; }
 
 .sleep-launch,
-.feed-launch {
+.feed-launch,
+.pump-launch,
+.diaper-launch {
   position: absolute;
   right: 0.8rem;
   bottom: -22px;
@@ -918,3 +927,133 @@ button.sheet-x {
   font-weight: 700;
   line-height: 1;
 }
+.pump-bar, .diaper-bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: 3.2rem 1fr 3.6rem;
+  align-items: center;
+  padding: 0.2rem 0.35rem;
+  border-radius: 22px 22px 0 0;
+}
+.pump-bar { background: #f4a99a; color: #3a2018; }
+.diaper-bar { background: #efe9dc; color: #2a2418; }
+.pump-bar .sheet-x, .pump-save { color: #3a2018; }
+.diaper-bar .sheet-x, .diaper-save { color: #2a2418; }
+.pump-title, .diaper-title {
+  margin: 0;
+  text-align: center;
+  font-family: Georgia, "Iowan Old Style", Palatino, serif;
+  font-weight: 500;
+  font-size: 1.55rem;
+}
+.pump-save, .diaper-save {
+  min-width: 44px;
+  min-height: 44px;
+  border: 0;
+  background: transparent;
+  font-weight: 700;
+}
+.mode-switch { display: flex; gap: 0.4rem; margin: 0.4rem 0 0.8rem; }
+.mode-switch button {
+  flex: 1;
+  min-height: 44px;
+  border-radius: 999px;
+  border: 2px solid #f4a99a;
+  background: transparent;
+  color: #f4f6fb;
+  font-weight: 700;
+}
+.mode-switch button[aria-pressed="true"] {
+  background: #f4a99a;
+  color: #3a2018;
+}
+.pump-pill { border-color: #f4a99a; color: #f4a99a; }
+.pump-clock {
+  margin: 0.8rem 0;
+  text-align: center;
+  font-size: 2rem;
+  font-weight: 200;
+}
+.pump-clock .unit { font-size: 0.85rem; font-weight: 700; }
+.pump-pencil { color: #f4a99a; }
+.duration-entry input { margin-bottom: 0.4rem; }
+.time-row { display: block; margin: 0.4rem 0 0.8rem; font-weight: 700; }
+.time-row input { margin-top: 0.35rem; }
+.diaper-circles {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.6rem;
+  margin: 0.8rem 0;
+}
+.diaper-circle {
+  width: 88px;
+  height: 88px;
+  min-width: 88px;
+  min-height: 88px;
+  border-radius: 999px;
+  border: 3px solid #efe9dc;
+  background: transparent;
+  color: #f4f6fb;
+  font-weight: 700;
+}
+.diaper-circle[aria-pressed="true"].circle-wet { background: #1d4ed8; border-color: #1d4ed8; }
+.diaper-circle[aria-pressed="true"].circle-dirty { background: #6a3412; border-color: #efe9dc; }
+.diaper-circle[aria-pressed="true"].circle-dry { background: #8a8f98; color: #1c1c1c; border-color: #efe9dc; }
+#texture-color { margin: 0.4rem 0 0.8rem; }
+#texture-color summary { min-height: 44px; font-weight: 700; cursor: pointer; }
+.texture-picks, .color-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin: 0.4rem 0 0.8rem;
+  border: 0;
+  padding: 0;
+}
+.texture-chip, .color-swatch { margin: 0; font-weight: 600; }
+.texture-chip input, .color-swatch input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+.texture-chip span, .color-swatch span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 44px;
+  padding: 0.35rem 0.7rem;
+  border: 2px solid #efe9dc;
+  border-radius: 999px;
+}
+.texture-chip input:checked + span,
+.color-swatch input:checked + span {
+  background: #efe9dc;
+  color: #2a2418;
+}
+.swatch-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 1px solid #2a2418;
+}
+.switch-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 44px;
+  font-weight: 700;
+}
+.switch-row input { width: 1.4rem; height: 1.4rem; }
+button.hero-pump {
+  width: auto;
+  margin: 0 0 0 auto;
+  padding: 0.2rem 0.4rem;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+}
+.diaper-detail { font-weight: 600; }

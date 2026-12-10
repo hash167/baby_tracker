@@ -39,15 +39,7 @@
 <article class="act-card act-pump" id="pump-card">
   <header class="act-head">
     <h2>Pump</h2>
-    <details class="quick">
-      <summary class="add" aria-label="Add a pump">+</summary>
-      <form class="quick-panel" method="post" action="{% url 'pump-create' %}" hx-post="{% url 'pump-create' %}" hx-target="#log-toast" hx-swap="innerHTML" data-idempotent>
-        {% csrf_token %}
-        <input type="hidden" name="idempotency_key" value="">
-        <label>Volume mL<input name="volume" inputmode="decimal" autocomplete="off"></label>
-        <button type="submit">Save pump</button>
-      </form>
-    </details>
+    <button type="button" class="pump-launch" data-open-pump aria-label="Add a pump">+</button>
   </header>
   <div class="act-hero">
     <span class="blob blob-pump" aria-hidden="true">{% include "tracker/icon_pump.html" %}</span>
@@ -57,11 +49,14 @@
       <p>{{ pump.ago }}</p>
     </div>
     <p class="hero-value">{{ pump.amount }}</p>
+    {% if pump.active %}
+      <button type="button" class="hero-pump" data-open-pump>{{ pump.text }}</button>
+    {% endif %}
   </div>
   <ul class="act-rows">
     {% for row in pumps.preview %}
       <li>
-        <a class="act-line" href="{% url 'event-edit' row.pk %}">
+        <a class="act-line" href="{% url 'event-edit' row.pk %}" data-open-pump data-pump-id="{{ row.pk }}">
           <span class="when">{{ row.clock }}</span>
           <span class="meter"><span class="fill fill-pump" style="width: {{ row.bar_pct }}%"></span></span>
           <span class="value">{{ row.value }}</span>
@@ -78,27 +73,7 @@
 <article class="act-card act-diaper" id="diaper-card">
   <header class="act-head">
     <h2>Diaper</h2>
-    <details class="quick">
-      <summary class="add" aria-label="Add a diaper">+</summary>
-      <form class="quick-panel" method="post" action="{% url 'diaper-create' %}" hx-post="{% url 'diaper-create' %}" hx-target="#log-toast" hx-swap="innerHTML" data-idempotent>
-        {% csrf_token %}
-        <input type="hidden" name="idempotency_key" value="">
-        <fieldset class="type-picks">
-          <legend>Type</legend>
-          <label><input type="radio" name="diaper_type" value="wet" required> Wet</label>
-          <label><input type="radio" name="diaper_type" value="dirty"> Dirty</label>
-          <label><input type="radio" name="diaper_type" value="both"> Mix</label>
-          <label><input type="radio" name="diaper_type" value="dry"> Dry</label>
-        </fieldset>
-        <label>When
-          <input type="datetime-local" name="occurred_at">
-        </label>
-        <label>Notes
-          <textarea name="notes" maxlength="2000" rows="2"></textarea>
-        </label>
-        <button type="submit">Save diaper</button>
-      </form>
-    </details>
+    <button type="button" class="diaper-launch" data-open-diaper aria-label="Add a diaper">+</button>
   </header>
   <div class="act-hero">
     <span class="blob blob-diaper" aria-hidden="true">{% include "tracker/icon_diaper.html" %}</span>

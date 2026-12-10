@@ -17,6 +17,8 @@
   <script src="{% static 'js/app.js' %}" defer></script>
   <script src="{% static 'js/sleep.js' %}" defer></script>
   <script src="{% static 'js/feed_sheet.js' %}" defer></script>
+  <script src="{% static 'js/pump_sheet.js' %}" defer></script>
+  <script src="{% static 'js/diaper_sheet.js' %}" defer></script>
 </head>
 <body class="{% if nav_membership %}app-shell{% endif %}">
   {% if nav_membership %}
@@ -82,6 +84,12 @@
     </dialog>
     <dialog id="feed-dialog" class="sleep-dialog" data-menu-url="{% url 'feed-menu' %}" data-sheet-url="{% url 'feed-sheet' %}">
       <div id="feed-sheet-host"></div>
+    </dialog>
+    <dialog id="pump-dialog" class="sleep-dialog" data-sheet-url="{% url 'pump-sheet' %}">
+      <div id="pump-sheet-host"></div>
+    </dialog>
+    <dialog id="diaper-dialog" class="sleep-dialog" data-sheet-url="{% url 'diaper-sheet' %}">
+      <div id="diaper-sheet-host"></div>
     </dialog>
   {% endif %}
 </body>

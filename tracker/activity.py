@@ -324,17 +324,28 @@ def _hero_feed(baby, now):
 
 
 def _hero_pump(baby, now):
-    event = (
+    from tracker.pumps import open_pump
+
+    active = open_pump(baby)
+    event = active or (
         Event.objects.filter(baby=baby, household=baby.household, kind=Event.Kind.PUMP)
         .order_by('-occurred_at')
         .first()
     )
     if event is None:
-        return {'ago': '—', 'amount': '—', 'when': ''}
+        return {
+            'ago': '—',
+            'amount': '—',
+            'when': '',
+            'active': False,
+            'text': '',
+        }
     return {
         'ago': ago_label(now - event.occurred_at),
         'when': when_stamp(event.occurred_at, now=now),
-        'amount': ml_label(_event_ml(event)) or '—',
+        'amount': _pump_amount(event),
+        'active': active is not None,
+        'text': 'Pumping' if active is not None else '',
     }
 
 
@@ -438,26 +449,35 @@ def _feed_row(event, zone: str, now) -> dict:
     }
 
 
+def _pump_amount(event) -> str:
+    stored = (event.archive or {}).get('volume_ml')
+    if stored in (None, ''):
+        return '—'
+    return ml_label(_event_ml(event)) or '—'
+
+
 def _pump_row(event, zone: str) -> dict:
-    amount = _event_ml(event)
+    stored = (event.archive or {}).get('volume_ml')
+    if stored in (None, ''):
+        amount = 0
+        value = '—'
+    else:
+        amount = _event_ml(event)
+        value = ml_label(amount)
     return {
         'pk': event.pk,
         'clock': clock_label(event.occurred_at, zone),
-        'value': ml_label(amount),
+        'value': value,
         'bar': amount,
     }
 
 
 def _diaper_row(event, zone: str) -> dict:
+    from tracker.diapers import diaper_bits
+
     archive = event.archive or {}
-    bits = []
-    texture = (archive.get('dirty_texture') or '').strip()
-    color = (archive.get('dirty_color') or '').strip()
+    bits = diaper_bits(event)
     detail = (archive.get('detail') or '').strip()
-    if texture:
-        bits.append(texture.title())
-    if color:
-        bits.append(color.title())
     if detail:
         bits.append(detail)
     return {

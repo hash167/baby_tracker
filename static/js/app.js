@@ -41,6 +41,12 @@
     if (!banner) return;
     var text = document.getElementById('save-banner-text');
     if (text) text.textContent = message || 'Not saved';
+    var openSheet = document.querySelector(
+      'dialog[open] [data-diaper-sheet], dialog[open] [data-pump-sheet]'
+    );
+    if (openSheet && banner.parentElement !== openSheet) {
+      openSheet.insertBefore(banner, openSheet.firstChild);
+    }
     banner.hidden = false;
   }
 
@@ -79,7 +85,15 @@
 
   document.body.addEventListener('click', function (event) {
     if (!event.target.closest || !event.target.closest('[data-retry]')) return;
+    var save = document.querySelector(
+      '#diaper-dialog[open] .diaper-save, #pump-dialog[open] .pump-save, details.quick[open] button[type="submit"]'
+    );
+    if (save) {
+      save.click();
+      return;
+    }
     var form = document.querySelector('details.quick[open] form[data-idempotent]');
+    if (!form) form = document.querySelector('dialog[open] form[data-idempotent]');
     if (!form) form = document.querySelector('form[data-idempotent]');
     if (!form) return;
     ensureKey(form);

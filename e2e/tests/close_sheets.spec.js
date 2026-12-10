@@ -53,6 +53,16 @@ test('closing a sheet does not create an entry or stop a timer', async ({ page }
     expect(await entries(page)).toBe(before);
   }
 
+  await page.getByRole('button', { name: 'Add a pump' }).click();
+  await expect(page.locator('#pump-sheet')).toBeVisible();
+  await closeWithX(page, '#pump-dialog');
+  expect(await entries(page)).toBe(before);
+
+  await page.getByRole('button', { name: 'Add a diaper' }).click();
+  await expect(page.locator('#diaper-sheet')).toBeVisible();
+  await closeWithX(page, '#diaper-dialog');
+  expect(await entries(page)).toBe(before);
+
   await page.getByRole('button', { name: 'Summary' }).click();
   await expect(page.locator('#summary-sheet').getByRole('heading', { name: 'Summary' })).toBeVisible();
   await closeWithX(page, '#summary-sheet');

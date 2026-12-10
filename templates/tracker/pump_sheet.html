@@ -1,0 +1,158 @@
+<div class="feed-sheet pump-sheet" id="pump-sheet"
+     data-pump-sheet
+     data-mode="{{ mode }}"
+     data-left="{{ left_seconds }}"
+     data-right="{{ right_seconds }}"
+     data-total="{{ total_seconds }}"
+     data-running="{{ running }}"
+     data-server-now="{{ server_now }}"
+     data-open="{% if event and show_timer %}1{% else %}0{% endif %}">
+  <header class="pump-bar">
+    <button type="button" class="sheet-x" data-close-pump aria-label="Close">×</button>
+    <h2 class="pump-title">Pump</h2>
+    <button type="submit" class="pump-save" form="pump-save">Save</button>
+  </header>
+  <div class="feed-body">
+    {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    <div class="mode-switch" role="group" aria-label="Pump timer">
+      <button type="button" data-pump-mode="sides" aria-pressed="{% if mode == 'sides' %}true{% else %}false{% endif %}">Left/Right</button>
+      <button type="button" data-pump-mode="total" aria-pressed="{% if mode == 'total' %}true{% else %}false{% endif %}">Total</button>
+    </div>
+    <form id="pump-mode" method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#pump-sheet-host" hx-swap="innerHTML" data-idempotent hidden>
+      {% csrf_token %}
+      <input type="hidden" name="idempotency_key" value="">
+      <input type="hidden" name="action" value="mode">
+      <input type="hidden" name="mode" value="{{ mode }}">
+      <input type="hidden" name="version" value="{{ event.version|default:'' }}">
+      <input type="hidden" name="event_id" value="{{ event.pk|default:'' }}">
+    </form>
+    <div data-mode-panel="sides" {% if mode != 'sides' %}hidden{% endif %}>
+      {% if show_timer %}
+        <div class="side-grid">
+          <div class="side-col" data-side="left">
+            <p class="side-name">Left</p>
+            {% if running == 'left' %}
+              <form method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#pump-sheet-host" hx-swap="innerHTML" data-idempotent>
+                {% csrf_token %}
+                <input type="hidden" name="idempotency_key" value="">
+                <input type="hidden" name="action" value="press">
+                <input type="hidden" name="side" value="left">
+                <input type="hidden" name="version" value="{{ event.version|default:'' }}">
+                <button type="submit" class="side-pill pump-pill">Pause</button>
+              </form>
+            {% else %}
+              <form method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#pump-sheet-host" hx-swap="innerHTML" data-idempotent>
+                {% csrf_token %}
+                <input type="hidden" name="idempotency_key" value="">
+                <input type="hidden" name="action" value="press">
+                <input type="hidden" name="side" value="left">
+                <input type="hidden" name="version" value="{{ event.version|default:'' }}">
+                <button type="submit" class="side-pill pump-pill">Start Left</button>
+              </form>
+            {% endif %}
+          </div>
+          <div class="side-col" data-side="right">
+            <p class="side-name">Right</p>
+            {% if running == 'right' %}
+              <form method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#pump-sheet-host" hx-swap="innerHTML" data-idempotent>
+                {% csrf_token %}
+                <input type="hidden" name="idempotency_key" value="">
+                <input type="hidden" name="action" value="press">
+                <input type="hidden" name="side" value="right">
+                <input type="hidden" name="version" value="{{ event.version|default:'' }}">
+                <button type="submit" class="side-pill pump-pill">Pause</button>
+              </form>
+            {% else %}
+              <form method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#pump-sheet-host" hx-swap="innerHTML" data-idempotent>
+                {% csrf_token %}
+                <input type="hidden" name="idempotency_key" value="">
+                <input type="hidden" name="action" value="press">
+                <input type="hidden" name="side" value="right">
+                <input type="hidden" name="version" value="{{ event.version|default:'' }}">
+                <button type="submit" class="side-pill pump-pill">Start Right</button>
+              </form>
+            {% endif %}
+          </div>
+        </div>
+      {% endif %}
+    </div>
+    <div data-mode-panel="total" {% if mode != 'total' %}hidden{% endif %}>
+      {% if show_timer %}
+        <div class="side-col">
+          {% if running == 'total' %}
+            <form method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#pump-sheet-host" hx-swap="innerHTML" data-idempotent>
+              {% csrf_token %}
+              <input type="hidden" name="idempotency_key" value="">
+              <input type="hidden" name="action" value="press">
+              <input type="hidden" name="side" value="total">
+              <input type="hidden" name="version" value="{{ event.version|default:'' }}">
+              <button type="submit" class="side-pill pump-pill">Pause</button>
+            </form>
+          {% else %}
+            <form method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#pump-sheet-host" hx-swap="innerHTML" data-idempotent>
+              {% csrf_token %}
+              <input type="hidden" name="idempotency_key" value="">
+              <input type="hidden" name="action" value="press">
+              <input type="hidden" name="side" value="total">
+              <input type="hidden" name="version" value="{{ event.version|default:'' }}">
+              <button type="submit" class="side-pill pump-pill">Start Timer</button>
+            </form>
+          {% endif %}
+        </div>
+      {% endif %}
+    </div>
+    <p class="pump-clock">
+      <span id="pump-hours">{{ duration_hours }}</span>
+      <span class="unit">H</span>
+      <span id="pump-minutes">{{ duration_minutes }}</span>
+      <span class="unit">M</span>
+      <button type="button" class="pencil pump-pencil" data-edit-duration aria-label="Edit total time">✎</button>
+    </p>
+    <form id="pump-save" method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#pump-sheet-host" hx-swap="innerHTML" data-idempotent data-pump-form>
+      {% csrf_token %}
+      <input type="hidden" name="idempotency_key" value="">
+      <input type="hidden" name="action" value="save">
+      <input type="hidden" name="mode" value="{{ mode }}">
+      <input type="hidden" name="version" value="{{ event.version|default:'' }}">
+      <input type="hidden" name="event_id" value="{{ event.pk|default:'' }}">
+      <input type="hidden" name="occurred_at" id="pump-start-value" value="{{ start.local_value }}">
+      <label class="duration-entry" data-duration-entry hidden>
+        Hours
+        <input name="total_hours" inputmode="numeric" value="">
+        Minutes
+        <input name="total_minutes" inputmode="numeric" value="">
+      </label>
+      <button type="button" class="sleep-row" data-toggle-picker="start" aria-expanded="false">
+        <span>Start Time</span>
+        <span data-start-label>{{ start_label }}</span>
+        <span class="sleep-row-action" data-row-action="start" hidden>Done</span>
+      </button>
+      <div class="wheel" data-picker="start" hidden>
+        {% include "tracker/sleep_wheel.html" with picked=start %}
+      </div>
+      <p class="sleep-row static-row"><span>Total Time</span><span id="pump-total-time">{{ duration_hours }} H {{ duration_minutes }} M</span></p>
+      <div data-amount-panel="sides" {% if mode != 'sides' %}hidden{% endif %}>
+        <label>Left Side Amount
+          <input name="left_ml" inputmode="decimal" autocomplete="off" data-pump-ml="left" value="{{ left_ml }}">
+        </label>
+        <label>Right Side Amount
+          <input name="right_ml" inputmode="decimal" autocomplete="off" data-pump-ml="right" value="{{ right_ml }}">
+        </label>
+      </div>
+      <div data-amount-panel="total" {% if mode != 'total' %}hidden{% endif %}>
+        <label>Total Amount
+          <input name="total_ml" inputmode="decimal" autocomplete="off" data-pump-ml="total" value="{{ total_ml }}">
+        </label>
+      </div>
+      <p class="sleep-row static-row"><span>Total</span><span id="pump-ml-total">{{ volume_label }}</span></p>
+      <label class="sleep-notes" for="pump-notes">Notes
+        <textarea id="pump-notes" name="notes" maxlength="2000" rows="3">{{ notes }}</textarea>
+      </label>
+    </form>
+    {% if event %}
+      <p class="sheet-links">
+        <a href="{% url 'event-history' event.pk %}">History</a>
+      </p>
+    {% endif %}
+  </div>
+</div>

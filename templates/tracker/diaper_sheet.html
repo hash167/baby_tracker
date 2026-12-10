@@ -1,0 +1,66 @@
+<form id="diaper-sheet" class="feed-sheet diaper-sheet" method="post" action="{% url 'diaper-create' %}" hx-post="{% url 'diaper-create' %}" hx-target="#diaper-sheet-host" hx-swap="innerHTML" data-idempotent data-diaper-form data-diaper-sheet>
+  <header class="diaper-bar">
+    <button type="button" class="sheet-x" data-close-diaper aria-label="Close">×</button>
+    <h2 class="diaper-title">Diaper</h2>
+    <button type="submit" class="diaper-save">Save</button>
+  </header>
+  <div class="feed-body">
+    {% csrf_token %}
+    <input type="hidden" name="idempotency_key" value="">
+    <input type="hidden" name="sheet" value="1">
+    <input type="hidden" name="version" value="{{ event.version|default:'' }}">
+    <input type="hidden" name="event_id" value="{{ event.pk|default:'' }}">
+    <input type="hidden" name="wet" value="{% if wet %}1{% else %}0{% endif %}" data-flag="wet">
+    <input type="hidden" name="dirty" value="{% if dirty %}1{% else %}0{% endif %}" data-flag="dirty">
+    <input type="hidden" name="dry" value="{% if dry %}1{% else %}0{% endif %}" data-flag="dry">
+    {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    <label class="time-row">Time
+      <input type="datetime-local" name="occurred_at" value="{{ when_value }}">
+    </label>
+    <div class="diaper-circles" role="group" aria-label="Diaper type">
+      <button type="button" class="diaper-circle circle-wet" data-diaper-flag="wet" aria-pressed="{% if wet %}true{% else %}false{% endif %}">Wet</button>
+      <button type="button" class="diaper-circle circle-dirty" data-diaper-flag="dirty" aria-pressed="{% if dirty %}true{% else %}false{% endif %}">Dirty</button>
+      <button type="button" class="diaper-circle circle-dry" data-diaper-flag="dry" aria-pressed="{% if dry %}true{% else %}false{% endif %}">Dry</button>
+    </div>
+    <details id="texture-color" {% if dirty %}open{% else %}hidden{% endif %}>
+      <summary>Texture &amp; Color</summary>
+      <fieldset class="texture-picks">
+        <legend>Texture</legend>
+        {% for code, label in textures %}
+          <label class="texture-chip">
+            <input type="radio" name="texture" value="{{ code }}" {% if texture == code %}checked{% endif %}>
+            <span>{{ label }}</span>
+          </label>
+        {% endfor %}
+      </fieldset>
+      <fieldset class="color-picks">
+        <legend>Color</legend>
+        {% for code, label, swatch in colors %}
+          <label class="color-swatch">
+            <input type="radio" name="color" value="{{ code }}" {% if color == code %}checked{% endif %}>
+            <span>
+              <span class="swatch-dot" style="background: {{ swatch }}" aria-hidden="true"></span>
+              {{ label }}
+            </span>
+          </label>
+        {% endfor %}
+      </fieldset>
+    </details>
+    <label class="switch-row">
+      <input type="checkbox" name="blowout" value="1" {% if blowout %}checked{% endif %}>
+      Blowout
+    </label>
+    <label class="switch-row">
+      <input type="checkbox" name="rash" value="1" {% if rash %}checked{% endif %}>
+      Diaper Rash
+    </label>
+    <label class="sleep-notes" for="diaper-notes">Notes
+      <textarea id="diaper-notes" name="notes" maxlength="2000" rows="3">{{ notes }}</textarea>
+    </label>
+    {% if event %}
+      <p class="sheet-links">
+        <a href="{% url 'event-history' event.pk %}">History</a>
+      </p>
+    {% endif %}
+  </div>
+</form>

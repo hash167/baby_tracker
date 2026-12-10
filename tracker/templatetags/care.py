@@ -150,6 +150,13 @@ def activity_label(event):
 
 
 @register.filter
+def diaper_detail(event):
+    from tracker.diapers import diaper_bits
+
+    return ' · '.join(diaper_bits(event))
+
+
+@register.filter
 def one_decimal(value):
     if value is None:
         return '0'

@@ -37,8 +37,18 @@ from tracker.access import (
 from tracker.activity import SUMMARY_LABELS, activity_board, sheet, summary_range
 from tracker.bottles import create_bottle, last_bottle_ml
 from tracker.bottles import log_save_failure as log_bottle_failure
-from tracker.clock import ensure_aware, reject_if_too_far_future
-from tracker.diapers import create_diaper, log_save_failure
+from tracker.clock import ensure_aware
+from tracker.diapers import (
+    COLORS,
+    TEXTURES,
+    create_diaper,
+    flags_for,
+    log_save_failure,
+    normalize_color,
+    normalize_texture,
+    type_from_flags,
+    update_diaper,
+)
 from tracker.exceptions import DeletedRecord, VersionConflict
 from tracker.extra_models import ImportBatch, Membership, Role
 from tracker.feed_sheets import (
@@ -77,6 +87,15 @@ from tracker.policy import (
     can_edit_event,
     can_import,
     can_restore_event,
+)
+from tracker.pumps import (
+    log_pump_failure,
+    open_pump,
+    press_pump,
+    pump_elapsed,
+    save_pump,
+    set_pump_mode,
+    shown_duration,
 )
 from tracker.quicklog import create_pump
 from tracker.quicklog import log_save_failure as log_quick_failure
@@ -839,6 +858,252 @@ def sleep_act(request):
     )
 
 
+def _sheet_event(request, baby, kind):
+    raw = (request.POST.get('event_id') or request.GET.get('event') or '').strip()
+    if not raw or baby is None:
+        return None
+    event = _event_for(request, raw)
+    if event.kind != kind or event.deleted_at is not None:
+        raise Http404()
+    return event
+
+
+def _posted_flag(request, name) -> bool:
+    return request.POST.get(name) in ('1', 'on', 'true')
+
+
+def _posts_diaper_detail(request) -> bool:
+    return any(
+        name in request.POST for name in ('texture', 'color', 'blowout', 'rash')
+    )
+
+
+def _posted_diaper_type(request) -> str:
+    if any(name in request.POST for name in ('wet', 'dirty', 'dry')):
+        return type_from_flags(
+            wet=request.POST.get('wet') == '1',
+            dirty=request.POST.get('dirty') == '1',
+            dry=request.POST.get('dry') == '1',
+        )
+    return request.POST.get('diaper_type') or ''
+
+
+def _posted_duration(request):
+    hours = (request.POST.get('total_hours') or '').strip()
+    minutes = (request.POST.get('total_minutes') or '').strip()
+    if hours == '' and minutes == '':
+        return None
+    try:
+        hour_count = int(hours or '0')
+        minute_count = int(minutes or '0')
+    except ValueError as exc:
+        raise ValidationError(
+            {'total_minutes': 'Enter hours and minutes as whole numbers.'}
+        ) from exc
+    if hour_count < 0 or minute_count < 0:
+        raise ValidationError({'total_minutes': 'Duration cannot be negative.'})
+    return hour_count * 3600 + minute_count * 60
+
+
+def _amount_text(value) -> str:
+    if value in (None, ''):
+        return ''
+    number = float(value)
+    if number.is_integer():
+        return str(int(number))
+    return str(number)
+
+
+def _pump_sheet_context(request, event=None, error='', mode=None):
+    now = timezone.now()
+    archive = (event.archive or {}) if event is not None else {}
+    if mode not in ('sides', 'total'):
+        mode = archive.get('mode') or 'sides'
+    if mode not in ('sides', 'total'):
+        mode = 'sides'
+    left = right = total = 0
+    running = ''
+    if event is not None:
+        left, right, total, running = pump_elapsed(event, now=now)
+        seconds = shown_duration(event, now=now)
+    else:
+        seconds = 0
+    hours, remainder = divmod(int(seconds), 3600)
+    minutes = remainder // 60
+    start_at = event.occurred_at if event is not None else now
+    context = _picker_bits(request, start_at)
+    volume = archive.get('volume_ml')
+    context.update(
+        {
+            'event': event,
+            'error': error,
+            'mode': mode,
+            'show_timer': event is None or event.feed_state in ('active', 'paused'),
+            'running': running,
+            'left_seconds': left,
+            'right_seconds': right,
+            'total_seconds': total,
+            'duration_hours': hours,
+            'duration_minutes': minutes,
+            'left_ml': _amount_text(archive.get('left_ml')),
+            'right_ml': _amount_text(archive.get('right_ml')),
+            'total_ml': _amount_text(volume if mode == 'total' else None),
+            'volume_label': '—' if volume in (None, '') else f'{_amount_text(volume)} mL',
+            'notes': event.notes if event is not None else '',
+            'act_url': reverse('pump-sheet'),
+        }
+    )
+    return context
+
+
+def _diaper_sheet_context(request, event=None, error=''):
+    now = timezone.now()
+    flags = flags_for(event.diaper_type) if event is not None else {
+        'wet': False,
+        'dirty': False,
+        'dry': False,
+    }
+    archive = (event.archive or {}) if event is not None else {}
+    when = event.occurred_at if event is not None else now
+    return {
+        'event': event,
+        'error': error,
+        'wet': flags['wet'],
+        'dirty': flags['dirty'],
+        'dry': flags['dry'],
+        'texture': normalize_texture(archive.get('dirty_texture') or ''),
+        'color': normalize_color(archive.get('dirty_color') or ''),
+        'blowout': bool(archive.get('blowout')),
+        'rash': bool(archive.get('rash')),
+        'notes': event.notes if event is not None else '',
+        'when_value': _local_input(when),
+        'textures': TEXTURES,
+        'colors': COLORS,
+    }
+
+
+@require_http_methods(['GET', 'POST'])
+def pump_sheet(request):
+    denied = _require(request)
+    if denied:
+        return denied
+    if request.method == 'POST' and not can_create(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    baby = _baby(request)
+    if baby is None:
+        return HttpResponseForbidden('You cannot do that.')
+    event = _sheet_event(request, baby, Event.Kind.PUMP)
+    if request.method == 'GET':
+        if event is None:
+            event = open_pump(baby)
+        return render(
+            request,
+            'tracker/pump_sheet.html',
+            _pump_sheet_context(request, event),
+        )
+    action = (request.POST.get('action') or 'save').strip()
+    record_functional_attributes(event_type='pump', role=_role(request))
+    mode = (request.POST.get('mode') or 'sides').strip()
+    try:
+        version_raw = (request.POST.get('version') or '').strip()
+        expected = int(version_raw) if version_raw else None
+        key = request.POST.get('idempotency_key') or ''
+        raw_id = (request.POST.get('event_id') or '').strip()
+        if action == 'press':
+            event, _replay = press_pump(
+                actor=request.user,
+                baby=baby,
+                target=request.POST.get('side') or '',
+                idempotency_key=key,
+                expected_version=expected,
+            )
+        elif action == 'mode':
+            event, _replay = set_pump_mode(
+                actor=request.user,
+                baby=baby,
+                mode=mode,
+                idempotency_key=key,
+                expected_version=expected,
+            )
+            return render(
+                request,
+                'tracker/pump_sheet.html',
+                _pump_sheet_context(request, event, mode=mode),
+            )
+        elif action == 'save':
+            event, replay = save_pump(
+                actor=request.user,
+                baby=baby,
+                occurred_at=_parse_when(request),
+                mode=mode,
+                notes=request.POST.get('notes') or '',
+                left_ml=request.POST.get('left_ml') or '',
+                right_ml=request.POST.get('right_ml') or '',
+                total_ml=request.POST.get('total_ml') or '',
+                total_seconds=_posted_duration(request),
+                idempotency_key=key,
+                event_id=raw_id or None,
+                expected_version=expected,
+            )
+            response = _log_saved(request, event, replay, 'Pump')
+            response['HX-Retarget'] = '#log-toast'
+            response['HX-Reswap'] = 'innerHTML'
+            response['HX-Trigger'] = '{"refresh-timeline": true, "close-pump": true}'
+            record_functional_attributes(event_type='pump', outcome='success')
+            return response
+        else:
+            raise ValidationError({'action': 'Unknown pump action.'})
+    except VersionConflict:
+        record_functional_attributes(event_type='pump', outcome='conflict')
+        return render(
+            request,
+            'tracker/pump_sheet.html',
+            _pump_sheet_context(
+                request,
+                event,
+                error='This entry changed. Reload and try again.',
+            ),
+            status=409,
+        )
+    except ValidationError as exc:
+        record_functional_attributes(event_type='pump', outcome='failure')
+        return render(
+            request,
+            'tracker/pump_sheet.html',
+            _pump_sheet_context(request, event, error=' '.join(exc.messages)),
+            status=400,
+        )
+    except Exception:
+        log_pump_failure()
+        record_functional_attributes(event_type='pump', outcome='save_failed')
+        return render(
+            request,
+            'tracker/pump_sheet.html',
+            _pump_sheet_context(request, event, error='Not saved'),
+            status=500,
+        )
+    record_functional_attributes(event_type='pump', outcome='success')
+    return render(
+        request,
+        'tracker/pump_sheet.html',
+        _pump_sheet_context(request, event),
+    )
+
+
+@require_GET
+def diaper_sheet(request):
+    denied = _require(request)
+    if denied:
+        return denied
+    baby = _baby(request)
+    event = _sheet_event(request, baby, Event.Kind.DIAPER) if baby else None
+    return render(
+        request,
+        'tracker/diaper_sheet.html',
+        _diaper_sheet_context(request, event),
+    )
+
+
 @require_POST
 def diaper_create(request):
     denied = _require(request)
@@ -853,22 +1118,79 @@ def diaper_create(request):
         event_type='diaper',
         role=_role(request),
     )
+    sheet = request.POST.get('sheet') == '1'
+    raw_id = (request.POST.get('event_id') or '').strip()
     try:
-        event, replay = create_diaper(
-            actor=request.user,
-            baby=baby,
-            diaper_type=request.POST.get('diaper_type') or '',
-            occurred_at=_parse_when(request),
-            notes=request.POST.get('notes') or '',
-            idempotency_key=request.POST.get('idempotency_key') or '',
-        )
+        version_raw = (request.POST.get('version') or '').strip()
+        expected = int(version_raw) if version_raw else None
+        detail = _posts_diaper_detail(request)
+        if raw_id:
+            event = _event_for(request, raw_id)
+            if event.kind != Event.Kind.DIAPER:
+                raise Http404()
+            if not can_edit_event(request.membership, event):
+                return HttpResponseForbidden('You cannot do that.')
+            event = update_diaper(
+                actor=request.user,
+                event=event,
+                diaper_type=_posted_diaper_type(request),
+                occurred_at=_parse_when(request),
+                notes=request.POST.get('notes') or '',
+                expected_version=expected if expected is not None else event.version,
+                texture=request.POST.get('texture') or '',
+                color=request.POST.get('color') or '',
+                blowout=_posted_flag(request, 'blowout'),
+                rash=_posted_flag(request, 'rash'),
+                replace_detail=detail or sheet,
+            )
+            replay = False
+        else:
+            event, replay = create_diaper(
+                actor=request.user,
+                baby=baby,
+                diaper_type=_posted_diaper_type(request),
+                occurred_at=_parse_when(request),
+                notes=request.POST.get('notes') or '',
+                idempotency_key=request.POST.get('idempotency_key') or '',
+                texture=request.POST.get('texture') or '',
+                color=request.POST.get('color') or '',
+                blowout=_posted_flag(request, 'blowout'),
+                rash=_posted_flag(request, 'rash'),
+            )
     except ValidationError as exc:
         record_functional_attributes(event_type='diaper', outcome='failure')
+        if sheet:
+            return render(
+                request,
+                'tracker/diaper_sheet.html',
+                _diaper_sheet_context(
+                    request,
+                    None,
+                    error=' '.join(exc.messages),
+                ),
+                status=400,
+            )
         return render(
             request,
             'tracker/save_result.html',
             {'error': ' '.join(exc.messages), 'saved': False},
             status=400,
+        )
+    except VersionConflict:
+        record_functional_attributes(event_type='diaper', outcome='conflict')
+        message = 'This entry changed. Reload and try again.'
+        if sheet:
+            return render(
+                request,
+                'tracker/diaper_sheet.html',
+                _diaper_sheet_context(request, None, error=message),
+                status=409,
+            )
+        return render(
+            request,
+            'tracker/save_result.html',
+            {'error': message, 'saved': False},
+            status=409,
         )
     except Exception:
         log_save_failure()
@@ -886,7 +1208,12 @@ def diaper_create(request):
     from tracker.diapers import DIAPER_LABELS
 
     label = f'{DIAPER_LABELS.get(event.diaper_type, "Diaper")} diaper'
-    return _log_saved(request, event, replay, label)
+    response = _log_saved(request, event, replay, label)
+    if sheet:
+        response['HX-Retarget'] = '#log-toast'
+        response['HX-Reswap'] = 'innerHTML'
+        response['HX-Trigger'] = '{"refresh-timeline": true, "close-diaper": true}'
+    return response
 
 
 @require_http_methods(['GET', 'POST'])
@@ -939,19 +1266,19 @@ def event_edit(request, event_id):
                     event_id=event.pk,
                 )
             elif event.kind == Event.Kind.DIAPER:
-                event.diaper_type = request.POST.get('diaper_type') or ''
-                event.notes = request.POST.get('notes') or ''
-                event.occurred_at = _parse_when(request)
-                if event.diaper_type not in Event.DiaperType.values:
-                    raise ValidationError(
-                        {'diaper_type': 'Choose wet, dirty, both, or dry.'}
-                    )
-                reject_if_too_far_future(event.occurred_at)
-                if len(event.notes) > 2000:
-                    raise ValidationError(
-                        {'notes': 'Notes are limited to 2000 characters.'}
-                    )
-                event.save(actor=request.user, expected_version=expected)
+                update_diaper(
+                    actor=request.user,
+                    event=event,
+                    diaper_type=_posted_diaper_type(request),
+                    occurred_at=_parse_when(request),
+                    notes=request.POST.get('notes') or '',
+                    expected_version=expected,
+                    texture=request.POST.get('texture') or '',
+                    color=request.POST.get('color') or '',
+                    blowout=_posted_flag(request, 'blowout'),
+                    rash=_posted_flag(request, 'rash'),
+                    replace_detail=_posts_diaper_detail(request),
+                )
             else:
                 event.notes = request.POST.get('notes') or ''
                 event.occurred_at = _parse_when(request)
@@ -1847,17 +2174,19 @@ const SHELL = [
   '/static/js/app.js',
   '/static/js/sleep.js',
   '/static/js/feed_sheet.js',
+  '/static/js/pump_sheet.js',
+  '/static/js/diaper_sheet.js',
   '/static/js/htmx.min.js',
   '/static/icons/icon-192.png',
 ];
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open('shell-v6').then((cache) => cache.addAll(SHELL)));
+  event.waitUntil(caches.open('shell-v7').then((cache) => cache.addAll(SHELL)));
   self.skipWaiting();
 });
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((key) => key !== 'shell-v6').map((key) => caches.delete(key)))
+      Promise.all(keys.filter((key) => key !== 'shell-v7').map((key) => caches.delete(key)))
     ).then(() => self.clients.claim())
   );
 });

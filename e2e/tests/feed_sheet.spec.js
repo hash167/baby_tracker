@@ -114,7 +114,8 @@ test('feed menu, breast timer, bottle amount, and solids', async ({ page }) => {
   await expect(page.locator('#log-toast')).toContainText('Saved Solids');
   await expect(page.locator('#feed-card')).toContainText('peas');
 
-  await page.locator('#diaper-card summary.add').click();
+  await page.locator('#diaper-card .diaper-launch').click();
+  await expect(page.locator('#diaper-sheet')).toBeVisible();
   expect(await overflows(page)).toEqual([]);
 });
 
