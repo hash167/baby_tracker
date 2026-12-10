@@ -873,9 +873,7 @@ def _posted_flag(request, name) -> bool:
 
 
 def _posts_diaper_detail(request) -> bool:
-    return any(
-        name in request.POST for name in ('texture', 'color', 'blowout', 'rash')
-    )
+    return any(name in request.POST for name in ('texture', 'color', 'blowout', 'rash'))
 
 
 def _posted_diaper_type(request) -> str:
@@ -948,7 +946,9 @@ def _pump_sheet_context(request, event=None, error='', mode=None):
             'left_ml': _amount_text(archive.get('left_ml')),
             'right_ml': _amount_text(archive.get('right_ml')),
             'total_ml': _amount_text(volume if mode == 'total' else None),
-            'volume_label': '—' if volume in (None, '') else f'{_amount_text(volume)} mL',
+            'volume_label': '—'
+            if volume in (None, '')
+            else f'{_amount_text(volume)} mL',
             'notes': event.notes if event is not None else '',
             'act_url': reverse('pump-sheet'),
         }
@@ -958,11 +958,15 @@ def _pump_sheet_context(request, event=None, error='', mode=None):
 
 def _diaper_sheet_context(request, event=None, error=''):
     now = timezone.now()
-    flags = flags_for(event.diaper_type) if event is not None else {
-        'wet': False,
-        'dirty': False,
-        'dry': False,
-    }
+    flags = (
+        flags_for(event.diaper_type)
+        if event is not None
+        else {
+            'wet': False,
+            'dirty': False,
+            'dry': False,
+        }
+    )
     archive = (event.archive or {}) if event is not None else {}
     when = event.occurred_at if event is not None else now
     return {

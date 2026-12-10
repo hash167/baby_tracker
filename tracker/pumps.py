@@ -393,9 +393,7 @@ def _apply_amounts(
         event.right_seconds = right
     archive['volume_ml'] = volume
     archive['total'] = (
-        None
-        if volume is None
-        else {'amount': volume, 'unit': 'ml', 'ml': volume}
+        None if volume is None else {'amount': volume, 'unit': 'ml', 'ml': volume}
     )
     if mode == 'sides':
         archive['left'] = _measurement(left_ml)
@@ -447,7 +445,7 @@ def _stored_seconds(archive, key, fallback) -> int:
         raw = fallback
     try:
         number = int(raw or 0)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return 0
     return number if number > 0 else 0
 
