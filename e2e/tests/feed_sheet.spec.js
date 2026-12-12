@@ -82,8 +82,11 @@ test('feed menu, breast timer, bottle amount, and solids', async ({ page }) => {
   await breast.getByRole('button', { name: 'Start Right' }).click();
   await expect(breast.locator('[data-side="right"]')).toContainText('Pause');
   await expect(breast.locator('[data-side="left"]')).toContainText('Start Left');
+  await breast.getByRole('button', { name: 'Pause' }).click();
+  await expect(breast.getByRole('button', { name: 'Start Right' })).toBeVisible();
   await breast.getByRole('button', { name: 'Save' }).click();
   await expect(page.locator('#log-toast')).toContainText('Saved Breastfeed');
+  await expect(page.locator('#feed-card')).not.toContainText('Feeding');
 
   await page.locator('#feed-card .feed-launch').click();
   await page.getByRole('button', { name: 'Bottle Feed' }).click();

@@ -37,9 +37,12 @@ test('save keeps sleep, breast, and pump timers running', async ({ page }) => {
   const leftPill = breast.locator('[data-side="left"] .side-pill');
   if ((await leftPill.innerText()).includes('Pause')) {
     await leftPill.click();
+    await expect(breast.getByRole('button', { name: 'Start Left' })).toBeVisible();
     await breast.getByRole('button', { name: 'Save' }).click();
+    await expect(page.locator('#feed-dialog')).toBeHidden();
     await page.locator('#feed-card .feed-launch').click();
     await page.getByRole('button', { name: 'Breastfeed' }).click();
+    await expect(breast.getByRole('heading', { name: 'Breastfeed' })).toBeVisible();
   }
   await breast.getByRole('button', { name: 'Start Left' }).click();
   await expect(breast.getByRole('button', { name: 'Pause' })).toBeVisible();
@@ -57,6 +60,8 @@ test('save keeps sleep, breast, and pump timers running', async ({ page }) => {
   await expect(page.locator('#feed-dialog')).toBeHidden();
   await expect(page.locator('#feed-card')).toContainText('Feeding');
   await page.locator('#feed-card button.hero-feed').click();
+  await expect(page.locator('#feed-dialog')).toBeVisible();
+  await expect(breast.getByRole('heading', { name: 'Breastfeed' })).toBeVisible();
   await expect(breast.getByRole('button', { name: 'Pause' })).toBeVisible();
   await expect(breast.locator('#breast-notes')).toHaveValue('still feeding');
   await breast.getByRole('button', { name: 'Pause' }).click();
