@@ -56,6 +56,7 @@ spec:
               app.kubernetes.io/component: app
       containers:
         - name: app
+          # Image command is gunicorn with --workers 2 and --timeout 120.
           image: ghcr.io/hash167/baby_tracker:REPLACE_SHA
           imagePullPolicy: IfNotPresent
           ports:

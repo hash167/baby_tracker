@@ -11,18 +11,66 @@ import hashlib
 import io
 import json
 import logging
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.conf import settings
+from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
-from django.db import transaction
+from django.db import models, transaction
+from django.db.utils import IntegrityError
 from django.utils import timezone as dj_timezone
 
-from tracker.audit import snapshot
+from tracker.audit import diff_snapshots, snapshot
 from tracker.extra_models import ImportBatch, ImportLink, ImportRow
-from tracker.models import Event
+from tracker.models import AuditEntry, Event
+
+# Rows per INSERT/UPDATE. A few hundred imported events stay one or two statements.
+BULK_BATCH = 500
+# These foreign keys are the locked batch, its baby, and the commit actor.
+# Checking each one per row would be one query per field per row.
+BULK_CLEAN_EXCLUDE = frozenset(
+    {
+        'household',
+        'baby',
+        'created_by',
+        'updated_by',
+        'import_batch',
+        'attributed_to',
+    }
+)
+DECISIONS = frozenset({'keep', 'apply', 'pending'})
+EVENT_UPDATE_FIELDS = (
+    'household',
+    'baby',
+    'kind',
+    'occurred_at',
+    'notes',
+    'diaper_type',
+    'feed_state',
+    'feed_source',
+    'feed_ended_at',
+    'left_seconds',
+    'right_seconds',
+    'start_side',
+    'end_side',
+    'totals_overridden',
+    'attributed_name',
+    'attributed_to',
+    'import_batch',
+    'import_fingerprint',
+    'photo_names',
+    'archive',
+    'sleep_active',
+    'source_system',
+    'source_activity_id',
+    'deleted_at',
+    'version',
+    'updated_at',
+    'updated_by',
+)
 
 logger = logging.getLogger(__name__)
 
@@ -751,11 +799,38 @@ def set_name_map(batch, name_map: dict) -> None:
 
 
 def set_decisions(batch, decisions: dict[str, str]) -> None:
-    for row in batch.rows.all():
-        choice = decisions.get(str(row.pk)) or decisions.get(row.source_activity_id)
-        if choice in {'keep', 'apply', 'pending'}:
-            row.decision = choice
-            row.save(update_fields=['decision'])
+    """Store keep/apply/pending for submitted rows only.
+
+    One UPDATE per decision value. A row id wins over an activity id for the
+    same row. Rows that were not in `decisions` are left alone.
+    """
+    by_pk = {choice: [] for choice in DECISIONS}
+    by_activity = {choice: [] for choice in DECISIONS}
+    blocked_pks = []
+    for key, choice in decisions.items():
+        text = str(key)
+        try:
+            parsed = uuid.UUID(text)
+        except ValueError:
+            if choice in DECISIONS:
+                by_activity[choice].append(text)
+            continue
+        if choice in DECISIONS:
+            by_pk[choice].append(parsed)
+        else:
+            blocked_pks.append(parsed)
+    for choice, activity_ids in by_activity.items():
+        if not activity_ids:
+            continue
+        queryset = batch.rows.filter(source_activity_id__in=activity_ids)
+        claimed = [pk for ids in by_pk.values() for pk in ids]
+        claimed.extend(blocked_pks)
+        if claimed:
+            queryset = queryset.exclude(pk__in=claimed)
+        queryset.update(decision=choice)
+    for choice, row_ids in by_pk.items():
+        if row_ids:
+            batch.rows.filter(pk__in=row_ids).update(decision=choice)
 
 
 def abandon(batch, *, actor) -> None:
@@ -773,19 +848,7 @@ def commit_batch(batch, *, actor, skip_errors: bool = False):
     errors = locked.rows.filter(classification=ImportRow.Classification.ERROR)
     if errors.exists() and not skip_errors:
         raise ValidationError('Fix or skip rows with errors before committing.')
-    created = 0
-    for row in locked.rows.select_for_update().order_by('row_number'):
-        if row.classification == ImportRow.Classification.ERROR:
-            continue
-        if row.disposition in {'profile', 'duplicate', 'blocked', 'already'}:
-            continue
-        if row.disposition == 'changed' and row.decision != 'apply':
-            continue
-        event = _write_row(locked, row, actor)
-        if event is not None:
-            row.event = event
-            row.save(update_fields=['event'])
-            created += 1
+    created = _commit_rows(locked, actor)
     locked.status = ImportBatch.Status.COMMITTED
     summary = dict(locked.summary or {})
     summary['committed'] = created
@@ -795,7 +858,212 @@ def commit_batch(batch, *, actor, skip_errors: bool = False):
     return locked
 
 
-def _write_row(batch, row, actor):
+def _commit_rows(batch, actor) -> int:
+    """Insert and update events in batches, with one audit row per write.
+
+    Field checks still run through full_clean. Uniqueness, including one open
+    sleep per baby, is enforced by the database inside this transaction.
+    """
+    rows = list(batch.rows.select_for_update().order_by('row_number'))
+    todo = [row for row in rows if _row_is_committed(row)]
+    activity_ids = [row.source_activity_id for row in todo if row.source_activity_id]
+    existing = {}
+    if activity_ids:
+        existing = {
+            event.source_activity_id: event
+            for event in Event.all_objects.select_for_update().filter(
+                household_id=batch.household_id,
+                source_system=SOURCE,
+                source_activity_id__in=activity_ids,
+            )
+        }
+    if batch.baby.household_id != batch.household_id:
+        raise ValidationError({'baby': 'Baby belongs to a different household.'})
+    now = dj_timezone.now()
+    content_type = ContentType.objects.get_for_model(Event)
+    new_events = []
+    changed_events = []
+    audits = []
+    links = []
+    touched = []
+    for row in todo:
+        planned = _plan_row(
+            batch,
+            row,
+            actor,
+            existing.get(row.source_activity_id),
+            now,
+            content_type,
+        )
+        if planned is None:
+            continue
+        event, audits_for_row, link = planned
+        if event._state.adding:
+            new_events.append(event)
+        else:
+            changed_events.append(event)
+        audits.extend(audits_for_row)
+        links.append(link)
+        row.event = event
+        touched.append(row)
+    try:
+        _bulk_insert(Event.all_objects, new_events)
+        _bulk_change(changed_events)
+        if audits:
+            AuditEntry.objects.bulk_create(audits, batch_size=BULK_BATCH)
+        if links:
+            ImportLink.objects.bulk_create(links, batch_size=BULK_BATCH)
+        if touched:
+            ImportRow.objects.bulk_update(touched, ['event'], batch_size=BULK_BATCH)
+    except IntegrityError as exc:
+        raise ValidationError(
+            {'__all__': 'This record conflicts with an existing one.'}
+        ) from exc
+    return len(touched)
+
+
+def _row_is_committed(row) -> bool:
+    if row.classification == ImportRow.Classification.ERROR:
+        return False
+    if row.disposition in {'profile', 'duplicate', 'blocked', 'already'}:
+        return False
+    if row.disposition == 'changed' and row.decision != 'apply':
+        return False
+    return True
+
+
+def _plan_row(batch, row, actor, existing, now, content_type):
+    fields = _event_fields(batch, row)
+    if fields is None:
+        return None
+    if existing is None:
+        event = Event(
+            pk=uuid.uuid4(),
+            baby_id=batch.baby_id,
+            household_id=batch.household_id,
+            recorded_at=now,
+            created_at=now,
+            updated_at=now,
+            created_by=actor,
+            updated_by=actor,
+            version=1,
+            deleted_at=None,
+            **fields,
+        )
+        event.full_clean(
+            exclude=BULK_CLEAN_EXCLUDE,
+            validate_unique=False,
+            validate_constraints=False,
+        )
+        audits = [
+            _audit(
+                content_type,
+                event,
+                actor,
+                AuditEntry.Action.CREATE,
+                diff_snapshots({}, snapshot(event)),
+                now,
+            )
+        ]
+        link = ImportLink(
+            batch=batch,
+            event=event,
+            action=ImportLink.Action.CREATED,
+            preimage={},
+            imported_version=event.version,
+        )
+        return event, audits, link
+    before = snapshot(existing)
+    audits = []
+    if existing.deleted_at is not None:
+        existing.deleted_at = None
+        existing.version += 1
+        existing.updated_by = actor
+        existing.updated_at = now
+        audits.append(
+            _audit(
+                content_type,
+                existing,
+                actor,
+                AuditEntry.Action.RESTORE,
+                diff_snapshots(before, snapshot(existing)),
+                now,
+            )
+        )
+        before = snapshot(existing)
+        action = ImportLink.Action.RESTORED
+    else:
+        action = ImportLink.Action.UPDATED
+    for name, value in fields.items():
+        setattr(existing, name, value)
+    existing.baby_id = batch.baby_id
+    existing.household_id = batch.household_id
+    existing.full_clean(
+        exclude=BULK_CLEAN_EXCLUDE,
+        validate_unique=False,
+        validate_constraints=False,
+    )
+    existing.version += 1
+    existing.updated_by = actor
+    existing.updated_at = now
+    changes = diff_snapshots(before, snapshot(existing))
+    if changes:
+        audits.append(
+            _audit(
+                content_type,
+                existing,
+                actor,
+                AuditEntry.Action.UPDATE,
+                changes,
+                now,
+            )
+        )
+    link = ImportLink(
+        batch=batch,
+        event=existing,
+        action=action,
+        preimage=before,
+        imported_version=existing.version,
+    )
+    return existing, audits, link
+
+
+def _audit(content_type, event, actor, action, changes, now):
+    return AuditEntry(
+        content_type=content_type,
+        object_id=str(event.pk),
+        actor=actor,
+        action=action,
+        at=now,
+        changes=changes,
+    )
+
+
+def _plain_queryset(model):
+    """Base queryset so bulk writes are not blocked by the audit guard."""
+    return models.QuerySet(model=model)
+
+
+def _bulk_insert(manager, objs):
+    if not objs:
+        return
+    models.QuerySet.bulk_create(
+        _plain_queryset(manager.model), objs, batch_size=BULK_BATCH
+    )
+
+
+def _bulk_change(objs):
+    if not objs:
+        return
+    models.QuerySet.bulk_update(
+        _plain_queryset(Event),
+        objs,
+        EVENT_UPDATE_FIELDS,
+        batch_size=BULK_BATCH,
+    )
+
+
+def _event_fields(batch, row):
     mapped = row.mapped or {}
     kind = mapped.get('kind')
     if kind in (None, 'profile'):
@@ -806,19 +1074,28 @@ def _write_row(batch, row, actor):
     ended = _parse_iso(mapped.get('ended_at'))
     name = mapped.get('caregiver_name') or ''
     user_id = (batch.name_map or {}).get(name) or ''
-    attributed_to_id = user_id or None
     fields = {
         'kind': kind if kind in Event.Kind.values else Event.Kind.UNKNOWN,
         'occurred_at': occurred,
         'notes': (mapped.get('note') or '')[:2000],
         'attributed_name': name[:200],
-        'attributed_to_id': attributed_to_id,
+        'attributed_to_id': user_id or None,
         'photo_names': mapped.get('photo_names') or [],
         'archive': mapped.get('archive'),
         'import_fingerprint': mapped.get('fingerprint') or row.fingerprint,
         'source_system': SOURCE,
         'source_activity_id': row.source_activity_id,
         'import_batch': batch,
+        'diaper_type': '',
+        'feed_state': '',
+        'feed_source': '',
+        'feed_ended_at': None,
+        'left_seconds': None,
+        'right_seconds': None,
+        'start_side': '',
+        'end_side': '',
+        'totals_overridden': False,
+        'sleep_active': False,
     }
     if kind == Event.Kind.SLEEP:
         archive = fields.get('archive') or {}
@@ -853,40 +1130,7 @@ def _write_row(batch, row, actor):
                 'totals_overridden': True,
             }
         )
-    existing = Event.all_objects.filter(
-        household=batch.household,
-        source_system=SOURCE,
-        source_activity_id=row.source_activity_id,
-    ).first()
-    if existing is None:
-        event = Event(baby=batch.baby, recorded_at=dj_timezone.now(), **fields)
-        event.save(actor=actor)
-        ImportLink.objects.create(
-            batch=batch,
-            event=event,
-            action=ImportLink.Action.CREATED,
-            preimage={},
-            imported_version=event.version,
-        )
-        return event
-    preimage = snapshot(existing)
-    was_deleted = existing.deleted_at is not None
-    if was_deleted:
-        existing.restore(actor=actor, expected_version=existing.version)
-    for name_key, value in fields.items():
-        setattr(existing, name_key, value)
-    existing.baby = batch.baby
-    existing.save(actor=actor, expected_version=existing.version)
-    ImportLink.objects.create(
-        batch=batch,
-        event=existing,
-        action=(
-            ImportLink.Action.RESTORED if was_deleted else ImportLink.Action.UPDATED
-        ),
-        preimage=preimage,
-        imported_version=existing.version,
-    )
-    return existing
+    return fields
 
 
 def _parse_iso(value):

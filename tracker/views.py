@@ -1910,11 +1910,11 @@ def import_preview(request, batch_id):
     if request.method == 'POST':
         decisions = {}
         name_map = {}
-        for row in batch.rows.all():
-            decisions[str(row.pk)] = request.POST.get(f'decision-{row.pk}', 'keep')
-            name = (row.mapped or {}).get('caregiver_name') or ''
-            if name:
-                name_map[name] = request.POST.get(f'map-{name}', '')
+        for key, value in request.POST.items():
+            if key.startswith('decision-'):
+                decisions[key.removeprefix('decision-')] = value
+            elif key.startswith('map-'):
+                name_map[key.removeprefix('map-')] = value
         set_decisions(batch, decisions)
         member_ids = {
             str(item.user_id)

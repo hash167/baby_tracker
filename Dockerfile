@@ -56,4 +56,6 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
 
 ENTRYPOINT ["/app/docker/entrypoint.sh"]
 # Access logs are off. A default access line would include invite tokens in the path.
-CMD ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000", "--workers", "2", "--no-control-socket"]
+# Two workers. The 120s timeout covers a bulk import commit; the default 30s
+# does not. The k8s Deployment does not override this command.
+CMD ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000", "--workers", "2", "--timeout", "120", "--no-control-socket"]

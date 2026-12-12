@@ -332,16 +332,18 @@ def test_commit_failure_leaves_no_rows_and_files_expire(monkeypatch):
         baby=baby,
         text=FIXTURE.read_text(),
     )
+    from django.db import models
+
     calls = {'n': 0}
-    original = Event.save
+    original = models.QuerySet.bulk_create
 
-    def boom(self, *args, **kwargs):
+    def boom(self, objs, *args, **kwargs):
         calls['n'] += 1
-        if calls['n'] == 2:
+        if calls['n'] > 1:
             raise RuntimeError('commit failed')
-        return original(self, *args, **kwargs)
+        return original(self, objs, *args, **kwargs)
 
-    monkeypatch.setattr(Event, 'save', boom)
+    monkeypatch.setattr(models.QuerySet, 'bulk_create', boom)
     with pytest.raises(RuntimeError):
         commit_batch(batch, actor=actor, skip_errors=True)
     assert Event.objects.count() == 0
