@@ -34,6 +34,30 @@ Committing writes diapers and finished feeds, including per-side totals and the 
 
 The column layout the parser expects is described in [docs/nara_csv_format.md](docs/nara_csv_format.md). Files in this repository are synthetic. A real family export stays off this repo, off issues, and off CI. Checking a real export is a private step described in [docs/runbooks/private-import.md](docs/runbooks/private-import.md).
 
+## Data model
+
+PostgreSQL. The tracker tables are listed below. Sign-in accounts are Django's `auth_user`. Browser sessions are `django_session`. `tracker_trackedsession` points at both so one session can be revoked.
+
+Household, baby, membership, invitation, import batch, and event rows are versioned and soft-deleted (`deleted_at`). The default manager hides deleted rows. Each of those writes also inserts `tracker_auditentry`: content type, object id, actor, action, and a JSON `changes` object. That payload stays in the database.
+
+| Table | Purpose |
+| --- | --- |
+| `tracker_household` | One family. `timezone` is the IANA zone used to group a local day. Instants are stored in UTC. |
+| `tracker_babyprofile` | A baby in that household. A household can have more than one. |
+| `tracker_membership` | A user's role in one household: admin, parent, or caregiver. One row per household and user. `is_active` is false when the membership is turned off. |
+| `tracker_invitation` | A single-use invite for a household role. The signed token is not stored. `accepted_at` is set when it is used. |
+| `tracker_accountcontrol` | One row per user. Raising `generation` invalidates that user's existing sessions. |
+| `tracker_trackedsession` | Maps a Django session key to a user so that session can be deleted. |
+| `tracker_loginthrottle` | Failed-login window. `subject_hash` is not the username. |
+| `tracker_event` | One timeline row for a baby: diaper, feed, bottle, pump, sleep, solids, growth, medical, or unknown. `occurred_at` is the care time. `recorded_at` is set by the server. Diaper type, feed state and sides, and whether a sleep is open are columns on this row. `archive` holds sheet and import details such as pump amounts and diaper texture. At most one open feed and one open sleep per baby. |
+| `tracker_feedingsegment` | One side of a timer feed, with a start and an optional end. Manual and imported feeds have none. At most one open segment per feed. |
+| `tracker_requestkey` | Idempotency key for one actor, scope, and key. A retry returns the same event and does not apply the action again. |
+| `tracker_auditentry` | Who changed an audited row, when, and which fields moved. |
+| `tracker_importbatch` | A staged Nara CSV for one baby. Status is staged, committed, rolled back, or abandoned. Live events are written only on commit. |
+| `tracker_importfile` | The original CSV bytes for that batch. This table is not audited. |
+| `tracker_importrow` | One parsed CSV row: classification, disposition, the keep or apply decision, and the mapped fields. After commit it points at the event. |
+| `tracker_importlink` | What the commit did to one event (created, updated, or restored), the previous field values, and the version rollback compares. |
+
 ## Run it locally
 
 Install [uv](https://docs.astral.sh/uv/), Python 3.15, and Docker. From the repository root:
@@ -112,7 +136,7 @@ Build the image:
 docker build -t baby-tracker .
 ```
 
-The image runs gunicorn and WhiteNoise. It does not migrate on startup and it does not contain a secret. Apply migrations with:
+The image runs gunicorn (two workers, 120 second timeout) and WhiteNoise. It does not migrate on startup and it does not contain a secret. Apply migrations with:
 
 ```bash
 python /app/docker/migrate.py
