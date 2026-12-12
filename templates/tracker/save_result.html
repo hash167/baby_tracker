@@ -14,6 +14,21 @@
       </form>
     {% endif %}
   </div>
+{% elif deleted %}
+  <div class="log-toast-inner" role="status">
+    <p>Deleted.</p>
+    {% if can_undo and event %}
+      <form method="post" action="{% url 'event-restore' event.pk %}"
+            hx-post="{% url 'event-restore' event.pk %}"
+            hx-target="#log-toast"
+            hx-swap="innerHTML">
+        {% csrf_token %}
+        <button type="submit">Undo</button>
+      </form>
+    {% endif %}
+  </div>
+{% elif restored %}
+  <div class="log-toast-inner" role="status"><p>Restored.</p></div>
 {% elif undone %}
   <div class="log-toast-inner" role="status"><p>Removed.</p></div>
 {% else %}

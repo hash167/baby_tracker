@@ -119,6 +119,7 @@ RECORD_KIND = {
     'pump': Event.Kind.PUMP,
     'diaper': Event.Kind.DIAPER,
     'sleep': Event.Kind.SLEEP,
+    'baby first': Event.Kind.BABY_FIRST,
     'growth': Event.Kind.GROWTH,
     'medical': Event.Kind.MEDICAL,
     'medicine': Event.Kind.MEDICAL,
@@ -232,6 +233,8 @@ def _parse_raw(number: int, raw: dict) -> ParsedRow:
         _growth(row, cleaned)
     elif kind == Event.Kind.MEDICAL:
         _medical(row, cleaned)
+    elif kind == Event.Kind.BABY_FIRST:
+        _baby_first(row, cleaned)
     row.mapped['fingerprint'] = fingerprint(row.mapped)
     return row
 
@@ -599,6 +602,11 @@ def _growth(row: ParsedRow, cleaned: dict) -> None:
         'head': head,
         'head_unit': head_unit,
     }
+
+
+def _baby_first(row: ParsedRow, cleaned: dict) -> None:
+    milestone = cleaned.get('[Baby First] Baby First', '')
+    row.mapped['archive'] = {'milestone': milestone}
 
 
 def _medical(row: ParsedRow, cleaned: dict) -> None:

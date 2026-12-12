@@ -142,6 +142,14 @@
   }
 
   document.body.addEventListener('click', function (event) {
+    var ask = event.target.closest && event.target.closest('[data-ask-delete]');
+    if (ask) {
+      var box = ask.parentElement;
+      var form = box && box.querySelector('[data-delete-form]');
+      if (form) form.hidden = false;
+      ask.hidden = true;
+      return;
+    }
     var open = event.target.closest && event.target.closest('#open-summary');
     if (open) {
       var dialog = document.getElementById('summary-sheet');

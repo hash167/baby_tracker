@@ -17,8 +17,12 @@
         {% if last_side == 'left' %}<p class="last-side">last side</p>{% else %}<p class="last-side last-side-empty" aria-hidden="true">last side</p>{% endif %}
         <p class="side-name">Left</p>
         <p class="side-count">
-          <span class="side-minutes" data-minutes="left">{{ left_minutes }}</span>
-          <span class="unit">M</span>
+          <span class="side-clock" data-clock="left">
+            <span data-minutes="left">{{ left_minutes }}</span>
+            <span class="unit">M</span>
+            <span data-seconds="left">{{ left_remainder }}</span>
+            <span class="unit">S</span>
+          </span>
           <button type="button" class="pencil" data-edit-minutes="left" aria-label="Edit left minutes">✎</button>
         </p>
         <input class="minute-entry" name="left_minutes" form="breast-save" inputmode="numeric" {% if not show_timer %}{% else %}hidden{% endif %} data-minute-input="left" value="{% if not show_timer %}{{ left_minutes }}{% endif %}">
@@ -50,8 +54,12 @@
         {% if last_side == 'right' %}<p class="last-side">last side</p>{% else %}<p class="last-side last-side-empty" aria-hidden="true">last side</p>{% endif %}
         <p class="side-name">Right</p>
         <p class="side-count">
-          <span class="side-minutes" data-minutes="right">{{ right_minutes }}</span>
-          <span class="unit">M</span>
+          <span class="side-clock" data-clock="right">
+            <span data-minutes="right">{{ right_minutes }}</span>
+            <span class="unit">M</span>
+            <span data-seconds="right">{{ right_remainder }}</span>
+            <span class="unit">S</span>
+          </span>
           <button type="button" class="pencil" data-edit-minutes="right" aria-label="Edit right minutes">✎</button>
         </p>
         <input class="minute-entry" name="right_minutes" form="breast-save" inputmode="numeric" {% if not show_timer %}{% else %}hidden{% endif %} data-minute-input="right" value="{% if not show_timer %}{{ right_minutes }}{% endif %}">
@@ -96,7 +104,7 @@
       <div class="wheel" data-picker="start" hidden>
         {% include "tracker/sleep_wheel.html" with picked=start %}
       </div>
-      <p class="sleep-row static-row"><span>Total Time</span><span id="feed-total">{{ left_minutes|add:right_minutes }} M</span></p>
+      <p class="sleep-row static-row"><span>Total Time</span><span id="feed-total"><span data-total-minutes>{{ total_minutes }}</span> <span class="unit">M</span> <span data-total-seconds>{{ total_remainder }}</span> <span class="unit">S</span></span></p>
       <label class="sleep-notes" for="breast-notes">Notes
         <textarea id="breast-notes" name="notes" maxlength="2000" rows="3">{{ notes }}</textarea>
       </label>
@@ -104,6 +112,7 @@
     {% if event %}
       <p class="sheet-links">
         <a href="{% url 'event-history' event.pk %}">History</a>
+        {% include "tracker/delete_entry.html" %}
       </p>
     {% endif %}
   </div>

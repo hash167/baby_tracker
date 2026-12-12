@@ -57,6 +57,9 @@
     </label>
     <button type="submit">Save</button>
   </form>
+  {% if not event.deleted_at %}
+    {% include "tracker/delete_entry.html" %}
+  {% endif %}
   {% if nav_membership.role == 'admin' or nav_membership.role == 'parent' %}
     {% if event.deleted_at %}
       <form method="post" action="{% url 'event-restore' event.pk %}">

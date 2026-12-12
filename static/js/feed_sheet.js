@@ -36,6 +36,22 @@
     if (value) input.value = value;
   }
 
+  function clockParts(seconds) {
+    var whole = Math.max(0, Math.floor(seconds));
+    return {
+      minutes: Math.floor(whole / 60),
+      seconds: whole % 60,
+    };
+  }
+
+  function paintClock(node, minutesName, secondsName, seconds) {
+    var parts = clockParts(seconds);
+    var minutes = node.querySelector('[data-minutes="' + minutesName + '"]');
+    var secs = node.querySelector('[data-seconds="' + secondsName + '"]');
+    if (minutes) minutes.textContent = String(parts.minutes);
+    if (secs) secs.textContent = String(parts.seconds);
+  }
+
   function tickBreast() {
     var node = document.getElementById('feed-breast');
     if (!node) return;
@@ -47,18 +63,19 @@
     }
     var left = Number(node.getAttribute('data-left') || 0) + (side === 'left' ? extra : 0);
     var right = Number(node.getAttribute('data-right') || 0) + (side === 'right' ? extra : 0);
-    var leftNode = node.querySelector('[data-minutes="left"]');
-    var rightNode = node.querySelector('[data-minutes="right"]');
-    if (leftNode) leftNode.textContent = String(Math.floor(left / 60));
-    if (rightNode) rightNode.textContent = String(Math.floor(right / 60));
-    var total = node.querySelector('#feed-total');
-    if (total) total.textContent = String(Math.floor((left + right) / 60)) + ' M';
+    paintClock(node, 'left', 'left', left);
+    paintClock(node, 'right', 'right', right);
+    var totalMinutes = node.querySelector('[data-total-minutes]');
+    var totalSeconds = node.querySelector('[data-total-seconds]');
+    var total = clockParts(left + right);
+    if (totalMinutes) totalMinutes.textContent = String(total.minutes);
+    if (totalSeconds) totalSeconds.textContent = String(total.seconds);
   }
 
   function bindTick() {
     if (tickTimer) window.clearInterval(tickTimer);
     tickBreast();
-    tickTimer = window.setInterval(tickBreast, 1000);
+    tickTimer = window.setInterval(tickBreast, 250);
   }
 
   function load(url) {
@@ -188,8 +205,17 @@
     }
   });
 
-  document.body.addEventListener('close-feed', function () {
+  function closeFeed() {
     var openDialog = hostDialog();
     if (openDialog && openDialog.close) openDialog.close();
+  }
+
+  document.body.addEventListener('close-feed', closeFeed);
+
+  document.body.addEventListener('htmx:afterRequest', function (event) {
+    if (!event.detail.successful) return;
+    var form = event.detail.elt;
+    if (!form || !form.matches || !form.matches('[data-feed-form]')) return;
+    closeFeed();
   });
 })();

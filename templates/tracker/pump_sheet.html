@@ -152,6 +152,7 @@
     {% if event %}
       <p class="sheet-links">
         <a href="{% url 'event-history' event.pk %}">History</a>
+        {% include "tracker/delete_entry.html" %}
       </p>
     {% endif %}
   </div>

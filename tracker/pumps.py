@@ -206,6 +206,22 @@ def save_pump(
                 _remember(actor, key, 'save', event)
                 event.refresh_from_db()
                 return event, False
+            if session is not None and (session.archive or {}).get('running'):
+                if not event_id or str(session.pk) == str(event_id):
+                    _expect(session, expected_version)
+                    _write_open(
+                        session,
+                        actor,
+                        occurred_at=occurred_at,
+                        mode=mode,
+                        notes=notes,
+                        left_ml=left_amount,
+                        right_ml=right_amount,
+                        total_ml=total_amount,
+                    )
+                    _remember(actor, key, 'save', session)
+                    session.refresh_from_db()
+                    return session, False
             if session is not None:
                 _expect(session, expected_version)
                 _write_finished(
@@ -319,6 +335,49 @@ def _freeze(session, now):
     session.archive = archive
     session.left_seconds = left
     session.right_seconds = right
+
+
+def _write_open(
+    event,
+    actor,
+    *,
+    occurred_at,
+    mode,
+    notes,
+    left_ml,
+    right_ml,
+    total_ml,
+):
+    """Store edits on a pump whose timer is still running."""
+    archive = dict(event.archive or {})
+    running = archive.get('running') or ''
+    since = archive.get('running_since')
+    if running == 'total':
+        mode = 'total'
+    elif running in ('left', 'right'):
+        mode = 'sides'
+    event.occurred_at = occurred_at
+    event.notes = notes
+    event.feed_state = Event.FeedState.ACTIVE
+    if mode == 'total':
+        volume = total_ml
+        archive['left_ml'] = None
+        archive['right_ml'] = None
+    else:
+        volume = _sum_ml(left_ml, right_ml)
+        archive['left_ml'] = left_ml
+        archive['right_ml'] = right_ml
+        archive['left'] = _measurement(left_ml)
+        archive['right'] = _measurement(right_ml)
+    archive['mode'] = mode
+    archive['running'] = running
+    archive['running_since'] = since
+    archive['volume_ml'] = volume
+    archive['total'] = (
+        None if volume is None else {'amount': volume, 'unit': 'ml', 'ml': volume}
+    )
+    event.archive = archive
+    event.save(actor=actor, expected_version=event.version)
 
 
 def _write_finished(

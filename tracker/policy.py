@@ -81,5 +81,6 @@ ARCHIVED_KINDS = (
     Event.Kind.SLEEP,
     Event.Kind.GROWTH,
     Event.Kind.MEDICAL,
+    Event.Kind.BABY_FIRST,
     Event.Kind.UNKNOWN,
 )

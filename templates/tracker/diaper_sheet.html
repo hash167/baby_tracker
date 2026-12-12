@@ -1,4 +1,5 @@
-<form id="diaper-sheet" class="feed-sheet diaper-sheet" method="post" action="{% url 'diaper-create' %}" hx-post="{% url 'diaper-create' %}" hx-target="#diaper-sheet-host" hx-swap="innerHTML" data-idempotent data-diaper-form data-diaper-sheet>
+<div id="diaper-sheet" class="feed-sheet diaper-sheet" data-diaper-sheet>
+<form method="post" action="{% url 'diaper-create' %}" hx-post="{% url 'diaper-create' %}" hx-target="#diaper-sheet-host" hx-swap="innerHTML" data-idempotent data-diaper-form>
   <header class="diaper-bar">
     <button type="button" class="sheet-x" data-close-diaper aria-label="Close">×</button>
     <h2 class="diaper-title">Diaper</h2>
@@ -57,10 +58,12 @@
     <label class="sleep-notes" for="diaper-notes">Notes
       <textarea id="diaper-notes" name="notes" maxlength="2000" rows="3">{{ notes }}</textarea>
     </label>
+  </div>
+</form>
     {% if event %}
       <p class="sheet-links">
         <a href="{% url 'event-history' event.pk %}">History</a>
+        {% include "tracker/delete_entry.html" %}
       </p>
     {% endif %}
-  </div>
-</form>
+</div>

@@ -49,7 +49,7 @@ Household, baby, membership, invitation, import batch, and event rows are versio
 | `tracker_accountcontrol` | One row per user. Raising `generation` invalidates that user's existing sessions. |
 | `tracker_trackedsession` | Maps a Django session key to a user so that session can be deleted. |
 | `tracker_loginthrottle` | Failed-login window. `subject_hash` is not the username. |
-| `tracker_event` | One timeline row for a baby: diaper, feed, bottle, pump, sleep, solids, growth, medical, or unknown. `occurred_at` is the care time. `recorded_at` is set by the server. Diaper type, feed state and sides, and whether a sleep is open are columns on this row. `archive` holds sheet and import details such as pump amounts and diaper texture. At most one open feed and one open sleep per baby. |
+| `tracker_event` | One timeline row for a baby: diaper, feed, bottle, pump, sleep, solids, baby first, growth, medical, or unknown. `occurred_at` is the care time. `recorded_at` is set by the server. Diaper type, feed state and sides, and whether a sleep is open are columns on this row. `archive` holds sheet and import details such as pump amounts, diaper texture, and a Baby First milestone. At most one open feed and one open sleep per baby. |
 | `tracker_feedingsegment` | One side of a timer feed, with a start and an optional end. Manual and imported feeds have none. At most one open segment per feed. |
 | `tracker_requestkey` | Idempotency key for one actor, scope, and key. A retry returns the same event and does not apply the action again. |
 | `tracker_auditentry` | Who changed an audited row, when, and which fields moved. |

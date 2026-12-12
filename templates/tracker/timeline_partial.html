@@ -14,7 +14,7 @@
             {% with detail=event|diaper_detail %}
               {% if detail %}<span class="diaper-detail">{{ detail }}</span>{% endif %}
             {% endwith %}
-          {% elif event.kind == 'bottle' or event.kind == 'pump' %}
+          {% elif event.kind == 'bottle' or event.kind == 'pump' or event.kind == 'baby_first' %}
             <strong class="activity-label">{{ event|activity_label }}</strong>
           {% else %}
             <strong>{{ event.get_kind_display }}</strong>
@@ -43,11 +43,7 @@
              {% if event.kind == 'diaper' %}data-open-diaper data-diaper-id="{{ event.pk }}"{% endif %}>Edit</a>
           <a href="{% url 'event-history' event.pk %}">History</a>
           {% if event.created_by_id == request.user.pk or nav_membership.role == 'admin' or nav_membership.role == 'parent' %}
-            <form method="post" action="{% url 'event-delete' event.pk %}">
-              {% csrf_token %}
-              <input type="hidden" name="version" value="{{ event.version }}">
-              <button type="submit" class="quiet">Delete</button>
-            </form>
+            {% include "tracker/delete_entry.html" %}
           {% endif %}
         </p>
       </li>

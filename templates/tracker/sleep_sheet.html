@@ -91,13 +91,7 @@
       <p class="sheet-links">
         <a href="{% url 'event-history' event.pk %}">History</a>
         {% if editable %}
-          <form method="post" action="{% url 'event-delete' event.pk %}"
-                hx-post="{% url 'event-delete' event.pk %}"
-                hx-target="#log-toast" hx-swap="innerHTML" data-undo>
-            {% csrf_token %}
-            <input type="hidden" name="version" value="{{ event.version }}">
-            <button type="submit" class="quiet">Delete</button>
-          </form>
+          {% include "tracker/delete_entry.html" %}
         {% endif %}
       </p>
     {% endif %}

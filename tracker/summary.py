@@ -40,6 +40,7 @@ OTHER_KIND_LABELS = {
     Event.Kind.SLEEP: 'Sleep',
     Event.Kind.GROWTH: 'Growth',
     Event.Kind.MEDICAL: 'Medical',
+    Event.Kind.BABY_FIRST: 'Baby First',
     Event.Kind.UNKNOWN: 'Unknown',
     Event.Kind.EVENT: 'Event',
 }
@@ -245,10 +246,7 @@ def time_since(instant: datetime | None, *, now=None):
 
 def change_marker(baby) -> str:
     """Cheap ETag material: latest write and how many visible rows."""
-    rows = Event.objects.filter(
-        baby=baby,
-        kind__in=(*VISIBLE_KINDS, Event.Kind.SLEEP),
-    )
+    rows = Event.objects.filter(baby=baby)
     latest = rows.order_by('-updated_at').values_list('updated_at', 'version').first()
     count = rows.count()
     if latest is None:

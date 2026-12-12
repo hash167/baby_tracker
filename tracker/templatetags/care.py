@@ -139,6 +139,11 @@ def activity_label(event):
         if shown:
             parts.append(shown)
         return ' · '.join(parts)
+    if event.kind == 'baby_first':
+        milestone = (archive.get('milestone') or '').strip()
+        if milestone:
+            return f'Baby First · {milestone}'
+        return 'Baby First'
     if event.kind == 'pump':
         shown = _format_measurement(archive.get('total'))
         if not shown and archive.get('volume_ml') is not None:

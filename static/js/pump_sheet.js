@@ -234,8 +234,17 @@
     }
   });
 
-  document.body.addEventListener('close-pump', function () {
+  function closePump() {
     var openDialog = dialog();
     if (openDialog && openDialog.close) openDialog.close();
+  }
+
+  document.body.addEventListener('close-pump', closePump);
+
+  document.body.addEventListener('htmx:afterRequest', function (event) {
+    if (!event.detail.successful) return;
+    var form = event.detail.elt;
+    if (!form || !form.matches || !form.matches('[data-pump-form]')) return;
+    closePump();
   });
 })();

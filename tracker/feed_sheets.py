@@ -10,10 +10,13 @@ import uuid
 from datetime import timedelta
 
 from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.utils import timezone
 
 from tracker.bottles import create_bottle, update_bottle
 from tracker.clock import ensure_aware, reject_if_too_far_future, require_key
+from tracker.exceptions import VersionConflict
+from tracker.extra_models import RequestKey
 from tracker.feeds import (
     apply_timer,
     create_manual_feed,
@@ -21,7 +24,7 @@ from tracker.feeds import (
     open_feed,
     update_feed_totals,
 )
-from tracker.models import Event
+from tracker.models import BabyProfile, Event
 
 OPEN = (Event.FeedState.ACTIVE, Event.FeedState.PAUSED)
 
@@ -83,12 +86,28 @@ def save_breast(
     expected_version: int | None = None,
     now=None,
 ):
-    """Finish a running timer or store typed minutes on a saved feed."""
+    """Keep an active timer running, or finish a paused or manual feed."""
     now = now or timezone.now()
     occurred_at = ensure_aware(occurred_at, 'occurred_at')
     reject_if_too_far_future(occurred_at, now=now)
     typed = left_seconds is not None or right_seconds is not None
     session = open_feed(baby)
+    if (
+        session is not None
+        and session.feed_state == Event.FeedState.ACTIVE
+        and (not event_id or str(session.pk) == str(event_id))
+    ):
+        return _keep_running_breast(
+            actor=actor,
+            baby=baby,
+            session=session,
+            occurred_at=occurred_at,
+            notes=notes,
+            idempotency_key=idempotency_key,
+            expected_version=expected_version
+            if expected_version is not None
+            else session.version,
+        )
     if event_id and (session is None or str(session.pk) != str(event_id)):
         event = _feed(baby, event_id)
         left, right = _typed_or_stored(event, left_seconds, right_seconds, typed)
@@ -311,6 +330,48 @@ def save_bottle_sheet(
         idempotency_key=idempotency_key,
         now=now,
     )
+
+
+def _keep_running_breast(
+    *,
+    actor,
+    baby,
+    session,
+    occurred_at,
+    notes,
+    idempotency_key,
+    expected_version,
+):
+    """Store start time and notes. Leave the open side running."""
+    key = require_key(idempotency_key)
+    notes = _short_notes(notes)
+    with transaction.atomic():
+        BabyProfile.all_objects.select_for_update().get(pk=baby.pk)
+        prior = (
+            RequestKey.objects.filter(actor=actor, scope='feed', key=key)
+            .select_related('event')
+            .first()
+        )
+        if prior is not None and prior.event_id:
+            return prior.event, True
+        session.refresh_from_db()
+        if session.feed_state != Event.FeedState.ACTIVE:
+            raise ValidationError('The feed is not running.')
+        if session.version != expected_version:
+            raise VersionConflict(
+                model_label=Event._meta.label,
+                pk=session.pk,
+                expected_version=expected_version,
+                current_version=session.version,
+            )
+        session.notes = notes
+        session.occurred_at = occurred_at
+        session.save(actor=actor, expected_version=session.version)
+        RequestKey.objects.create(
+            actor=actor, scope='feed', key=key, action='save', event=session
+        )
+        session.refresh_from_db()
+        return session, False
 
 
 def _stamp_combo(event, combo_id, actor):

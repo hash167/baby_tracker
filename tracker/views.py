@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -9,6 +10,7 @@ from django.contrib.auth import authenticate, login, logout, update_session_auth
 from django.contrib.auth.forms import PasswordChangeForm
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.http import (
     Http404,
     HttpResponse,
@@ -79,6 +81,7 @@ from tracker.nara import (
     stage_upload,
     stored_bytes,
 )
+from tracker.open_timers import clear_open_timer
 from tracker.policy import (
     ARCHIVED_KINDS,
     can_admin,
@@ -1319,9 +1322,20 @@ def event_delete(request, event_id):
     event = _event_for(request, event_id)
     if not can_delete_event(request.membership, event):
         return HttpResponseForbidden('You cannot do that.')
+    intent = (request.POST.get('intent') or '').strip()
     try:
         expected = int(request.POST.get('version') or event.version)
-        event.delete(actor=request.user, expected_version=expected)
+        with transaction.atomic():
+            if intent == 'delete':
+                event, wrote = clear_open_timer(
+                    event,
+                    actor=request.user,
+                    expected_version=expected,
+                )
+                delete_version = event.version if wrote else expected
+            else:
+                delete_version = expected
+            event.delete(actor=request.user, expected_version=delete_version)
     except VersionConflict:
         event.refresh_from_db()
         if request.headers.get('HX-Request'):
@@ -1338,6 +1352,18 @@ def event_delete(request, event_id):
             status=409,
         )
     if request.headers.get('HX-Request'):
+        if intent == 'delete':
+            response = render(
+                request,
+                'tracker/save_result.html',
+                {
+                    'deleted': True,
+                    'event': event,
+                    'can_undo': can_restore_event(request.membership, event),
+                },
+            )
+            response['HX-Trigger'] = _close_trigger(event.kind)
+            return response
         response = render(request, 'tracker/save_result.html', {'undone': True})
         response['HX-Trigger'] = 'refresh-timeline'
         return response
@@ -1356,6 +1382,10 @@ def event_restore(request, event_id):
         event.restore(actor=request.user, expected_version=event.version)
     except VersionConflict:
         return HttpResponse('This entry changed. Reload and try again.', status=409)
+    if request.headers.get('HX-Request'):
+        response = render(request, 'tracker/save_result.html', {'restored': True})
+        response['HX-Trigger'] = 'refresh-timeline'
+        return response
     return redirect('timeline')
 
 
@@ -1458,6 +1488,10 @@ def _feed_sheet_context(request, kind, event=None, error=''):
             'right_seconds': right,
             'left_minutes': left // 60,
             'right_minutes': right // 60,
+            'left_remainder': left % 60,
+            'right_remainder': right % 60,
+            'total_minutes': (left + right) // 60,
+            'total_remainder': (left + right) % 60,
             'last_side': last_side_used(baby) if baby else '',
             'notes': editing.notes if editing is not None else '',
             'bottle_type': (
@@ -1634,6 +1668,21 @@ def feed_sheet(request):
         _feed_template('breast'),
         _feed_sheet_context(request, 'breast'),
     )
+
+
+def _close_trigger(kind) -> str:
+    close = {
+        Event.Kind.SLEEP: 'close-sleep',
+        Event.Kind.FEED: 'close-feed',
+        Event.Kind.BOTTLE: 'close-feed',
+        Event.Kind.SOLIDS: 'close-feed',
+        Event.Kind.PUMP: 'close-pump',
+        Event.Kind.DIAPER: 'close-diaper',
+    }.get(kind)
+    payload = {'refresh-timeline': True}
+    if close:
+        payload[close] = True
+    return json.dumps(payload)
 
 
 def _feed_template(kind):
@@ -2184,13 +2233,13 @@ const SHELL = [
   '/static/icons/icon-192.png',
 ];
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open('shell-v7').then((cache) => cache.addAll(SHELL)));
+  event.waitUntil(caches.open('shell-v8').then((cache) => cache.addAll(SHELL)));
   self.skipWaiting();
 });
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((key) => key !== 'shell-v7').map((key) => caches.delete(key)))
+      Promise.all(keys.filter((key) => key !== 'shell-v8').map((key) => caches.delete(key)))
     ).then(() => self.clients.claim())
   );
 });

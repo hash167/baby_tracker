@@ -18,6 +18,15 @@ test('pump sheet times sides, sums amounts, and edits', async ({ page }) => {
   expect(await page.locator('#activity a.act-line').count()).toBe(before);
 
   await page.getByRole('button', { name: 'Add a pump' }).click();
+  await expect(sheet.getByRole('heading', { name: 'Pump' })).toBeVisible();
+  if (await sheet.getByRole('button', { name: 'Pause' }).count()) {
+    await sheet.getByRole('button', { name: 'Pause' }).first().click();
+    await expect(sheet.getByRole('button', { name: 'Pause' })).toHaveCount(0);
+    await sheet.getByRole('button', { name: 'Save' }).click();
+    await expect(page.locator('#pump-dialog')).toBeHidden();
+    await page.getByRole('button', { name: 'Add a pump' }).click();
+    await expect(sheet.getByRole('heading', { name: 'Pump' })).toBeVisible();
+  }
   await sheet.getByRole('button', { name: 'Start Left' }).click();
   await expect(sheet.getByRole('button', { name: 'Pause' })).toBeVisible();
   await sheet.getByRole('button', { name: 'Start Right' }).click();

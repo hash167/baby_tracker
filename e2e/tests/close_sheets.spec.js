@@ -118,5 +118,10 @@ test('closing a sheet does not create an entry or stop a timer', async ({ page }
   await page.locator('#feed-card button.hero-feed').click();
   await page.locator('#feed-breast').getByRole('button', { name: 'Save' }).click();
   await expect(page.locator('#log-toast')).toContainText('Saved Breastfeed');
+  await expect(page.locator('#feed-card')).toContainText('Feeding');
+  await page.locator('#feed-card button.hero-feed').click();
+  await page.locator('#feed-breast').getByRole('button', { name: 'Pause' }).click();
+  await page.locator('#feed-breast').getByRole('button', { name: 'Save' }).click();
+  await expect(page.locator('#log-toast')).toContainText('Saved Breastfeed');
   await expect(page.locator('#feed-card')).not.toContainText('Feeding');
 });
