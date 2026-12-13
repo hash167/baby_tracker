@@ -52,6 +52,7 @@ from tracker.diapers import (
     update_diaper,
 )
 from tracker.exceptions import DeletedRecord, VersionConflict
+from tracker.exporting import csv_for_household, export_filename, json_for_household
 from tracker.extra_models import ImportBatch, Membership, Role
 from tracker.feed_sheets import (
     press_side,
@@ -1871,6 +1872,45 @@ def revoke_other_sessions_view(request):
     return redirect('session-list')
 
 
+def _export_response(body: str, content_type: str, filename: str):
+    response = HttpResponse(body, content_type=content_type)
+    response['Content-Disposition'] = f'attachment; filename="{filename}"'
+    response['Cache-Control'] = 'no-store'
+    return response
+
+
+@require_GET
+def export_csv(request):
+    denied = _require(request)
+    if denied:
+        return denied
+    record_functional_attributes(
+        event_type='export', outcome='success', role=_role(request)
+    )
+    household = request.household
+    return _export_response(
+        csv_for_household(household),
+        'text/csv; charset=utf-8',
+        export_filename(household, 'csv'),
+    )
+
+
+@require_GET
+def export_json(request):
+    denied = _require(request)
+    if denied:
+        return denied
+    record_functional_attributes(
+        event_type='export', outcome='success', role=_role(request)
+    )
+    household = request.household
+    return _export_response(
+        json_for_household(household),
+        'application/json',
+        export_filename(household, 'json'),
+    )
+
+
 @require_GET
 def archive(request):
     denied = _require(request)
@@ -2233,13 +2273,13 @@ const SHELL = [
   '/static/icons/icon-192.png',
 ];
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open('shell-v8').then((cache) => cache.addAll(SHELL)));
+  event.waitUntil(caches.open('shell-v9').then((cache) => cache.addAll(SHELL)));
   self.skipWaiting();
 });
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((key) => key !== 'shell-v8').map((key) => caches.delete(key)))
+      Promise.all(keys.filter((key) => key !== 'shell-v9').map((key) => caches.delete(key)))
     ).then(() => self.clients.claim())
   );
 });

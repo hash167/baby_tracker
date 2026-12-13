@@ -22,6 +22,7 @@ Type-specific columns used by the synthetic fixtures and the parser:
 - Diaper: `[Diaper] Type` (`Wet`, `Dirty`, `Dirty Wet`, `Dry`), with `[Diaper] Status` as a fallback. `[Diaper] Detail`, `[Diaper] Dirty Color`, and `[Diaper] Dirty Texture` are stored and do not warn.
 - Sleep: `[Sleep] End Date/time`, `[Sleep] Duration (Seconds)`, `[Sleep] End Date/time (Epoch)`, in addition to the shared end columns.
 - Baby First: `[Baby First] Baby First` (the milestone label). Start time, caregiver, and note use the shared columns. These rows are classified `ok`.
+- Solids: `[Solids] Foods`, `[Solids] Amount`, `[Solids] Reaction`. The note stays in `Note`. These rows are classified `ok`.
 - Growth: `[Growth] Weight`, `[Growth] Weight Unit`, `[Growth] Height`, `[Growth] Height Unit`, `[Growth] Head Size` or `[Growth] Head`, and `[Growth] Head Size Unit` or `[Growth] Head Unit`.
 - Medical: `[Medical] Medication` or `[Medical] Name`, `[Medical] Dose`, `[Medical] Dose Unit`, `[Temperature] Value`, `[Temperature] Unit`.
 - Photo: `[Photo] Filename` (the name only; the file is not fetched)

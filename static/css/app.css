@@ -525,6 +525,19 @@ button.quiet { background: transparent; color: var(--warn); border: 1px solid va
   border-radius: 6px;
   padding: 0.05rem 0.25rem;
 }
+.export-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+.export-actions a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  padding: 0.75rem 1rem;
+  border-radius: 14px;
+  background: var(--teal);
+  color: white;
+  font-weight: 700;
+  text-decoration: none;
+}
 .card-foot { margin: 0; padding: 0.2rem 0.9rem 0.9rem; }
 .card-foot a { color: var(--pump); font-weight: 700; }
 .empty { color: var(--muted); padding: 0.6rem 0.8rem; }

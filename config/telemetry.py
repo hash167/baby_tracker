@@ -41,6 +41,7 @@ EVENT_TYPES = frozenset(
         'pump',
         'sleep',
         'import',
+        'export',
         'invite',
         'account',
         'backup',

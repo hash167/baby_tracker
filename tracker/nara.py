@@ -120,6 +120,7 @@ RECORD_KIND = {
     'diaper': Event.Kind.DIAPER,
     'sleep': Event.Kind.SLEEP,
     'baby first': Event.Kind.BABY_FIRST,
+    'solids': Event.Kind.SOLIDS,
     'growth': Event.Kind.GROWTH,
     'medical': Event.Kind.MEDICAL,
     'medicine': Event.Kind.MEDICAL,
@@ -235,6 +236,8 @@ def _parse_raw(number: int, raw: dict) -> ParsedRow:
         _medical(row, cleaned)
     elif kind == Event.Kind.BABY_FIRST:
         _baby_first(row, cleaned)
+    elif kind == Event.Kind.SOLIDS:
+        _solids(row, cleaned)
     row.mapped['fingerprint'] = fingerprint(row.mapped)
     return row
 
@@ -609,6 +612,41 @@ def _baby_first(row: ParsedRow, cleaned: dict) -> None:
     row.mapped['archive'] = {'milestone': milestone}
 
 
+def _solids(row: ParsedRow, cleaned: dict) -> None:
+    row.mapped['archive'] = {
+        'foods': cleaned.get('[Solids] Foods', ''),
+        'amount': cleaned.get('[Solids] Amount', ''),
+        'reaction': cleaned.get('[Solids] Reaction', ''),
+    }
+
+
+NATIVE_KEY_PREFIX = 'bt-'
+
+
+def native_event_id(activity_id: str):
+    """`bt-<uuid>` is the export key for an event logged in this app."""
+    if not activity_id or not activity_id.startswith(NATIVE_KEY_PREFIX):
+        return None
+    try:
+        return uuid.UUID(activity_id[len(NATIVE_KEY_PREFIX) :])
+    except ValueError:
+        return None
+
+
+def _event_for_activity(household, activity_id: str):
+    existing = Event.all_objects.filter(
+        household=household,
+        source_system=SOURCE,
+        source_activity_id=activity_id,
+    ).first()
+    if existing is not None:
+        return existing
+    native_id = native_event_id(activity_id)
+    if native_id is None:
+        return None
+    return Event.all_objects.filter(household=household, pk=native_id).first()
+
+
 def _medical(row: ParsedRow, cleaned: dict) -> None:
     value = cleaned.get('[Temperature] Value', '') or cleaned.get('[Medical] Dose', '')
     unit = cleaned.get('[Temperature] Unit', '') or cleaned.get(
@@ -778,11 +816,7 @@ def _disposition(batch, row: ParsedRow) -> str:
         return 'duplicate'
     if not row.activity_id:
         return 'new'
-    existing = Event.all_objects.filter(
-        household=batch.household,
-        source_system=SOURCE,
-        source_activity_id=row.activity_id,
-    ).first()
+    existing = _event_for_activity(batch.household, row.activity_id)
     if existing is None:
         return 'new'
     if existing.deleted_at is not None:
@@ -885,6 +919,19 @@ def _commit_rows(batch, actor) -> int:
                 source_activity_id__in=activity_ids,
             )
         }
+        native_ids = []
+        for activity_id in activity_ids:
+            if activity_id in existing:
+                continue
+            native_id = native_event_id(activity_id)
+            if native_id is not None:
+                native_ids.append(native_id)
+        if native_ids:
+            for event in Event.all_objects.select_for_update().filter(
+                household_id=batch.household_id,
+                pk__in=native_ids,
+            ):
+                existing[f'{NATIVE_KEY_PREFIX}{event.pk}'] = event
     if batch.baby.household_id != batch.household_id:
         raise ValidationError({'baby': 'Baby belongs to a different household.'})
     now = dj_timezone.now()
