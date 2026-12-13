@@ -101,6 +101,7 @@ test('feed menu, breast timer, bottle amount, and solids', async ({ page }) => {
   await page.screenshot({ path: '/opt/cursor/artifacts/bottle-sheet.png' });
   await bottle.getByRole('button', { name: 'Save' }).click();
   await expect(page.locator('#log-toast')).toContainText('Saved Bottle');
+  await expect(page.locator('#feed-dialog')).toBeHidden();
 
   await page.locator('#feed-card .feed-launch').click();
   await page.getByRole('button', { name: 'Bottle Feed' }).click();
@@ -109,6 +110,7 @@ test('feed menu, breast timer, bottle amount, and solids', async ({ page }) => {
   await expect(page.locator('#feed-bottle input[name="volume"]')).toHaveValue('80');
   await page.locator('#feed-bottle').getByRole('button', { name: 'Save' }).click();
   await expect(page.locator('#log-toast')).toContainText('Saved Bottle');
+  await expect(page.locator('#feed-dialog')).toBeHidden();
 
   await page.locator('#feed-card .feed-launch').click();
   await page.getByRole('button', { name: 'Solids' }).click();
