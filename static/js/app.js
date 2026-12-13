@@ -198,8 +198,40 @@
     pollTimer = window.setInterval(tick, ms);
   }
 
+  function formatDuration(seconds) {
+    var total = Math.max(0, Math.round(seconds));
+    var secs = total % 60;
+    var minutes = Math.floor(total / 60);
+    var hours = Math.floor(minutes / 60);
+    minutes = minutes % 60;
+    if (hours) return hours + 'h ' + minutes + 'm';
+    if (secs) return minutes + 'm ' + secs + 's';
+    return minutes + 'm';
+  }
+
+  function paintLiveTimers() {
+    document.querySelectorAll('[data-live-timer]').forEach(function (node) {
+      var stamp = node.getAttribute('data-server-now') || '';
+      var serverNow = Date.parse(stamp);
+      var started = Date.parse(node.getAttribute('data-started-at') || '');
+      var base = Number(node.getAttribute('data-base-seconds') || 0);
+      if (Number.isNaN(base)) base = 0;
+      if (node._liveStamp !== stamp) {
+        node._liveStamp = stamp;
+        node._liveOffset = Number.isNaN(serverNow) ? 0 : serverNow - Date.now();
+      }
+      var extra = 0;
+      if (node.getAttribute('data-running') === '1' && !Number.isNaN(started)) {
+        extra = Math.round((Date.now() + node._liveOffset - started) / 1000);
+        if (extra < 0) extra = 0;
+      }
+      node.textContent = formatDuration(base + extra);
+    });
+  }
+
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'visible') {
+      paintLiveTimers();
       tick();
       refreshFeed();
       startPoll();
@@ -207,6 +239,12 @@
       stopPoll();
     }
   });
+  window.addEventListener('pageshow', paintLiveTimers);
+  document.body.addEventListener('htmx:afterSwap', paintLiveTimers);
+  window.setInterval(function () {
+    if (document.visibilityState === 'visible') paintLiveTimers();
+  }, 1000);
+  paintLiveTimers();
   window.addEventListener('focus', function () {
     tick();
     refreshFeed();

@@ -104,6 +104,27 @@ def clock_label(instant: datetime, zone: str) -> str:
     return when_stamp(instant)
 
 
+def _clock_timer(now, *, started, base_seconds, running) -> dict:
+    """Elapsed pieces a card can tick from the wall clock.
+
+    `base_seconds` is time already finished. `started` is the open stretch.
+    The browser adds `Date.now() + serverOffset - started`.
+    """
+    extra = 0
+    if running and started is not None:
+        extra = max(int((now - started).total_seconds()), 0)
+    base = max(int(base_seconds), 0)
+    seconds = base + extra
+    return {
+        'running': bool(running),
+        'base_seconds': base,
+        'started_at': started.isoformat() if started else '',
+        'server_now': now.isoformat(),
+        'seconds': seconds,
+        'duration': duration_label(seconds),
+    }
+
+
 def duration_label(seconds) -> str:
     if seconds is None:
         return ''
@@ -115,6 +136,76 @@ def duration_label(seconds) -> str:
     if secs:
         return f'{minutes}m {secs}s'
     return f'{minutes}m'
+
+
+def _feed_live(event, now) -> dict:
+    if event.feed_state != Event.FeedState.ACTIVE:
+        left, right = display_totals(event, now=now)
+        return _clock_timer(
+            now,
+            started=None,
+            base_seconds=_seconds(left) + _seconds(right),
+            running=False,
+        )
+    base = 0
+    started = None
+    for segment in event.segments.all():
+        if segment.ended_at is None:
+            if started is None or segment.started_at > started:
+                started = segment.started_at
+            continue
+        delta = int((segment.ended_at - segment.started_at).total_seconds())
+        if delta > 0:
+            base += delta
+    if started is None:
+        left, right = display_totals(event, now=now)
+        return _clock_timer(
+            now,
+            started=now,
+            base_seconds=_seconds(left) + _seconds(right),
+            running=True,
+        )
+    return _clock_timer(now, started=started, base_seconds=base, running=True)
+
+
+def _pump_live(event, now) -> dict:
+    from tracker.pumps import pump_elapsed, shown_duration
+
+    archive = event.archive or {}
+    running = archive.get('running') or ''
+    since = _parse_instant(archive.get('running_since'))
+    if not running or since is None or event.feed_state != Event.FeedState.ACTIVE:
+        return _clock_timer(
+            now,
+            started=None,
+            base_seconds=shown_duration(event, now=now),
+            running=False,
+        )
+    left, right, total, _name = pump_elapsed(event, now=now)
+    extra = max(int((now - since).total_seconds()), 0)
+    mode = archive.get('mode') or 'sides'
+    shown = total if mode == 'total' or running == 'total' else left + right
+    return _clock_timer(
+        now,
+        started=since,
+        base_seconds=max(shown - extra, 0),
+        running=True,
+    )
+
+
+def _parse_instant(value):
+    if not value:
+        return None
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        try:
+            parsed = datetime.fromisoformat(str(value))
+        except ValueError:
+            return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed
 
 
 def ml_label(value) -> str:
@@ -154,7 +245,7 @@ def activity_board(baby, *, now=None) -> dict:
     )
     feeds = [_feed_row(event, zone, now) for event in events if _is_feed_card(event)]
     pumps = [
-        _pump_row(event, zone) for event in events if event.kind == Event.Kind.PUMP
+        _pump_row(event, zone, now) for event in events if event.kind == Event.Kind.PUMP
     ]
     diapers = [
         _diaper_row(event, zone) for event in events if event.kind == Event.Kind.DIAPER
@@ -285,6 +376,7 @@ def _hero_feed(baby, now):
 
     active = open_feed(baby)
     if active is not None:
+        live = _feed_live(active, now)
         return {
             'ago': ago_label(now - active.occurred_at),
             'when': when_stamp(active.occurred_at, now=now),
@@ -292,6 +384,7 @@ def _hero_feed(baby, now):
             'kind': active.kind,
             'active': True,
             'text': 'Feeding',
+            **live,
         }
     event = (
         Event.objects.filter(
@@ -340,12 +433,24 @@ def _hero_pump(baby, now):
             'active': False,
             'text': '',
         }
+    live = (
+        _pump_live(active, now)
+        if active is not None
+        else {
+            'running': False,
+            'base_seconds': 0,
+            'started_at': '',
+            'server_now': now.isoformat(),
+            'duration': '',
+        }
+    )
     return {
         'ago': ago_label(now - event.occurred_at),
         'when': when_stamp(event.occurred_at, now=now),
         'amount': _pump_amount(event),
         'active': active is not None,
         'text': 'Pumping' if active is not None else '',
+        **live,
     }
 
 
@@ -389,12 +494,15 @@ def _hero_sleep(baby, now):
     if event is None:
         return {'text': 'No sleep logged', 'active': False}
     if _sleep_open(event):
+        live = _clock_timer(
+            now, started=event.occurred_at, base_seconds=0, running=True
+        )
+        since = when_stamp(event.occurred_at, now=now)
         return {
-            'text': (
-                f'Sleeping since {when_stamp(event.occurred_at, now=now)} '
-                f'for {duration_label((now - event.occurred_at).total_seconds())}'
-            ),
+            'text': f'Sleeping since {since} for {live["duration"]}',
+            'since': since,
             'active': True,
+            **live,
         }
     ended = _sleep_end(event)
     if ended is None:
@@ -406,7 +514,6 @@ def _hero_sleep(baby, now):
 
 
 def _feed_row(event, zone: str, now) -> dict:
-    del now
     if event.kind == Event.Kind.SOLIDS:
         archive = event.archive or {}
         foods = (archive.get('foods') or '').strip() or 'Solids'
@@ -436,16 +543,16 @@ def _feed_row(event, zone: str, now) -> dict:
             'icon': 'bottle',
             'kind': 'bottle',
         }
-    left, right = display_totals(event)
-    seconds = _seconds(left) + _seconds(right)
+    live = _feed_live(event, now)
     return {
         'pk': event.pk,
         'clock': clock_label(event.occurred_at, zone),
         'label': 'Breastfeed',
-        'value': duration_label(seconds),
-        'bar': seconds,
+        'value': live['duration'],
+        'bar': live['seconds'],
         'icon': 'breast',
         'kind': 'feed',
+        **live,
     }
 
 
@@ -456,7 +563,7 @@ def _pump_amount(event) -> str:
     return ml_label(_event_ml(event)) or '—'
 
 
-def _pump_row(event, zone: str) -> dict:
+def _pump_row(event, zone: str, now) -> dict:
     stored = (event.archive or {}).get('volume_ml')
     if stored in (None, ''):
         amount = 0
@@ -464,11 +571,13 @@ def _pump_row(event, zone: str) -> dict:
     else:
         amount = _event_ml(event)
         value = ml_label(amount)
+    live = _pump_live(event, now)
     return {
         'pk': event.pk,
         'clock': clock_label(event.occurred_at, zone),
         'value': value,
         'bar': amount,
+        **live,
     }
 
 
@@ -495,13 +604,20 @@ def _sleep_row(event, zone: str, today, now) -> dict:
     ended = _sleep_end(event)
     if _sleep_open(event):
         span = f'{when_stamp(event.occurred_at, now=now)}–now'
-        seconds = (now - event.occurred_at).total_seconds()
+        live = _clock_timer(
+            now, started=event.occurred_at, base_seconds=0, running=True
+        )
+        seconds = live['seconds']
     elif ended is not None:
         span = when_span(event.occurred_at, ended, now=now)
         seconds = (ended - event.occurred_at).total_seconds()
     else:
         span = when_stamp(event.occurred_at, now=now)
         seconds = 0
+    if not _sleep_open(event):
+        live = _clock_timer(
+            now, started=None, base_seconds=max(seconds, 0), running=False
+        )
     return {
         'pk': event.pk,
         'span': span,
@@ -509,6 +625,7 @@ def _sleep_row(event, zone: str, today, now) -> dict:
         'bar': max(seconds, 0),
         'yesterday': start.date() < today,
         'note': event.notes or '',
+        **live,
     }
 
 

@@ -52,6 +52,16 @@
     if (secs) secs.textContent = String(parts.seconds);
   }
 
+  function sheetOffset(node) {
+    var stamp = node.getAttribute('data-server-now') || '';
+    if (node._liveStamp !== stamp) {
+      node._liveStamp = stamp;
+      var serverNow = Date.parse(stamp);
+      node._liveOffset = Number.isNaN(serverNow) ? 0 : serverNow - Date.now();
+    }
+    return node._liveOffset || 0;
+  }
+
   function tickBreast() {
     var node = document.getElementById('feed-breast');
     if (!node) return;
@@ -59,7 +69,7 @@
     var started = Date.parse(node.getAttribute('data-server-now') || '');
     var extra = 0;
     if (side && !Number.isNaN(started)) {
-      extra = Math.max(0, Math.round((Date.now() - started) / 1000));
+      extra = Math.max(0, Math.round((Date.now() + sheetOffset(node) - started) / 1000));
     }
     var left = Number(node.getAttribute('data-left') || 0) + (side === 'left' ? extra : 0);
     var right = Number(node.getAttribute('data-right') || 0) + (side === 'right' ? extra : 0);
@@ -209,6 +219,11 @@
     var openDialog = hostDialog();
     if (openDialog && openDialog.close) openDialog.close();
   }
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') tickBreast();
+  });
+  window.addEventListener('pageshow', tickBreast);
 
   document.body.addEventListener('close-feed', closeFeed);
 

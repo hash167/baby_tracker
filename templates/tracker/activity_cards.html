@@ -12,7 +12,10 @@
       <p>{{ feed.ago }}</p>
     </div>
     {% if feed.active %}
-      <button type="button" class="hero-feed" data-open-feed data-feed-kind="breast">{{ feed.text }}</button>
+      <button type="button" class="hero-feed" data-open-feed data-feed-kind="breast">
+        Feeding
+        {% if feed.running %}{% include "tracker/live_timer.html" with timer=feed %}{% endif %}
+      </button>
     {% else %}
       <p class="hero-value">{{ feed.amount }}</p>
     {% endif %}
@@ -50,7 +53,10 @@
     </div>
     <p class="hero-value">{{ pump.amount }}</p>
     {% if pump.active %}
-      <button type="button" class="hero-pump" data-open-pump>{{ pump.text }}</button>
+      <button type="button" class="hero-pump" data-open-pump>
+        Pumping
+        {% if pump.running %}{% include "tracker/live_timer.html" with timer=pump %}{% endif %}
+      </button>
     {% endif %}
   </div>
   <ul class="act-rows">
@@ -59,6 +65,7 @@
         <a class="act-line" href="{% url 'event-edit' row.pk %}" data-open-pump data-pump-id="{{ row.pk }}">
           <span class="when">{{ row.clock }}</span>
           <span class="meter"><span class="fill fill-pump" style="width: {{ row.bar_pct }}%"></span></span>
+          {% if row.running %}<span class="value">{% include "tracker/live_timer.html" with timer=row %}</span>{% endif %}
           <span class="value">{{ row.value }}</span>
           <span class="chevron" aria-hidden="true">›</span>
         </a>
@@ -111,7 +118,10 @@
   <div class="act-hero">
     <span class="blob blob-sleep" aria-hidden="true">{% include "tracker/icon_moon.html" %}</span>
     {% if sleep.active %}
-      <button type="button" class="hero-sleep" data-open-sleep>{{ sleep.text }}</button>
+      <button type="button" class="hero-sleep" data-open-sleep>
+        Sleeping since {{ sleep.since }} for
+        {% include "tracker/live_timer.html" with timer=sleep %}
+      </button>
     {% else %}
       <p class="hero-sleep">{{ sleep.text }}</p>
     {% endif %}
@@ -123,7 +133,9 @@
           {% if row.yesterday %}<span class="yd">YD</span>{% endif %}
           <span class="when">{{ row.span }}</span>
           <span class="meter"><span class="fill fill-sleep" style="width: {{ row.bar_pct }}%"></span></span>
-          <span class="value">{{ row.value }}</span>
+          <span class="value">
+            {% if row.running %}{% include "tracker/live_timer.html" with timer=row %}{% else %}{{ row.value }}{% endif %}
+          </span>
         </a>
         {% if row.note %}<p class="row-note">{{ row.note }}</p>{% endif %}
       </li>

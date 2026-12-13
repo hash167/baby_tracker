@@ -324,6 +324,16 @@
     }
   });
 
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState !== 'visible') return;
+    var current = sheet();
+    if (current) paint(current);
+  });
+  window.addEventListener('pageshow', function () {
+    var current = sheet();
+    if (current) paint(current);
+  });
+
   document.body.addEventListener('close-sleep', function () {
     var openDialog = document.getElementById('sleep-dialog');
     if (openDialog && openDialog.close) openDialog.close();
