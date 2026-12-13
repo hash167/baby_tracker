@@ -37,7 +37,11 @@
     </div>
     <button type="button" class="sleep-row" data-show-amount>
       <span>Amount</span>
-      <span>{% if amount %}{{ amount }} {{ unit }}{% else %}Add{% endif %}</span>
+      {% if amount %}
+        <span>{{ amount }} {{ unit }}</span>
+      {% else %}
+        <span class="btn-primary">Add</span>
+      {% endif %}
     </button>
     <div class="amount-entry" {% if not amount %}hidden{% endif %} data-amount-entry>
       <label>Amount
@@ -52,7 +56,7 @@
     </div>
     {% if last_ml is not None %}
       <p class="last-amount">Use last amount: {{ last_ml }} mL?
-        <button type="button" data-use-last="{{ last_ml }}">Yes</button>
+        <button type="button" class="btn-secondary" data-use-last="{{ last_ml }}">Yes</button>
       </p>
     {% endif %}
     <label class="sleep-notes" for="bottle-notes">Notes

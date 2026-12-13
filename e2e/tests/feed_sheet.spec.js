@@ -92,6 +92,7 @@ test('feed menu, breast timer, bottle amount, and solids', async ({ page }) => {
   await page.getByRole('button', { name: 'Bottle Feed' }).click();
   const bottle = page.locator('#feed-bottle');
   await expect(bottle.getByRole('heading', { name: 'Bottle Feed' })).toBeVisible();
+  await expect(bottle.locator('[data-show-amount] .btn-primary')).toHaveText('Add');
   const toggle = bottle.locator('.bottle-toggle span', { hasText: 'formula' });
   const toggleColors = await colors(toggle);
   expect(contrastRatio(toggleColors.foreground, toggleColors.background)).toBeGreaterThanOrEqual(4.5);
@@ -106,6 +107,7 @@ test('feed menu, breast timer, bottle amount, and solids', async ({ page }) => {
   await page.locator('#feed-card .feed-launch').click();
   await page.getByRole('button', { name: 'Bottle Feed' }).click();
   await expect(page.locator('#feed-bottle')).toContainText('Use last amount: 80 mL?');
+  await expect(page.locator('#feed-bottle [data-use-last]')).toHaveClass(/btn-secondary/);
   await page.getByRole('button', { name: 'Yes' }).click();
   await expect(page.locator('#feed-bottle input[name="volume"]')).toHaveValue('80');
   await page.locator('#feed-bottle').getByRole('button', { name: 'Save' }).click();

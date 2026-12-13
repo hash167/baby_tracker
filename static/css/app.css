@@ -913,13 +913,31 @@ button.hero-sleep {
   background: #f6c94a;
   color: #2a2208;
 }
-.last-amount { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
-.last-amount button {
+.btn-primary,
+.btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: auto;
+  min-width: 44px;
   min-height: 44px;
+  padding: 0.4rem 0.9rem;
+  border-radius: 999px;
+  font-weight: 700;
+  line-height: 1;
+}
+.btn-primary {
+  border: 0;
   background: #f6c94a;
   color: #2a2208;
 }
+.btn-secondary {
+  border: 2px solid #f6c94a;
+  background: transparent;
+  color: #f6c94a;
+}
+.last-amount { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.last-amount button { width: auto; min-height: 44px; }
 .sheet-links {
   display: flex;
   align-items: center;
