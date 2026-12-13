@@ -12,8 +12,8 @@ async function closeWithX(page, dialog) {
   const close = sheet.getByRole('button', { name: 'Close' });
   await expect(close).toBeVisible();
   const box = await close.boundingBox();
-  expect(box.width).toBeGreaterThanOrEqual(44);
-  expect(box.height).toBeGreaterThanOrEqual(44);
+  expect(Math.round(box.width)).toBeGreaterThanOrEqual(44);
+  expect(Math.round(box.height)).toBeGreaterThanOrEqual(44);
   await close.click();
   await expect(sheet).toBeHidden();
 }

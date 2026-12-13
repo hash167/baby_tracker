@@ -14,17 +14,16 @@ function parseDuration(text) {
 
 async function advanced(page, locator, ms) {
   const before = parseDuration(await locator.innerText());
-  await page.evaluate((delta) => {
+  const text = await locator.evaluate((node, delta) => {
     window.__advanceTime(delta);
     document.dispatchEvent(new Event('visibilitychange'));
     window.dispatchEvent(new Event('pageshow'));
+    return node.textContent;
   }, ms);
-  const jumped = before + Math.floor(ms / 1000);
-  await expect.poll(async () => parseDuration(await locator.innerText()), {
-    timeout: 4000,
-  }).toBeGreaterThanOrEqual(jumped - 2);
-  const after = parseDuration(await locator.innerText());
-  expect(after - before).toBeLessThan(Math.floor(ms / 1000) + 3);
+  const after = parseDuration(text);
+  const jumped = Math.floor(ms / 1000);
+  expect(after - before).toBeGreaterThanOrEqual(jumped - 2);
+  expect(after - before).toBeLessThan(jumped + 3);
 }
 
 test('sleep, breast, and pump timers follow the wall clock', async ({ page }) => {
@@ -80,15 +79,14 @@ test('sleep, breast, and pump timers follow the wall clock', async ({ page }) =>
   await expect(breast.getByRole('button', { name: 'Pause' })).toBeVisible();
   const breastSeconds = breast.locator('[data-seconds="left"]');
   const breastBefore = Number(await breastSeconds.innerText());
-  await page.evaluate(() => {
+  const breastShift = await breastSeconds.evaluate((node, before) => {
     window.__advanceTime(5000);
     document.dispatchEvent(new Event('visibilitychange'));
     window.dispatchEvent(new Event('pageshow'));
-  });
-  await expect.poll(async () => {
-    const after = Number(await breastSeconds.innerText());
-    return (after - breastBefore + 60) % 60;
-  }, { timeout: 4000 }).toBeGreaterThanOrEqual(3);
+    const after = Number(node.textContent);
+    return (after - before + 60) % 60;
+  }, breastBefore);
+  expect(breastShift).toBeGreaterThanOrEqual(3);
   await page.locator('#feed-dialog').getByRole('button', { name: 'Close' }).click();
   const feedCard = page.locator('#feed-card [data-live-timer]').first();
   await expect(feedCard).toBeVisible();
@@ -114,14 +112,13 @@ test('sleep, breast, and pump timers follow the wall clock', async ({ page }) =>
   await expect(pump.getByRole('button', { name: 'Pause' })).toBeVisible();
   const pumpClock = pump.locator('#pump-total-time');
   const pumpBefore = parseDuration(await pumpClock.innerText());
-  await page.evaluate(() => {
+  const pumpAfter = parseDuration(await pumpClock.evaluate((node) => {
     window.__advanceTime(70000);
     document.dispatchEvent(new Event('visibilitychange'));
     window.dispatchEvent(new Event('pageshow'));
-  });
-  await expect.poll(async () => parseDuration(await pumpClock.innerText()), {
-    timeout: 4000,
-  }).toBeGreaterThanOrEqual(pumpBefore + 60);
+    return node.textContent;
+  }));
+  expect(pumpAfter).toBeGreaterThanOrEqual(pumpBefore + 60);
   await page.locator('#pump-dialog').getByRole('button', { name: 'Close' }).click();
   const pumpCard = page.locator('#pump-card [data-live-timer]').first();
   await expect(pumpCard).toBeVisible();
