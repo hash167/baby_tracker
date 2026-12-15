@@ -1,0 +1,265 @@
+(function () {
+  var pendingOpen = false;
+  var tickTimer = null;
+
+  function dialog() {
+    return document.getElementById('pump-dialog');
+  }
+
+  function sheet() {
+    return document.getElementById('pump-sheet');
+  }
+
+  function pressed(picker, part) {
+    return picker.querySelector(
+      '[data-part="' + part + '"] button[aria-pressed="true"]'
+    );
+  }
+
+  function localValue(picker) {
+    var day = pressed(picker, 'day');
+    var hour = pressed(picker, 'hour');
+    var minute = pressed(picker, 'minute');
+    var ampm = pressed(picker, 'ampm');
+    if (!day || !hour || !minute || !ampm) return '';
+    var h = Number(hour.getAttribute('data-value')) % 12;
+    if (ampm.getAttribute('data-value') === 'PM') h += 12;
+    return day.getAttribute('data-value') + 'T'
+      + String(h).padStart(2, '0') + ':' + minute.getAttribute('data-value');
+  }
+
+  function writeStart(node) {
+    var picker = node.querySelector('.wheel[data-picker="start"]');
+    var input = node.querySelector('#pump-start-value');
+    if (!picker || !input || picker.hidden) return;
+    var value = localValue(picker);
+    if (value) input.value = value;
+  }
+
+  function clock(seconds) {
+    var whole = Math.max(0, Math.floor(seconds));
+    var hours = Math.floor(whole / 3600);
+    var minutes = Math.floor((whole % 3600) / 60);
+    return { hours: hours, minutes: minutes };
+  }
+
+  function sheetOffset(node) {
+    var stamp = node.getAttribute('data-server-now') || '';
+    if (node._liveStamp !== stamp) {
+      node._liveStamp = stamp;
+      var serverNow = Date.parse(stamp);
+      node._liveOffset = Number.isNaN(serverNow) ? 0 : serverNow - Date.now();
+    }
+    return node._liveOffset || 0;
+  }
+
+  function tick() {
+    var node = sheet();
+    if (!node) return;
+    var running = node.getAttribute('data-running') || '';
+    var started = Date.parse(node.getAttribute('data-server-now') || '');
+    var extra = 0;
+    if (running && !Number.isNaN(started)) {
+      extra = Math.max(0, Math.round((Date.now() + sheetOffset(node) - started) / 1000));
+    }
+    var left = Number(node.getAttribute('data-left') || 0);
+    var right = Number(node.getAttribute('data-right') || 0);
+    var total = Number(node.getAttribute('data-total') || 0);
+    if (running === 'left') left += extra;
+    if (running === 'right') right += extra;
+    if (running === 'total') total += extra;
+    var mode = node.getAttribute('data-mode') || 'sides';
+    var shown = mode === 'total' ? total : left + right;
+    var parts = clock(shown);
+    var hours = node.querySelector('#pump-hours');
+    var minutes = node.querySelector('#pump-minutes');
+    var label = node.querySelector('#pump-total-time');
+    if (hours) hours.textContent = String(parts.hours);
+    if (minutes) minutes.textContent = String(parts.minutes);
+    if (label) label.textContent = parts.hours + ' H ' + parts.minutes + ' M';
+    sumAmounts(node);
+  }
+
+  function sumAmounts(node) {
+    var output = node.querySelector('#pump-ml-total');
+    if (!output) return;
+    var mode = node.getAttribute('data-mode') || 'sides';
+    var values = [];
+    node.querySelectorAll('[data-pump-ml]').forEach(function (input) {
+      if (input.closest('[hidden]')) return;
+      var name = input.getAttribute('data-pump-ml');
+      if (mode === 'total' && name !== 'total') return;
+      if (mode !== 'total' && name === 'total') return;
+      var text = (input.value || '').trim();
+      if (text === '') return;
+      var number = Number(text);
+      if (!Number.isNaN(number)) values.push(number);
+    });
+    if (!values.length) {
+      output.textContent = '—';
+      return;
+    }
+    var sum = values.reduce(function (total, value) { return total + value; }, 0);
+    output.textContent = String(Math.round(sum * 10) / 10) + ' mL';
+  }
+
+  function bindTick() {
+    if (tickTimer) window.clearInterval(tickTimer);
+    tick();
+    tickTimer = window.setInterval(tick, 1000);
+  }
+
+  function load(url) {
+    var host = dialog();
+    if (!host || !window.htmx) return;
+    pendingOpen = true;
+    htmx.ajax('GET', url, { target: '#pump-sheet-host', swap: 'innerHTML' });
+  }
+
+  function setMode(node, mode) {
+    node.setAttribute('data-mode', mode);
+    node.querySelectorAll('[data-pump-mode]').forEach(function (button) {
+      button.setAttribute(
+        'aria-pressed',
+        button.getAttribute('data-pump-mode') === mode ? 'true' : 'false'
+      );
+    });
+    node.querySelectorAll('[data-mode-panel], [data-amount-panel]').forEach(function (panel) {
+      var name = panel.getAttribute('data-mode-panel')
+        || panel.getAttribute('data-amount-panel');
+      panel.hidden = name !== mode;
+    });
+    var input = node.querySelector('#pump-save input[name="mode"]');
+    if (input) input.value = mode;
+    var modeInput = node.querySelector('#pump-mode input[name="mode"]');
+    if (modeInput) modeInput.value = mode;
+    tick();
+  }
+
+  document.addEventListener('click', function (event) {
+    var opener = event.target.closest && event.target.closest('[data-open-pump]');
+    if (opener) {
+      if (opener.tagName === 'A') event.preventDefault();
+      var host = dialog();
+      if (!host) return;
+      var url = host.getAttribute('data-sheet-url');
+      var pumpId = opener.getAttribute('data-pump-id');
+      if (pumpId) url += '?event=' + encodeURIComponent(pumpId);
+      load(url);
+      return;
+    }
+    if (event.target.closest && event.target.closest('[data-close-pump]')) {
+      var openDialog = dialog();
+      if (openDialog && openDialog.close) openDialog.close();
+      return;
+    }
+    var node = sheet();
+    if (!node || !node.contains(event.target)) return;
+    var modeButton = event.target.closest('[data-pump-mode]');
+    if (modeButton) {
+      var next = modeButton.getAttribute('data-pump-mode');
+      if (node.getAttribute('data-open') === '1') {
+        var modeForm = node.querySelector('#pump-mode');
+        var hidden = modeForm && modeForm.querySelector('input[name="mode"]');
+        if (hidden) hidden.value = next;
+        var key = modeForm && modeForm.querySelector('input[name="idempotency_key"]');
+        if (key && !key.value && window.crypto && crypto.randomUUID) {
+          key.value = crypto.randomUUID();
+        }
+        if (modeForm && modeForm.requestSubmit) modeForm.requestSubmit();
+        return;
+      }
+      setMode(node, next);
+      return;
+    }
+    if (event.target.closest('[data-edit-duration]')) {
+      var entry = node.querySelector('[data-duration-entry]');
+      if (entry) {
+        entry.hidden = false;
+        var first = entry.querySelector('input');
+        if (first) first.focus();
+      }
+      return;
+    }
+    var toggle = event.target.closest('[data-toggle-picker]');
+    if (toggle) {
+      var picker = node.querySelector('[data-picker="start"]');
+      var action = node.querySelector('[data-row-action="start"]');
+      var open = picker && picker.hidden;
+      if (picker) picker.hidden = !open;
+      if (action) action.hidden = !open;
+      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      writeStart(node);
+      return;
+    }
+    var wheelButton = event.target.closest('.wheel-col button');
+    if (wheelButton) {
+      var column = wheelButton.parentElement;
+      column.querySelectorAll('button').forEach(function (button) {
+        button.setAttribute('aria-pressed', button === wheelButton ? 'true' : 'false');
+      });
+      writeStart(node);
+    }
+  });
+
+  document.addEventListener('input', function (event) {
+    var node = sheet();
+    if (!node || !node.contains(event.target)) return;
+    if (event.target.matches && event.target.matches('[data-pump-ml]')) sumAmounts(node);
+  });
+
+  document.addEventListener('submit', function (event) {
+    var form = event.target;
+    if (!form.matches || !form.matches('[data-pump-form]')) return;
+    var node = sheet();
+    if (node) writeStart(node);
+  });
+
+  var host = dialog();
+  if (host) {
+    host.addEventListener('click', function (event) {
+      if (event.target === host && host.close) host.close();
+    });
+  }
+
+  document.body.addEventListener('htmx:afterSwap', function (event) {
+    var target = event.detail && event.detail.target;
+    if (!target || target.id !== 'pump-sheet-host') return;
+    bindTick();
+    var config = event.detail.requestConfig || {};
+    var verb = String(config.verb || '').toLowerCase();
+    if (verb && verb !== 'get') {
+      var root = document.getElementById('activity');
+      if (root && window.htmx && root.getAttribute('data-partial-url')) {
+        htmx.ajax('GET', root.getAttribute('data-partial-url'), {
+          target: '#activity',
+          swap: 'innerHTML',
+        });
+      }
+    }
+    if (pendingOpen) {
+      pendingOpen = false;
+      var openDialog = dialog();
+      if (openDialog && openDialog.showModal && !openDialog.open) openDialog.showModal();
+    }
+  });
+
+  function closePump() {
+    var openDialog = dialog();
+    if (openDialog && openDialog.close) openDialog.close();
+  }
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') tick();
+  });
+  window.addEventListener('pageshow', tick);
+
+  document.body.addEventListener('close-pump', closePump);
+
+  document.body.addEventListener('htmx:afterRequest', function (event) {
+    if (!event.detail.successful) return;
+    var form = event.detail.elt;
+    if (!form || !form.matches || !form.matches('[data-pump-form]')) return;
+    closePump();
+  });
+})();

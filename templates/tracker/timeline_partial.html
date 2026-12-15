@@ -1,0 +1,54 @@
+{% load care %}
+{% regroup events by occurred_at|local_day as day_groups %}
+{% for group in day_groups %}
+  <h3 class="day-header">{{ group.grouper|day_heading }}</h3>
+  <ul class="events">
+    {% for event in group.list %}
+      <li>
+        <p class="event-title">
+          {% if event.kind == 'diaper' and event.diaper_type %}
+            <strong class="diaper-type diaper-{{ event.diaper_type }}">
+              <span class="diaper-mark" aria-hidden="true">{{ event.diaper_type|diaper_mark }}</span>
+              <span class="diaper-label">{{ event.diaper_type|diaper_label }}</span>
+            </strong>
+            {% with detail=event|diaper_detail %}
+              {% if detail %}<span class="diaper-detail">{{ detail }}</span>{% endif %}
+            {% endwith %}
+          {% elif event.kind == 'bottle' or event.kind == 'pump' or event.kind == 'baby_first' %}
+            <strong class="activity-label">{{ event|activity_label }}</strong>
+          {% else %}
+            <strong>{{ event.get_kind_display }}</strong>
+          {% endif %}
+          <span class="event-time">
+            {% if event.kind == 'feed' and event.feed_ended_at %}
+              {{ event.occurred_at|when_range:event.feed_ended_at }}
+            {% else %}
+              {{ event.occurred_at|when_label }}
+            {% endif %}
+          </span>
+          {% if event.kind == 'feed' %}
+            · L {{ event.left_seconds|duration }} · R {{ event.right_seconds|duration }}
+            {% if event.end_side %} · ended {{ event.end_side }}{% endif %}
+          {% endif %}
+        </p>
+        {% if event.notes %}<p>{{ event.notes }}</p>{% endif %}
+        <p class="muted">Logged by {{ event.created_by.username }}</p>
+        <p class="event-actions">
+          <a href="{% url 'event-edit' event.pk }}"
+             {% if event.kind == 'sleep' %}data-open-sleep data-sleep-id="{{ event.pk }}"{% endif %}
+             {% if event.kind == 'feed' %}data-open-feed data-feed-kind="breast" data-event-id="{{ event.pk }}"{% endif %}
+             {% if event.kind == 'bottle' %}data-open-feed data-feed-kind="bottle" data-event-id="{{ event.pk }}"{% endif %}
+             {% if event.kind == 'solids' %}data-open-feed data-feed-kind="solids" data-event-id="{{ event.pk }}"{% endif %}
+             {% if event.kind == 'pump' %}data-open-pump data-pump-id="{{ event.pk }}"{% endif %}
+             {% if event.kind == 'diaper' %}data-open-diaper data-diaper-id="{{ event.pk }}"{% endif %}>Edit</a>
+          <a href="{% url 'event-history' event.pk %}">History</a>
+          {% if event.created_by_id == request.user.pk or nav_membership.role == 'admin' or nav_membership.role == 'parent' %}
+            {% include "tracker/delete_entry.html" %}
+          {% endif %}
+        </p>
+      </li>
+    {% endfor %}
+  </ul>
+{% empty %}
+  <p>Nothing recorded for this range.</p>
+{% endfor %}

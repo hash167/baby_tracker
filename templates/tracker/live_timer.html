@@ -1,0 +1,5 @@
+<span data-live-timer
+      data-running="{% if timer.running %}1{% else %}0{% endif %}"
+      data-started-at="{{ timer.started_at }}"
+      data-base-seconds="{{ timer.base_seconds }}"
+      data-server-now="{{ timer.server_now }}">{{ timer.duration }}</span>

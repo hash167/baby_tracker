@@ -1,0 +1,15 @@
+<div class="delete-confirm">
+  <button type="button" data-ask-delete>Delete</button>
+  <form method="post" action="{% url 'event-delete' event.pk %}"
+        hx-post="{% url 'event-delete' event.pk %}"
+        hx-target="#log-toast"
+        hx-swap="innerHTML"
+        hidden
+        data-delete-form>
+    {% csrf_token %}
+    <input type="hidden" name="version" value="{{ event.version }}">
+    <input type="hidden" name="intent" value="delete">
+    <p>Delete this entry?</p>
+    <button type="submit">Delete entry</button>
+  </form>
+</div>
