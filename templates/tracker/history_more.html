@@ -1,0 +1,11 @@
+{% if more_rows %}
+  {% include "tracker/timeline_partial.html" %}
+{% endif %}
+{% if next_before %}
+  <div id="history-more">
+    <button type="button"
+            hx-get="{% url 'timeline-partial' %}?range={{ range_key }}{% if kind %}&amp;kind={{ kind }}{% endif %}&amp;before={{ next_before }}&amp;more=1"
+            hx-target="#history-more"
+            hx-swap="outerHTML">Load more</button>
+  </div>
+{% endif %}

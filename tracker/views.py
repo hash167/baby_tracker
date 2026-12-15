@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -106,6 +107,8 @@ from tracker.quicklog import log_save_failure as log_quick_failure
 from tracker.sleeps import open_sleep, save_sleep, start_sleep, stop_sleep
 from tracker.summary import (
     HISTORY_FILTER_LABELS,
+    HISTORY_PAGE_SIZE,
+    PAGED_RANGES,
     RANGE_LABELS,
     RANGE_LINKS,
     change_marker,
@@ -117,7 +120,8 @@ from tracker.summary import (
     last_side_used,
     latest_diaper,
     latest_feed,
-    range_summary,
+    slice_history,
+    summarize_history,
     time_since,
 )
 from tracker.trends import TREND_LENGTHS, build_trends, empty_trends, trend_length
@@ -410,14 +414,39 @@ def _history_kind(request) -> str:
     return raw
 
 
+def _before_pk(request):
+    raw = (request.GET.get('before') or '').strip()
+    if not raw:
+        return None
+    try:
+        return uuid.UUID(raw)
+    except ValueError:
+        return None
+
+
 def _range_context(request, key):
     baby = _baby(request)
     now = timezone.now()
     kind = _history_kind(request)
-    events = (
-        list(events_in_range(baby, key, now=now, kinds=history_kinds(kind)))
+    rows = (
+        events_in_range(baby, key, now=now, kinds=history_kinds(kind))
         if baby
-        else []
+        else Event.objects.none()
+    )
+    limit = HISTORY_PAGE_SIZE if key in PAGED_RANGES else None
+    events, next_before = slice_history(
+        rows, before_pk=_before_pk(request), limit=limit
+    )
+    summary = (
+        summarize_history(rows)
+        if request.GET.get('more') != '1'
+        else {
+            'diapers': {'total': 0, 'wet': 0, 'dirty': 0, 'both': 0, 'dry': 0},
+            'feeds': {'total': 0, 'left': 0, 'right': 0, 'duration': 0},
+            'bottles': {'total': 0, 'volume_ml': None},
+            'pumps': {'total': 0, 'volume_ml': None},
+            'other': [],
+        }
     )
     active = open_feed(baby) if baby else None
     last_diaper = latest_diaper(baby) if baby else None
@@ -427,12 +456,21 @@ def _range_context(request, key):
         'range_key': key,
         'kind': kind,
         'kind_label': HISTORY_FILTER_LABELS.get(kind, ''),
+        'kind_choices': (
+            ('', 'All'),
+            ('feed', 'Feed'),
+            ('pump', 'Pump'),
+            ('diaper', 'Diaper'),
+            ('sleep', 'Sleep'),
+        ),
+        'next_before': next_before,
+        'more_rows': request.GET.get('more') == '1',
         'range_label': RANGE_LABELS[key],
         'range_choices': RANGE_LINKS,
         'baby': baby,
         'babies': list(request.household.babies.all()),
         'events': events,
-        'summary': range_summary(events),
+        'summary': summary,
         'active_feed': active,
         'active_side': current_side(active) if active else '',
         'last_side': last_side_used(baby) if baby else '',
@@ -545,11 +583,10 @@ def timeline_partial(request):
         return denied
     day_text = request.GET.get('day')
     if not day_text:
-        return render(
-            request,
-            'tracker/range_panel.html',
-            _range_context(request, _range_key(request)),
-        )
+        context = _range_context(request, _range_key(request))
+        if request.GET.get('more') == '1':
+            return render(request, 'tracker/history_more.html', context)
+        return render(request, 'tracker/range_panel.html', context)
     try:
         selected = _day_from(request, day_text)
     except Http404:
@@ -2289,13 +2326,13 @@ const SHELL = [
   '/static/icons/icon-192.png',
 ];
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open('shell-v12').then((cache) => cache.addAll(SHELL)));
+  event.waitUntil(caches.open('shell-v13').then((cache) => cache.addAll(SHELL)));
   self.skipWaiting();
 });
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((key) => key !== 'shell-v12').map((key) => caches.delete(key)))
+      Promise.all(keys.filter((key) => key !== 'shell-v13').map((key) => caches.delete(key)))
     ).then(() => self.clients.claim())
   );
 });

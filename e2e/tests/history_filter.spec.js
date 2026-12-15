@@ -22,18 +22,33 @@ test('the pump card opens history filtered to pumps', async ({ page }) => {
   await pump.getByRole('button', { name: 'Save' }).click();
   await expect(page.locator('#log-toast')).toContainText('Saved Pump');
 
+  await page.locator('.tabbar a', { hasText: 'History' }).click();
+  const kinds = page.getByRole('navigation', { name: 'Entry type' });
+  await expect(kinds.getByRole('link', { name: 'All', exact: true })).toHaveAttribute('aria-current', 'page');
+
+  await page.locator('.tabbar a', { hasText: 'Activity' }).click();
   await page.locator('#pump-card .card-foot a').click();
   await expect(page).toHaveURL(/kind=pump/);
   await expect(page.getByRole('heading', { name: 'History' })).toBeVisible();
-  await expect(page.locator('.filter-chip')).toContainText('Pump');
+  await expect(kinds.getByRole('link', { name: 'Pump', exact: true })).toHaveAttribute('aria-current', 'page');
   await expect(page.locator('#timeline')).toContainText('15 ml');
   await expect(page.locator('#timeline .diaper-label')).toHaveCount(0);
 
-  await page.getByRole('link', { name: '7 days' }).click();
+  await page.getByRole('link', { name: '30 days' }).click();
   await expect(page).toHaveURL(/kind=pump/);
+  await expect(page).toHaveURL(/range=30d/);
   await expect(page.locator('#timeline .diaper-label')).toHaveCount(0);
 
-  await page.locator('.filter-chip a').click();
-  await expect(page.locator('.filter-chip')).toHaveCount(0);
+  await page.getByRole('link', { name: 'All time' }).click();
+  await expect(page).toHaveURL(/range=all/);
+  await expect(page).toHaveURL(/kind=pump/);
+
+  await kinds.getByRole('link', { name: 'All', exact: true }).click();
+  await expect(page).not.toHaveURL(/kind=/);
+  await expect(kinds.getByRole('link', { name: 'All', exact: true })).toHaveAttribute('aria-current', 'page');
   await expect(page.locator('#timeline .diaper-label').first()).toBeVisible();
+
+  await page.locator('.tabbar a', { hasText: 'History' }).click();
+  await expect(page).toHaveURL(/\/timeline\/?$/);
+  await expect(kinds.getByRole('link', { name: 'All', exact: true })).toHaveAttribute('aria-current', 'page');
 });

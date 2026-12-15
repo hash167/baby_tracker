@@ -15,6 +15,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from django.db.models import Count, Q, Sum
 from django.utils import timezone
 
 from tracker.feeds import current_side, display_totals, open_feed
@@ -25,17 +26,26 @@ RANGE_WINDOWS = {
     '24h': timedelta(hours=24),
     '48h': timedelta(hours=48),
     '7d': timedelta(days=7),
+    '30d': timedelta(days=30),
 }
+RANGE_ALL = 'all'
 RANGE_LABELS = {
     '24h': 'Last 24 hours',
     '48h': 'Last 48 hours',
     '7d': 'Last 7 days',
+    '30d': 'Last 30 days',
+    RANGE_ALL: 'All time',
 }
 RANGE_LINKS = (
     ('24h', '24 hours'),
     ('48h', '48 hours'),
     ('7d', '7 days'),
+    ('30d', '30 days'),
+    (RANGE_ALL, 'All time'),
 )
+# 30 days and all time can be thousands of rows. Render a page, then older rows.
+PAGED_RANGES = frozenset({'30d', RANGE_ALL})
+HISTORY_PAGE_SIZE = 200
 OTHER_KIND_LABELS = {
     Event.Kind.SLEEP: 'Sleep',
     Event.Kind.GROWTH: 'Growth',
@@ -96,11 +106,13 @@ def range_bounds(household, key: str, *, now=None) -> tuple[datetime, datetime]:
     `end` is the current instant. `start` is that instant minus the window,
     computed after converting now into the household timezone.
     """
-    if key not in RANGE_WINDOWS:
-        raise ValueError(key)
     now = now or timezone.now()
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError('now must be timezone-aware')
+    if key == RANGE_ALL:
+        return datetime(1970, 1, 1, tzinfo=timezone.UTC), now
+    if key not in RANGE_WINDOWS:
+        raise ValueError(key)
     local_now = now.astimezone(ZoneInfo(household.timezone))
     local_start = local_now - RANGE_WINDOWS[key]
     return (
@@ -153,6 +165,94 @@ def events_in_range(baby, key: str, *, now=None, kinds=None):
         .prefetch_related('segments')
         .order_by('-occurred_at', '-recorded_at')
     )
+
+
+def slice_history(rows, *, before_pk=None, limit=None):
+    """Newest page of an already ordered history queryset.
+
+    `before_pk` is the last row of the previous page. The next page is every
+    row strictly older in `(-occurred_at, -recorded_at, -id)` order.
+    """
+    ordered = rows.order_by('-occurred_at', '-recorded_at', '-id')
+    if before_pk:
+        cursor = ordered.filter(pk=before_pk).first()
+        if cursor is not None:
+            ordered = ordered.filter(
+                Q(occurred_at__lt=cursor.occurred_at)
+                | Q(
+                    occurred_at=cursor.occurred_at,
+                    recorded_at__lt=cursor.recorded_at,
+                )
+                | Q(
+                    occurred_at=cursor.occurred_at,
+                    recorded_at=cursor.recorded_at,
+                    id__lt=cursor.id,
+                )
+            )
+    if limit is None:
+        return list(ordered), None
+    window = list(ordered[: limit + 1])
+    page = window[:limit]
+    if len(window) <= limit or not page:
+        return page, None
+    return page, str(page[-1].pk)
+
+
+def summarize_history(rows):
+    """Totals for a history queryset. Large windows skip per-row segment reads."""
+    if rows.count() > 2500:
+        return _summary_counts(rows)
+    return range_summary(rows.prefetch_related('segments'))
+
+
+def _summary_counts(rows) -> dict:
+    """Same shape as `range_summary`, from aggregates. Feed minutes use stored seconds."""
+    diapers = {choice: 0 for choice, _label in Event.DiaperType.choices}
+    diaper_rows = (
+        rows.filter(kind=Event.Kind.DIAPER)
+        .values('diaper_type')
+        .annotate(n=Count('pk'))
+    )
+    diaper_total = 0
+    for row in diaper_rows:
+        diaper_total += row['n']
+        if row['diaper_type'] in diapers:
+            diapers[row['diaper_type']] = row['n']
+    feeds = rows.filter(kind=Event.Kind.FEED).aggregate(
+        n=Count('pk'),
+        left=Sum('left_seconds'),
+        right=Sum('right_seconds'),
+    )
+    left = int(feeds['left'] or 0)
+    right = int(feeds['right'] or 0)
+    kind_rows = {
+        row['kind']: row['n'] for row in rows.values('kind').annotate(n=Count('pk'))
+    }
+    return {
+        'diapers': {'total': diaper_total, **diapers},
+        'feeds': {
+            'total': feeds['n'] or 0,
+            'left': left,
+            'right': right,
+            'duration': left + right,
+        },
+        'bottles': {
+            'total': kind_rows.get(Event.Kind.BOTTLE, 0),
+            'volume_ml': None,
+        },
+        'pumps': {
+            'total': kind_rows.get(Event.Kind.PUMP, 0),
+            'volume_ml': None,
+        },
+        'other': [
+            {
+                'kind': kind,
+                'label': label,
+                'count': kind_rows.get(kind, 0),
+            }
+            for kind, label in OTHER_KIND_LABELS.items()
+        ],
+    }
 
 
 def _seconds(value) -> int:

@@ -1,5 +1,15 @@
 {% load care %}
-<div data-range="{{ range_key }}">
+<div data-range="{{ range_key }}" data-kind="{{ kind }}">
+  <nav class="kind-switch" aria-label="Entry type">
+    {% for key, label in kind_choices %}
+      <a href="{% url 'timeline' %}?range={{ range_key }}{% if key %}&amp;kind={{ key }}{% endif %}"
+         hx-get="{% url 'timeline-partial' %}?range={{ range_key }}{% if key %}&amp;kind={{ key }}{% endif %}"
+         hx-target="#range-panel"
+         hx-swap="innerHTML"
+         hx-push-url="{% url 'timeline' %}?range={{ range_key }}{% if key %}&amp;kind={{ key }}{% endif %}"
+         {% if kind == key %}aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
   <div class="range-switch" role="group" aria-label="Time range">
     {% for key, label in range_choices %}
       <a href="{% url 'timeline' %}?range={{ key }}{% if kind %}&amp;kind={{ kind }}{% endif %}"
@@ -39,5 +49,6 @@
 
   <div id="timeline">
     {% include "tracker/timeline_partial.html" %}
+    {% include "tracker/history_more.html" %}
   </div>
 </div>

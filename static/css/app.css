@@ -226,6 +226,33 @@ button.quiet { background: transparent; color: var(--warn); border: 1px solid va
 }
 .filters { display: flex; gap: 0.8rem; }
 
+.kind-switch {
+  display: flex;
+  gap: 0.35rem;
+  overflow-x: auto;
+  margin: 0.35rem 0 0.2rem;
+  padding-bottom: 0.15rem;
+}
+.kind-switch a {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0.35rem 0.85rem;
+  border-radius: 999px;
+  background: transparent;
+  color: #f4f6fb;
+  font-weight: 700;
+  text-decoration: none;
+  border: 1px solid #3d4558;
+}
+.kind-switch a[aria-current="page"] {
+  background: #1d4ed8;
+  border-color: #1d4ed8;
+  color: #ffffff;
+}
+#history-more button { margin-top: 0.6rem; }
 .range-switch {
   display: flex;
   flex-wrap: wrap;

@@ -258,3 +258,98 @@ def test_timeline_page_defaults_to_24h_and_partial_switches(client):
 
     missing = client.get('/timeline/?range=nope')
     assert 'Last 24 hours' in missing.content.decode()
+
+
+def test_thirty_days_all_time_and_unknown_ranges(client, monkeypatch):
+    household, baby, admin = make_household(timezone='UTC')
+    parent, _membership = add_member(
+        household, Role.PARENT, actor=admin, username='synth_long_range'
+    )
+    login(client, parent)
+    now = datetime.now(UTC)
+    _save(
+        parent,
+        baby,
+        kind=Event.Kind.DIAPER,
+        diaper_type='wet',
+        occurred_at=now - timedelta(hours=1),
+        notes='recent thirty',
+    )
+    _save(
+        parent,
+        baby,
+        kind=Event.Kind.PUMP,
+        occurred_at=now - timedelta(days=20),
+        notes='month pump',
+    )
+    _save(
+        parent,
+        baby,
+        kind=Event.Kind.DIAPER,
+        diaper_type='dirty',
+        occurred_at=now - timedelta(days=31),
+        notes='outside thirty',
+    )
+    _save(
+        parent,
+        baby,
+        kind=Event.Kind.SLEEP,
+        occurred_at=datetime(2019, 1, 2, tzinfo=UTC),
+        notes='ancient row',
+    )
+    start, end = range_bounds(household, '30d', now=NOW)
+    assert end == NOW
+    assert start == NOW - timedelta(days=30)
+    all_start, all_end = range_bounds(household, 'all', now=NOW)
+    assert all_start == datetime(1970, 1, 1, tzinfo=UTC)
+    assert all_end == NOW
+    with pytest.raises(ValueError):
+        range_bounds(household, '14d', now=NOW)
+
+    month = client.get('/timeline/?range=30d').content.decode()
+    assert 'Last 30 days' in month
+    assert 'recent thirty' in month
+    assert 'month pump' in month
+    assert 'outside thirty' not in month
+    assert 'ancient row' not in month
+    assert 'aria-current="page">All' in month
+    assert 'Load more' not in month
+
+    pumped = client.get('/timeline/?range=30d&kind=pump').content.decode()
+    assert 'month pump' in pumped
+    assert 'recent thirty' not in pumped
+    assert 'range=30d&amp;kind=pump' in pumped
+    assert 'aria-current="page">Pump' in pumped
+
+    everything = client.get('/timeline/?range=all&kind=sleep').content.decode()
+    assert 'All time' in everything
+    assert 'ancient row' in everything
+    assert 'month pump' not in everything
+    assert 'range=all&amp;kind=sleep' in everything
+
+    fallback = client.get('/timeline/?range=14d').content.decode()
+    assert 'Last 24 hours' in fallback
+    assert '30 days' in fallback
+    assert '14 days' not in fallback
+
+    for key in ('30d', 'all', '14d'):
+        summary = client.get(f'/activity/summary/?range={key}')
+        assert summary.status_code == 200
+
+    monkeypatch.setattr('tracker.views.HISTORY_PAGE_SIZE', 1)
+    first = client.get('/timeline/?range=all')
+    first_body = first.content.decode()
+    assert 'Load more' in first_body
+    assert 'recent thirty' in first_body
+    assert 'ancient row' not in first_body
+    marker = 'before='
+    start_at = first_body.index(marker) + len(marker)
+    before = first_body[start_at : first_body.index('&amp;more=1', start_at)]
+    older = client.get(f'/timeline/partial/?range=all&before={before}&more=1')
+    assert older.status_code == 200
+    older_body = older.content.decode()
+    assert 'recent thirty' not in older_body
+    assert 'month pump' in older_body or 'outside thirty' in older_body
+    junk = client.get('/timeline/?range=all&before=not-a-uuid')
+    assert junk.status_code == 200
+    assert 'recent thirty' in junk.content.decode()

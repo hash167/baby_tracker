@@ -33,12 +33,6 @@
       <p class="muted">{{ baby.name }}</p>
     {% endif %}
   </div>
-  {% if range_mode and kind %}
-    <p class="filter-chip">
-      <a href="{% url 'timeline' %}?range={{ range_key }}">{{ kind_label }} ✕</a>
-    </p>
-  {% endif %}
-
   <div class="summary" id="summary">
     {% if active_feed %}
       <p class="live">Active feed on the {{ active_side }} side.</p>

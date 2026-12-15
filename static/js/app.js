@@ -112,9 +112,15 @@
     pollTimer = null;
   }
 
-  function withKind(url) {
+  function currentKind() {
+    var panel = document.querySelector('#range-panel [data-range]');
+    if (panel && panel.hasAttribute('data-kind')) return panel.getAttribute('data-kind');
     var root = pollRoot();
-    var kind = root && root.getAttribute('data-kind');
+    return (root && root.getAttribute('data-kind')) || '';
+  }
+
+  function withKind(url) {
+    var kind = currentKind();
     if (!kind) return url;
     var joiner = url.indexOf('?') === -1 ? '?' : '&';
     if (url.indexOf('kind=') !== -1) return url;

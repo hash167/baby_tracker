@@ -52,7 +52,7 @@ def test_each_card_filter_keeps_only_that_kind(client):
     assert pump.status_code == 200
     text = pump.content.decode()
     assert 'filter pump note' in text
-    assert 'Pump ✕' in text
+    assert 'aria-current="page">Pump' in text
     assert 'filter diaper note' not in text
     assert 'filter sleep note' not in text
     assert 'filter breast note' not in text
@@ -62,14 +62,14 @@ def test_each_card_filter_keeps_only_that_kind(client):
     assert 'filter bottle note' in feed
     assert 'filter solids note' in feed
     assert 'filter pump note' not in feed
-    assert 'Feed ✕' in feed
+    assert 'aria-current="page">Feed' in feed
     diaper = client.get('/timeline/?kind=diaper').content.decode()
     assert 'filter diaper note' in diaper
     assert 'filter pump note' not in diaper
     sleep = client.get('/timeline/?kind=SLEEP').content.decode()
     assert 'filter sleep note' in sleep
     assert 'filter diaper note' not in sleep
-    assert 'Sleep ✕' in sleep
+    assert 'aria-current="page">Sleep' in sleep
 
 
 def test_invalid_kind_shows_every_entry(client):
@@ -82,7 +82,7 @@ def test_invalid_kind_shows_every_entry(client):
     page = client.get('/timeline/?kind=nope')
     assert page.status_code == 200
     text = page.content.decode()
-    assert 'filter-chip' not in text
+    assert 'aria-current="page">All' in text
     assert 'filter pump note' in text
     assert 'filter diaper note' in text
     assert 'filter sleep note' in text
