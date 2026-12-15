@@ -10,7 +10,8 @@
          data-marker-url="{% url 'timeline-marker' %}"
          data-range-url="{% url 'timeline-partial' %}"
          {% if range_mode %}
-         data-partial-url="{% url 'timeline-partial' %}?range={{ range_key }}"
+         data-kind="{{ kind }}"
+         data-partial-url="{% url 'timeline-partial' %}?range={{ range_key }}{% if kind %}&amp;kind={{ kind }}{% endif %}"
          {% else %}
          data-partial-url="{% url 'timeline-partial' %}?day={{ day|date:'Y-m-d' }}{% if kind %}&amp;type={{ kind }}{% endif %}"
          {% endif %}>
@@ -32,6 +33,11 @@
       <p class="muted">{{ baby.name }}</p>
     {% endif %}
   </div>
+  {% if range_mode and kind %}
+    <p class="filter-chip">
+      <a href="{% url 'timeline' %}?range={{ range_key }}">{{ kind_label }} ✕</a>
+    </p>
+  {% endif %}
 
   <div class="summary" id="summary">
     {% if active_feed %}

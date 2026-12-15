@@ -112,15 +112,24 @@
     pollTimer = null;
   }
 
+  function withKind(url) {
+    var root = pollRoot();
+    var kind = root && root.getAttribute('data-kind');
+    if (!kind) return url;
+    var joiner = url.indexOf('?') === -1 ? '?' : '&';
+    if (url.indexOf('kind=') !== -1) return url;
+    return url + joiner + 'kind=' + encodeURIComponent(kind);
+  }
+
   function partialUrl() {
     var root = pollRoot();
     if (!root) return '';
     var selected = document.querySelector('#range-panel [data-range]');
     var base = root.getAttribute('data-range-url');
     if (selected && base) {
-      return base + '?range=' + encodeURIComponent(selected.getAttribute('data-range'));
+      return withKind(base + '?range=' + encodeURIComponent(selected.getAttribute('data-range')));
     }
-    return root.getAttribute('data-partial-url');
+    return withKind(root.getAttribute('data-partial-url') || '');
   }
 
   function refreshPartial(force) {

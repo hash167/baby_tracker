@@ -105,6 +105,7 @@ from tracker.quicklog import create_pump
 from tracker.quicklog import log_save_failure as log_quick_failure
 from tracker.sleeps import open_sleep, save_sleep, start_sleep, stop_sleep
 from tracker.summary import (
+    HISTORY_FILTER_LABELS,
     RANGE_LABELS,
     RANGE_LINKS,
     change_marker,
@@ -112,6 +113,7 @@ from tracker.summary import (
     diaper_counts,
     events_in_range,
     events_on_day,
+    history_kinds,
     last_side_used,
     latest_diaper,
     latest_feed,
@@ -401,16 +403,30 @@ def _range_key(request) -> str:
     return key
 
 
+def _history_kind(request) -> str:
+    raw = (request.GET.get('kind') or '').strip().lower()
+    if history_kinds(raw) is None:
+        return ''
+    return raw
+
+
 def _range_context(request, key):
     baby = _baby(request)
     now = timezone.now()
-    events = list(events_in_range(baby, key, now=now)) if baby else []
+    kind = _history_kind(request)
+    events = (
+        list(events_in_range(baby, key, now=now, kinds=history_kinds(kind)))
+        if baby
+        else []
+    )
     active = open_feed(baby) if baby else None
     last_diaper = latest_diaper(baby) if baby else None
     last_feed = latest_feed(baby) if baby else None
     return {
         'range_mode': True,
         'range_key': key,
+        'kind': kind,
+        'kind_label': HISTORY_FILTER_LABELS.get(kind, ''),
         'range_label': RANGE_LABELS[key],
         'range_choices': RANGE_LINKS,
         'baby': baby,
@@ -2273,13 +2289,13 @@ const SHELL = [
   '/static/icons/icon-192.png',
 ];
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open('shell-v11').then((cache) => cache.addAll(SHELL)));
+  event.waitUntil(caches.open('shell-v12').then((cache) => cache.addAll(SHELL)));
   self.skipWaiting();
 });
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((key) => key !== 'shell-v11').map((key) => caches.delete(key)))
+      Promise.all(keys.filter((key) => key !== 'shell-v12').map((key) => caches.delete(key)))
     ).then(() => self.clients.claim())
   );
 });

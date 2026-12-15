@@ -37,6 +37,7 @@
       </ul>
     </details>
   {% endif %}
+  <p class="card-foot"><a href="{% url 'timeline' %}?kind=feed">Entries before 12:00am ›</a></p>
 </article>
 
 <article class="act-card act-pump" id="pump-card">
@@ -74,7 +75,7 @@
       <li class="empty">Nothing yet today.</li>
     {% endfor %}
   </ul>
-  <p class="card-foot"><a href="{% url 'timeline' %}">Entries before 12:00am ›</a></p>
+  <p class="card-foot"><a href="{% url 'timeline' %}?kind=pump">Entries before 12:00am ›</a></p>
 </article>
 
 <article class="act-card act-diaper" id="diaper-card">
@@ -108,6 +109,7 @@
       </ul>
     </details>
   {% endif %}
+  <p class="card-foot"><a href="{% url 'timeline' %}?kind=diaper">Entries before 12:00am ›</a></p>
 </article>
 
 <article class="act-card act-sleep" id="sleep-card">
@@ -143,4 +145,5 @@
       <li class="empty">Nothing yet today.</li>
     {% endfor %}
   </ul>
+  <p class="card-foot"><a href="{% url 'timeline' %}?kind=sleep">Entries before 12:00am ›</a></p>
 </article>

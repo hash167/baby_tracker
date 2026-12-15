@@ -109,21 +109,47 @@ def range_bounds(household, key: str, *, now=None) -> tuple[datetime, datetime]:
     )
 
 
-def events_in_range(baby, key: str, *, now=None):
+# Card filters. Feed covers breast, bottle, and solids. An unknown name is
+# not a filter.
+HISTORY_FILTERS = {
+    'pump': (Event.Kind.PUMP,),
+    'diaper': (Event.Kind.DIAPER,),
+    'sleep': (Event.Kind.SLEEP,),
+    'feed': (Event.Kind.FEED, Event.Kind.BOTTLE, Event.Kind.SOLIDS),
+}
+HISTORY_FILTER_LABELS = {
+    'pump': 'Pump',
+    'diaper': 'Diaper',
+    'sleep': 'Sleep',
+    'feed': 'Feed',
+}
+
+
+def history_kinds(name: str | None):
+    """Kinds for a History card filter, or None when the name is unused."""
+    if not name:
+        return None
+    return HISTORY_FILTERS.get(str(name).strip().lower())
+
+
+def events_in_range(baby, key: str, *, now=None, kinds=None):
     """Visible and imported rows for one baby whose start falls in the window.
 
     One row is one event. Feed segments are not separate rows, and a
-    soft-deleted row is excluded by the default manager.
+    soft-deleted row is excluded by the default manager. `kinds` limits the
+    rows to one card. None means every kind.
     """
     start, end = range_bounds(baby.household, key, now=now)
+    rows = Event.objects.filter(
+        baby=baby,
+        household=baby.household,
+        occurred_at__gte=start,
+        occurred_at__lte=end,
+    )
+    if kinds:
+        rows = rows.filter(kind__in=tuple(kinds))
     return (
-        Event.objects.filter(
-            baby=baby,
-            household=baby.household,
-            occurred_at__gte=start,
-            occurred_at__lte=end,
-        )
-        .select_related('created_by')
+        rows.select_related('created_by')
         .prefetch_related('segments')
         .order_by('-occurred_at', '-recorded_at')
     )

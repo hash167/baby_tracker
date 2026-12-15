@@ -2,11 +2,11 @@
 <div data-range="{{ range_key }}">
   <div class="range-switch" role="group" aria-label="Time range">
     {% for key, label in range_choices %}
-      <a href="{% url 'timeline' %}?range={{ key }}"
-         hx-get="{% url 'timeline-partial' %}?range={{ key }}"
+      <a href="{% url 'timeline' %}?range={{ key }}{% if kind %}&amp;kind={{ kind }}{% endif %}"
+         hx-get="{% url 'timeline-partial' %}?range={{ key }}{% if kind %}&amp;kind={{ kind }}{% endif %}"
          hx-target="#range-panel"
          hx-swap="innerHTML"
-         hx-push-url="{% url 'timeline' %}?range={{ key }}"
+         hx-push-url="{% url 'timeline' %}?range={{ key }}{% if kind %}&amp;kind={{ kind }}{% endif %}"
          {% if range_key == key %}aria-current="page"{% endif %}>{{ label }}</a>
     {% endfor %}
   </div>
