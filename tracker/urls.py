@@ -28,4 +28,9 @@ urlpatterns = [
         views.portal_invite_revoke,
         name='portal-invite-revoke',
     ),
+    path(
+        'portal/invites/<uuid:invitation_id>/reissue/',
+        views.portal_invite_reissue,
+        name='portal-invite-reissue',
+    ),
 ]

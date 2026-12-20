@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, unquote, urlencode
 
 from django.contrib import messages
 from django.contrib.auth import (
@@ -35,6 +35,7 @@ from tracker.access import (
     login_subject,
     membership_for_login,
     record_login_failure,
+    reissue_invitation,
     revoke_invitation,
     revoke_other_sessions,
     sign_out_everywhere,
@@ -172,8 +173,8 @@ def _invite_response(response):
 
 @require_http_methods(['GET', 'POST'])
 def accept_invite(request):
-    posted_token = (request.POST.get('token') or '').strip()
-    token = posted_token or request.session.get('invite_token') or ''
+    posted_token = unquote((request.POST.get('token') or '').strip())
+    token = posted_token or unquote(request.session.get('invite_token') or '')
     invitation = invitation_from_token(token) if token else None
     problem = ''
     if token and invitation is None:
@@ -241,20 +242,37 @@ def password_change(request):
     if denied:
         return denied
     form = PasswordChangeForm(user=request.user, data=request.POST or None)
-    if request.method == 'POST' and form.is_valid():
-        previous_key = request.session.session_key
-        user = form.save()
-        update_session_auth_hash(request, user)
-        drop_tracked_session(previous_key)
-        bind_session(request, user, request.membership)
-        revoke_other_sessions(
-            request,
-            user,
-            actor=user,
-            membership=request.membership,
-        )
-        return redirect('home')
-    return render(request, 'tracker/password.html', {'form': form})
+    error = ''
+    status = 200
+    if request.method == 'POST':
+        ip = client_ip(request)
+        subject = login_subject(request.user.username, request.user)
+        with transaction.atomic():
+            if lock_login_attempt(subject, ip):
+                error = 'Too many attempts. Try again later.'
+                status = 429
+            elif form.is_valid():
+                previous_key = request.session.session_key
+                user = form.save()
+                update_session_auth_hash(request, user)
+                drop_tracked_session(previous_key)
+                bind_session(request, user, request.membership)
+                clear_login_failures(subject, ip)
+                revoke_other_sessions(
+                    request,
+                    user,
+                    actor=user,
+                    membership=request.membership,
+                )
+                return redirect('home')
+            elif 'old_password' in form.errors:
+                record_login_failure(subject, ip)
+    return render(
+        request,
+        'tracker/password.html',
+        {'form': form, 'error': error},
+        status=status,
+    )
 
 
 @require_GET
@@ -418,21 +436,33 @@ def _pending_invite_links(request):
     return [{'id': key, 'url': url} for key, url in kept.items()]
 
 
+def _open_invitations(request, now):
+    pending_ids = set((request.session.get('pending_invite_links') or {}).keys())
+    invitations = list(
+        Invitation.objects.filter(
+            household=request.household,
+            accepted_at__isnull=True,
+            revoked_at__isnull=True,
+            expires_at__gt=now,
+        ).order_by('created_at')
+    )
+    for invitation in invitations:
+        invitation.link_missing = str(invitation.pk) not in pending_ids
+    return invitations
+
+
 def _portal_context(request, *, error=''):
     now = timezone.now()
+    invite_links = _pending_invite_links(request)
     return {
         'members': (
             Membership.objects.filter(household=request.household)
             .select_related('user')
             .order_by('created_at')
         ),
-        'invitations': Invitation.objects.filter(
-            household=request.household,
-            accepted_at__isnull=True,
-            revoked_at__isnull=True,
-            expires_at__gt=now,
-        ).order_by('created_at'),
-        'invite_links': _pending_invite_links(request),
+        'invitations': _open_invitations(request, now),
+        'invite_links': invite_links,
+        'pending_invite_ids': {item['id'] for item in invite_links},
         'error': error,
         'roles': Role.choices,
     }
@@ -460,4 +490,38 @@ def portal_invite_revoke(request, invitation_id):
             _portal_context(request, error=' '.join(exc.messages)),
             status=400,
         )
+    return redirect('portal')
+
+
+@require_POST
+def portal_invite_reissue(request, invitation_id):
+    denied = _require(request)
+    if denied:
+        return denied
+    if not can_admin(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    invitation = Invitation.objects.filter(
+        pk=invitation_id,
+        household=request.household,
+    ).first()
+    if invitation is None:
+        raise Http404()
+    try:
+        fresh, token = reissue_invitation(actor=request.user, invitation=invitation)
+    except ValidationError as exc:
+        return render(
+            request,
+            'tracker/portal.html',
+            _portal_context(request, error=' '.join(exc.messages)),
+            status=400,
+        )
+    invite_link = (
+        request.build_absolute_uri(reverse('accept-invite'))
+        + '#'
+        + quote(token, safe='')
+    )
+    pending = dict(request.session.get('pending_invite_links') or {})
+    pending.pop(str(invitation.pk), None)
+    pending[str(fresh.pk)] = invite_link
+    request.session['pending_invite_links'] = pending
     return redirect('portal')

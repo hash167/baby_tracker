@@ -179,6 +179,7 @@ def active_admin_count(household) -> int:
         household=household,
         role=Role.ADMIN,
         is_active=True,
+        user__is_active=True,
     ).count()
 
 
@@ -278,7 +279,8 @@ def create_invitation(*, actor, household, email, role, now=None):
     ).exists():
         raise ValidationError({'email': 'An account with this email already exists.'})
     now = now or timezone.now()
-    close_expired_invitations(actor=actor, now=now)
+    close_expired_invitations(actor=actor, household=household, now=now)
+    close_expired_invitations(actor=None, email=email, now=now)
     if Invitation.objects.filter(
         email=email,
         accepted_at__isnull=True,
@@ -313,7 +315,7 @@ def invitation_from_token(token: str):
 
 
 @transaction.atomic
-def close_expired_invitations(*, actor, household=None, now=None) -> int:
+def close_expired_invitations(*, actor, household=None, email=None, now=None) -> int:
     """Mark expired open invites revoked.
 
     The open-email unique index cannot use now(), so expired rows stay in
@@ -328,6 +330,8 @@ def close_expired_invitations(*, actor, household=None, now=None) -> int:
     )
     if household is not None:
         expired = expired.filter(household=household)
+    if email is not None:
+        expired = expired.filter(email=email)
     closed = 0
     for invitation in expired:
         invitation.revoked_at = now
@@ -368,20 +372,26 @@ def accept_invitation(*, token, password, now=None):
     user_model = get_user_model()
     if user_model.objects.filter(email__iexact=locked.email).exists():
         raise ValidationError('An account with this email already exists.')
-    username = username_for_email(locked.email)
-    pending = user_model(username=username, email=locked.email)
+    pending = user_model(username='pending', email=locked.email)
     validate_password(password, user=pending)
-    try:
-        with transaction.atomic():
-            user = user_model.objects.create_user(
-                username=username,
-                email=locked.email,
-                password=password,
-            )
-    except IntegrityError as exc:
-        raise ValidationError(
-            'An account with this email or username already exists.'
-        ) from exc
+    user = None
+    for _attempt in range(8):
+        username = username_for_email(locked.email)
+        try:
+            with transaction.atomic():
+                user = user_model.objects.create_user(
+                    username=username,
+                    email=locked.email,
+                    password=password,
+                )
+            break
+        except IntegrityError as exc:
+            if user_model.objects.filter(email__iexact=locked.email).exists():
+                raise ValidationError(
+                    'An account with this email already exists.'
+                ) from exc
+    if user is None:
+        raise ValidationError('An account with this username already exists.')
     membership = Membership(
         household=locked.household,
         user=user,
@@ -451,6 +461,27 @@ def _sync_user_active(user) -> None:
 
 def sign_out_everywhere(*, actor, membership):
     revoke_all_sessions(membership.user, actor=actor, membership=membership)
+
+
+@transaction.atomic
+def reissue_invitation(*, actor, invitation, now=None):
+    locked = Invitation.all_objects.select_for_update().get(pk=invitation.pk)
+    if locked.accepted_at is not None:
+        raise ValidationError('This invitation was already used.')
+    if locked.revoked_at is not None or locked.expires_at <= (now or timezone.now()):
+        raise ValidationError('This invitation is no longer open.')
+    email = locked.email
+    role = locked.role
+    household = locked.household
+    locked.revoked_at = now or timezone.now()
+    locked.save(actor=actor, expected_version=locked.version)
+    return create_invitation(
+        actor=actor,
+        household=household,
+        email=email,
+        role=role,
+        now=now,
+    )
 
 
 @transaction.atomic

@@ -50,6 +50,8 @@ _FROZEN_ON_UPDATE = frozenset(
 
 
 def _require_actor(actor):
+    if actor is None:
+        return
     if getattr(actor, 'pk', None) is None:
         raise TypeError('actor must be a saved user')
 
@@ -188,7 +190,7 @@ def _mutable_fields(model):
         yield field
 
 
-def _audit_actor_id_field():
+def _audit_actor_id_field(*, null=False):
     """Match the user primary-key column without a foreign-key constraint."""
     internal_type = get_user_model()._meta.pk.get_internal_type()
     field_class = {
@@ -200,7 +202,7 @@ def _audit_actor_id_field():
         'BigIntegerField': models.BigIntegerField,
         'UUIDField': models.UUIDField,
     }.get(internal_type, models.IntegerField)
-    return field_class(db_index=True)
+    return field_class(db_index=True, null=null, blank=null)
 
 
 def _version_check(name: str) -> models.CheckConstraint:
@@ -376,7 +378,7 @@ class AuditableModel(models.Model):
                 return None
             now = dj_timezone.now()
             assignments['version'] = expected + 1
-            assignments['updated_by_id'] = actor_.pk
+            assignments['updated_by_id'] = None if actor_ is None else actor_.pk
             assignments['updated_at'] = now
             return assignments
 
@@ -841,7 +843,7 @@ class AuditEntry(models.Model):
     content_object = GenericForeignKey('content_type', 'object_id')
     # Plain id, not a foreign key: deleting a user must not UPDATE this
     # append-only table, and the original actor id stays on the row.
-    actor_id = _audit_actor_id_field()
+    actor_id = _audit_actor_id_field(null=True)
     action = models.CharField(max_length=16, choices=Action.choices)
     at = models.DateTimeField(default=dj_timezone.now)
     changes = models.JSONField()
@@ -853,6 +855,7 @@ class AuditEntry(models.Model):
         if actor is not None:
             kwargs['actor_id'] = getattr(actor, 'pk', actor)
         super().__init__(*args, **kwargs)
+        self._system_actor = False
 
     @property
     def actor(self):
@@ -866,13 +869,13 @@ class AuditEntry(models.Model):
 
     def clean(self):
         super().clean()
-        if self._state.adding and self.actor_id is None:
+        if self._state.adding and self.actor_id is None and not self._system_actor:
             raise ValidationError({'actor_id': 'Actor is required.'})
 
     def save(self, *args, **kwargs):
         if not self._state.adding:
             raise RuntimeError('Audit entries are append-only.')
-        if self.actor_id is None:
+        if self.actor_id is None and not getattr(self, '_system_actor', False):
             raise ValidationError({'actor_id': 'Actor is required.'})
         if self.seq is None:
             with connection.cursor() as cursor:
@@ -914,6 +917,7 @@ class AuditEntry(models.Model):
             at=dj_timezone.now(),
             changes=changes,
         )
+        entry._system_actor = actor is None
         entry.save()
         return entry
 

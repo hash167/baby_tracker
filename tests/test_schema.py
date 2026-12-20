@@ -161,7 +161,7 @@ def test_partial_indexes_and_version_checks_exist():
             """
         )
         user_id_type = cursor.fetchone()[0]
-    assert nullable == 'NO'
+        assert nullable == 'YES'
     assert _column_type(AuditEntry._meta.db_table, 'actor_id') == user_id_type
 
 

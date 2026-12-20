@@ -57,9 +57,16 @@
     {% for invitation in invitations %}
       <li>
         <p>{{ invitation.email }} · {{ invitation.role }}</p>
+        {% if invitation.link_missing %}
+          <p>This invite link is no longer in this session. Revoke or reissue it.</p>
+        {% endif %}
         <form method="post" action="{% url 'portal-invite-revoke' invitation.pk %}">
           {% csrf_token %}
           <button type="submit">Revoke</button>
+        </form>
+        <form method="post" action="{% url 'portal-invite-reissue' invitation.pk %}">
+          {% csrf_token %}
+          <button type="submit">Reissue</button>
         </form>
       </li>
     {% empty %}
