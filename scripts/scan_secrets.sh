@@ -11,18 +11,19 @@ if [ "${1:-}" != "" ]; then
 fi
 # Install the checksum-pinned binary and invoke that path. Do not trust a
 # gitleaks that merely happens to be on PATH.
-"${here}/install_gitleaks.sh" >/dev/null
-gitleaks_bin="${GITLEAKS_INSTALL_DIR:-${HOME}/.local/bin}/gitleaks"
+gitleaks_bin="$("${here}/install_gitleaks.sh")"
 if [ ! -x "$gitleaks_bin" ]; then
-  echo "pinned gitleaks was not installed at ${gitleaks_bin}" >&2
+  echo "pinned gitleaks was not installed" >&2
   exit 2
 fi
 
 hist="$(mktemp)"
 tree="$(mktemp)"
+hist_err="$(mktemp)"
+tree_err="$(mktemp)"
 scan_dir="$(mktemp -d)"
 file_list="$(mktemp)"
-trap 'rm -f "$hist" "$tree" "$file_list"; rm -rf "$scan_dir"' EXIT
+trap 'rm -f "$hist" "$tree" "$hist_err" "$tree_err" "$file_list"; rm -rf "$scan_dir"' EXIT
 
 # Working-tree scan covers tracked files and untracked files that are not
 # gitignored. Copy them so gitleaks --no-git does not read .env, .venv,
@@ -57,7 +58,7 @@ set +e
   --report-format json \
   --report-path "$hist" \
   --exit-code 1 \
-  >/dev/null 2>&1
+  >/dev/null 2>"$hist_err"
 hist_status=$?
 "$gitleaks_bin" detect \
   --source "$scan_dir" \
@@ -66,9 +67,32 @@ hist_status=$?
   --report-format json \
   --report-path "$tree" \
   --exit-code 1 \
-  >/dev/null 2>&1
+  >/dev/null 2>"$tree_err"
 tree_status=$?
 set -e
+
+report_has_findings() {
+  python3 - "$1" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+if not path.is_file() or path.stat().st_size == 0:
+    raise SystemExit(1)
+data = json.loads(path.read_text(encoding='utf-8'))
+raise SystemExit(0 if isinstance(data, list) and data else 1)
+PY
+}
+
+# A crash, bad flag, or git error leaves no finding report. Show that stderr.
+# --redact keeps secret values out of it. Finding reports stay summarized.
+if [ "$hist_status" -ne 0 ] && ! report_has_findings "$hist"; then
+  cat "$hist_err" >&2
+fi
+if [ "$tree_status" -ne 0 ] && ! report_has_findings "$tree"; then
+  cat "$tree_err" >&2
+fi
 
 python3 "${here}/summarize_gitleaks.py" \
   --label history --status "$hist_status" --report "$hist"

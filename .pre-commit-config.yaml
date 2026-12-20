@@ -1,6 +1,7 @@
-# Local secret scan (staged files) and the CSV / database-dump guard.
+# Local secret scan and the CSV / database-dump guard.
 # The gitleaks hook uses the checksum-pinned binary from scripts/install_gitleaks.sh.
-# It does not need Go. CI also runs scan_secrets.sh over history and the working tree.
+# It does not need Go. A commit scans staged changes. `pre-commit run --all-files`
+# also scans tracked working-tree files. CI also runs scan_secrets.sh.
 repos:
   - repo: local
     hooks:
@@ -8,7 +9,7 @@ repos:
         name: Detect hardcoded secrets
         entry: scripts/precommit_gitleaks.sh
         language: system
-        pass_filenames: false
+        pass_filenames: true
       - id: forbid-data-files
         name: block CSV exports outside tests/fixtures and database dumps
         entry: python3 scripts/forbid_data_files.py

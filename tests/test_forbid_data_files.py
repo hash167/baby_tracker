@@ -36,6 +36,9 @@ import forbid_data_files  # noqa: E402
         ('db/app.backup', 'database dump'),
         ('db/app.backup.gz', 'database dump'),
         ('db/app.sqlite3', 'database dump'),
+        ('db.sqlite3-wal', 'database dump'),
+        ('app.db-shm', 'database dump'),
+        ('foo.sqlite-journal', 'database dump'),
         ('local/app.db', 'database dump'),
     ],
 )

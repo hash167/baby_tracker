@@ -159,14 +159,15 @@ Playwright needs Node.js 22. It loads Django's admin login at `/admin/login/` (t
 | `CI / bandit` | Bandit reports an issue in first-party Python |
 | `CI / deploy-check` | `manage.py check --deploy --fail-level WARNING` fails with production settings and `DJANGO_BEHIND_PROXY=true` |
 | `CI / secrets` | gitleaks finds a secret in the working tree or any commit in the clone, a CSV export sits outside `tests/fixtures/`, a database dump is tracked, or the pre-commit hooks fail |
+| `CI / ci-required` | any of the eight jobs above does not succeed |
 
 A pull request with a failing unit test, a missing migration, a failing Playwright test, a vulnerable locked dependency, a Bandit finding, a failing deploy check, or a secret / export / dump finding fails CI. Playwright uploads `e2e/test-results/` (traces and failure screenshots) only after a browser failure. Those artifacts are the login page, not household data. The secrets job checks out full history (`fetch-depth: 0`). Gitleaks then uses its default `git log --full-history --all`, so a secret introduced in an earlier commit of the branch still fails the job after it is deleted from the tip. A separate `--no-git` pass scans only tracked files and untracked files that are not gitignored.
 
-The lint, pytest, migrations, and Playwright names are the required status checks called out when CI was added. The four security jobs fail the same workflow. Enabling any of them in branch protection is a repository setting and is not part of this change.
+These names are the checks branch protection can require: `CI / lint`, `CI / pytest`, `CI / migrations`, `CI / playwright`, `CI / dependency-audit`, `CI / bandit`, `CI / deploy-check`, `CI / secrets`, and `CI / ci-required`. `CI / ci-required` succeeds only when the other eight jobs succeed, so requiring that one check covers the workflow. Enabling required checks is a repository setting and is not part of this change.
 
 ## Security scanning
 
-[`.github/dependabot.yml`](.github/dependabot.yml) asks Dependabot to update the uv lockfile, the Dockerfile, `docker-compose.yml`, and GitHub Actions weekly. [`.pre-commit-config.yaml`](.pre-commit-config.yaml) runs the checksum-pinned gitleaks binary on staged changes and blocks CSV exports outside `tests/fixtures/` plus database dumps (`.sql`, `.dump`, `.backup`, `.sqlite`, `.db`, and the compressed forms listed in [`scripts/forbid_data_files.py`](scripts/forbid_data_files.py)). The pre-commit hook does not need Go. `scan_secrets.sh` is the full history and working-tree scan.
+[`.github/dependabot.yml`](.github/dependabot.yml) asks Dependabot to update the uv lockfile, the Dockerfile, `docker-compose.yml`, and GitHub Actions weekly. [`.pre-commit-config.yaml`](.pre-commit-config.yaml) runs the checksum-pinned gitleaks binary and blocks CSV exports outside `tests/fixtures/` plus database dumps (`.sql`, `.dump`, `.backup`, `.sqlite`, `.db`, SQLite `-journal`/`-wal`/`-shm` sidecars, and the compressed forms listed in [`scripts/forbid_data_files.py`](scripts/forbid_data_files.py)). The pre-commit hook does not need Go. A commit scans staged changes. `pre-commit run --all-files` scans tracked working-tree files. `scan_secrets.sh` is the full history and working-tree scan.
 
 ```bash
 ./scripts/audit_dependencies.sh
@@ -178,4 +179,4 @@ uvx pre-commit==4.7.0 install
 uvx pre-commit==4.7.0 run --all-files
 ```
 
-`scan_secrets.sh` installs gitleaks 8.30.1 after checking the published checksum, then scans every commit in the clone and the tracked plus non-ignored working-tree files. A gitleaks already on `PATH` is not trusted unless that install step has verified the release checksum. Gitignored paths such as `.env`, `.venv`, and `e2e/node_modules` are not part of that working-tree scan. Its summary prints the rule, path, and commit. It does not print secret values. Pinned versions: pip-audit 2.10.1, Bandit 1.9.4, gitleaks 8.30.1, pre-commit 4.7.0.
+`scan_secrets.sh` installs gitleaks 8.30.1 into `${XDG_CACHE_HOME:-$HOME/.cache}/baby_tracker/gitleaks/8.30.1` after checking the published tarball checksum and the extracted binary checksum, then scans every commit in the clone and the tracked plus non-ignored working-tree files. A cached binary is reused only when its SHA-256 matches the pinned value. A gitleaks already on `PATH` is not trusted. Gitignored paths such as `.env`, `.venv`, and `e2e/node_modules` are not part of that working-tree scan. Its summary prints the rule, path, and commit. It does not print secret values. If gitleaks exits without a finding report, the redacted stderr is printed. Pinned versions: pip-audit 2.10.1, Bandit 1.9.4, gitleaks 8.30.1, pre-commit 4.7.0.

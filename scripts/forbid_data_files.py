@@ -40,8 +40,17 @@ DUMP_SUFFIXES = (
     '.pgsql',
     '.psql',
     '.sqlite',
+    '.sqlite-journal',
+    '.sqlite-wal',
+    '.sqlite-shm',
     '.sqlite3',
+    '.sqlite3-journal',
+    '.sqlite3-wal',
+    '.sqlite3-shm',
     '.db',
+    '.db-journal',
+    '.db-wal',
+    '.db-shm',
 )
 FIXTURE_PREFIX = 'tests/fixtures/'
 

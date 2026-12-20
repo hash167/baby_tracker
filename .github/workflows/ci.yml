@@ -1,7 +1,7 @@
-# Required status checks: CI / lint, CI / pytest, CI / migrations, CI / playwright.
-# Security jobs below also fail this workflow: dependency-audit, bandit,
-# deploy-check, and secrets. Branch protection is a repository setting and is
-# not configured here.
+# Jobs: lint, pytest, migrations, playwright, dependency-audit, bandit,
+# deploy-check, secrets, and ci-required. ci-required succeeds only when the
+# other eight jobs succeed, so branch protection can require that one check.
+# Branch protection itself is a repository setting and is not configured here.
 # Credentials match docker-compose.yml. They are local/dev values, not production secrets.
 name: CI
 
@@ -246,3 +246,39 @@ jobs:
         run: python3 scripts/forbid_data_files.py --all
       - name: Pre-commit hooks
         run: uvx pre-commit==4.7.0 run --all-files
+
+  ci-required:
+    name: ci-required
+    if: always()
+    needs:
+      - lint
+      - pytest
+      - migrations
+      - playwright
+      - dependency-audit
+      - bandit
+      - deploy-check
+      - secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every CI job
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          needs = json.loads(os.environ['NEEDS'])
+          failed = {
+              name: job.get('result')
+              for name, job in needs.items()
+              if job.get('result') != 'success'
+          }
+          if failed:
+              print(failed)
+              sys.exit(1)
+          print('all required jobs succeeded')
+          PY
