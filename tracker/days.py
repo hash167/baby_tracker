@@ -45,6 +45,14 @@ def validate_iana_timezone(value: str) -> None:
         raise ValidationError(_IANA_ERROR)
 
 
+def zone_or_utc(zone: str | ZoneInfo) -> ZoneInfo:
+    """Return the zone, or UTC when a stored name is not a valid IANA zone."""
+    try:
+        return _zone(zone)
+    except TypeError, ValueError:
+        return ZoneInfo('UTC')
+
+
 def _zone(zone: str | ZoneInfo) -> ZoneInfo:
     if isinstance(zone, ZoneInfo):
         return zone

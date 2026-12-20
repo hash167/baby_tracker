@@ -15,6 +15,7 @@ from django.contrib.auth.password_validation import validate_password
 from django.contrib.sessions.models import Session
 from django.core import signing
 from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
 from django.db.models import F
 from django.utils import timezone
@@ -61,6 +62,19 @@ def lockout_status(username: str, ip: str, *, now=None):
     return _locked(_pair_digest(username, ip), now=now) or _locked(
         _ip_digest(ip), now=now
     )
+
+
+def lock_login_attempt(username: str, ip: str, *, now=None) -> bool:
+    """Lock this username and IP, then report whether login is already blocked.
+
+    The caller must hold the surrounding transaction until the attempt is
+    recorded, so a concurrent burst cannot pass the limit before the lock
+    is written.
+    """
+    now = now or timezone.now()
+    digests = sorted({_pair_digest(username, ip), _ip_digest(ip)})
+    rows = [_lock_throttle_row(digest, now=now) for digest in digests]
+    return any(row.locked_until is not None and row.locked_until > now for row in rows)
 
 
 def _lock_throttle_row(digest: str, *, now):
@@ -169,14 +183,27 @@ def revoke_all_sessions(user, *, actor, membership=None) -> None:
         )
 
 
-def revoke_other_sessions(user, *, keep_session_key: str, actor, membership) -> int:
-    others = TrackedSession.objects.filter(user=user).exclude(
-        session_key=keep_session_key,
+@transaction.atomic
+def revoke_other_sessions(request, user, *, actor, membership) -> int:
+    control, _created = AccountControl.objects.select_for_update().get_or_create(
+        user=user,
+    )
+    control.generation += 1
+    control.save(update_fields=['generation'])
+    keep_session_key = request.session.session_key
+    others = (
+        TrackedSession.objects.select_for_update()
+        .filter(user=user)
+        .exclude(
+            session_key=keep_session_key,
+        )
     )
     keys = list(others.values_list('session_key', flat=True))
     if keys:
         Session.objects.filter(session_key__in=keys).delete()
         others.delete()
+    request.session['session_generation'] = control.generation
+    request.session.save()
     AuditEntry.record(
         membership,
         actor=actor,
@@ -205,10 +232,32 @@ def drop_tracked_session(session_key: str | None) -> None:
 def create_invitation(*, actor, household, email, role, now=None):
     if role not in Role.values:
         raise ValidationError({'role': 'Choose admin, parent, or caregiver.'})
+    email = (email or '').strip().lower()
+    if not email or len(email) > 254:
+        raise ValidationError(
+            {'email': 'Enter an email address of at most 254 characters.'}
+        )
+    try:
+        validate_email(email)
+    except ValidationError as exc:
+        raise ValidationError({'email': 'Enter a valid email address.'}) from exc
+    user_model = get_user_model()
+    if user_model.objects.filter(email__iexact=email).exists():
+        raise ValidationError({'email': 'An account with this email already exists.'})
     now = now or timezone.now()
+    if Invitation.objects.filter(
+        household=household,
+        email=email,
+        accepted_at__isnull=True,
+        revoked_at__isnull=True,
+        expires_at__gt=now,
+    ).exists():
+        raise ValidationError(
+            {'email': 'An invitation for this email is already open.'}
+        )
     invitation = Invitation(
         household=household,
-        email=email.strip().lower(),
+        email=email,
         role=role,
         expires_at=now + timedelta(hours=settings.INVITE_TTL_HOURS),
     )
@@ -245,6 +294,8 @@ def accept_invitation(*, token, password, now=None):
     locked = Invitation.all_objects.select_for_update().get(pk=invitation.pk)
     if locked.accepted_at is not None:
         raise ValidationError('This invitation was already used.')
+    if locked.revoked_at is not None:
+        raise ValidationError('This invitation was revoked.')
     if locked.expires_at <= now:
         raise ValidationError('This invitation has expired.')
     user_model = get_user_model()
@@ -309,6 +360,18 @@ def update_membership(*, actor, membership, role, is_active: bool):
 
 def sign_out_everywhere(*, actor, membership):
     revoke_all_sessions(membership.user, actor=actor, membership=membership)
+
+
+@transaction.atomic
+def revoke_invitation(*, actor, invitation):
+    locked = Invitation.all_objects.select_for_update().get(pk=invitation.pk)
+    if locked.accepted_at is not None:
+        raise ValidationError('This invitation was already used.')
+    if locked.revoked_at is not None:
+        return locked
+    locked.revoked_at = timezone.now()
+    locked.save(actor=actor, expected_version=locked.version)
+    return locked
 
 
 def membership_for_login(user):

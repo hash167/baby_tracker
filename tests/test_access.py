@@ -10,7 +10,7 @@ from django.test import Client
 from django.utils import timezone
 
 from tests.factories import SYNTHETIC_PASSWORD, EventFactory
-from tests.helpers import add_member, login, make_household
+from tests.helpers import add_member, login, make_household, open_invite
 from tracker.access import create_invitation, update_membership
 from tracker.extra_models import Invitation, Role
 from tracker.models import AuditEntry
@@ -34,15 +34,16 @@ def test_invite_is_single_use_and_expiry_is_enforced(client):
         role=Role.CAREGIVER,
     )
     before = get_user_model().objects.count()
+    open_invite(client, token)
     mismatch = client.post(
-        f'/invite/{token}/',
+        '/invite/accept/',
         {'new_password1': 'synthetic-pass-word-1', 'new_password2': 'other'},
     )
     assert mismatch.status_code == 200
     assert get_user_model().objects.count() == before
 
     response = client.post(
-        f'/invite/{token}/',
+        '/invite/accept/',
         {
             'new_password1': 'synthetic-pass-word-1',
             'new_password2': 'synthetic-pass-word-1',
@@ -52,8 +53,10 @@ def test_invite_is_single_use_and_expiry_is_enforced(client):
     assert response['Location'] == '/'
     assert get_user_model().objects.filter(email='new-caregiver@example.com').exists()
 
-    again = Client().post(
-        f'/invite/{token}/',
+    again_client = Client()
+    open_invite(again_client, token)
+    again = again_client.post(
+        '/invite/accept/',
         {
             'new_password1': 'synthetic-pass-word-1',
             'new_password2': 'synthetic-pass-word-1',
@@ -70,7 +73,7 @@ def test_invite_is_single_use_and_expiry_is_enforced(client):
         now=timezone.now() - timedelta(hours=80),
     )
     assert expired.expires_at < timezone.now()
-    late = Client().get(f'/invite/{expired_token}/')
+    late = open_invite(Client(), expired_token)
     assert late.status_code == 200
     assert b'expired' in late.content
     assert Invitation.objects.filter(pk=expired.pk, accepted_at__isnull=True).exists()

@@ -11,10 +11,14 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandError
-from django.db import transaction
+from django.db import IntegrityError, connection, transaction
 
+from tracker.days import validate_iana_timezone
 from tracker.extra_models import AccountControl, Membership, Role
 from tracker.models import BabyProfile, Household
+
+# Stable key for the first-household bootstrap. Transaction-scoped.
+_BOOTSTRAP_LOCK = 814_220_017
 
 REQUIRED = (
     'BOOTSTRAP_ADMIN_USERNAME',
@@ -30,22 +34,29 @@ class Command(BaseCommand):
     help = 'Create the first admin, household, and baby from the environment.'
 
     def handle(self, *args, **options):
-        if _bootstrap_complete():
-            self.stdout.write(
-                'Household already exists. The password was left unchanged.'
-            )
-            return
-        missing = [name for name in REQUIRED if not os.environ.get(name)]
-        if missing:
-            raise CommandError('Missing ' + ', '.join(missing))
-        values = {name: os.environ[name] for name in REQUIRED}
-        placeholders = [name for name, value in values.items() if 'REPLACE_' in value]
-        if placeholders:
-            raise CommandError(
-                'Replace placeholder bootstrap values before the first run: '
-                + ', '.join(placeholders)
-            )
         with transaction.atomic():
+            _lock_bootstrap()
+            if _bootstrap_complete():
+                self.stdout.write(
+                    'Household already exists. The password was left unchanged.'
+                )
+                return
+            missing = [name for name in REQUIRED if not os.environ.get(name)]
+            if missing:
+                raise CommandError('Missing ' + ', '.join(missing))
+            values = {name: os.environ[name] for name in REQUIRED}
+            placeholders = [
+                name for name, value in values.items() if 'REPLACE_' in value
+            ]
+            if placeholders:
+                raise CommandError(
+                    'Replace placeholder bootstrap values before the first run: '
+                    + ', '.join(placeholders)
+                )
+            try:
+                validate_iana_timezone(values['BOOTSTRAP_TIMEZONE'])
+            except ValidationError as exc:
+                raise CommandError(' '.join(exc.messages)) from exc
             user = _admin_user(values)
             household = _household(user, values)
             _baby(user, household, values)
@@ -82,11 +93,23 @@ def _admin_user(values):
         validate_password(values['BOOTSTRAP_ADMIN_PASSWORD'], user=pending)
     except ValidationError as exc:
         raise CommandError(' '.join(exc.messages)) from exc
-    return user_model.objects.create_user(
-        username=values['BOOTSTRAP_ADMIN_USERNAME'],
-        email=values['BOOTSTRAP_ADMIN_EMAIL'],
-        password=values['BOOTSTRAP_ADMIN_PASSWORD'],
-    )
+    try:
+        return user_model.objects.create_user(
+            username=values['BOOTSTRAP_ADMIN_USERNAME'],
+            email=values['BOOTSTRAP_ADMIN_EMAIL'],
+            password=values['BOOTSTRAP_ADMIN_PASSWORD'],
+        )
+    except IntegrityError as exc:
+        raise CommandError(
+            'That bootstrap email or username is already used by another account.'
+        ) from exc
+
+
+def _lock_bootstrap():
+    if connection.vendor != 'postgresql':
+        return
+    with connection.cursor() as cursor:
+        cursor.execute('SELECT pg_advisory_xact_lock(%s)', [_BOOTSTRAP_LOCK])
 
 
 def _household(user, values):

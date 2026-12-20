@@ -6,8 +6,6 @@ the session beyond the household id and the session generation.
 
 from __future__ import annotations
 
-from zoneinfo import ZoneInfo
-
 from django.contrib.auth import logout
 from django.http import HttpResponse
 from django.shortcuts import redirect
@@ -15,6 +13,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from tracker.access import drop_tracked_session
+from tracker.days import zone_or_utc
 from tracker.extra_models import AccountControl
 from tracker.policy import membership_for
 
@@ -54,7 +53,7 @@ class HouseholdMiddleware:
                 request.household = membership.household
                 user.role = membership.role
                 household_login = True
-                timezone.activate(ZoneInfo(membership.household.timezone))
+                timezone.activate(zone_or_utc(membership.household.timezone))
         try:
             response = self.get_response(request)
         finally:

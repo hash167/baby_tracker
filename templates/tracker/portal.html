@@ -18,9 +18,9 @@
       <input name="email" type="email" required>
     </label>
     <label>Role
-      <select name="role">
+      <select name="role" id="invite-role">
         {% for value, label in roles %}
-          <option value="{{ value }}">{{ label }}</option>
+          <option value="{{ value }}" {% if value == 'caregiver' %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
       </select>
     </label>
@@ -35,6 +35,20 @@
     </label>
     <button type="submit">Save timezone</button>
   </form>
+  <h2>Open invitations</h2>
+  <ul class="events" id="open-invites">
+    {% for invitation in invitations %}
+      <li>
+        <p>{{ invitation.email }} · {{ invitation.role }}</p>
+        <form method="post" action="{% url 'portal-invite-revoke' invitation.pk %}">
+          {% csrf_token %}
+          <button type="submit">Revoke</button>
+        </form>
+      </li>
+    {% empty %}
+      <li>No open invitations.</li>
+    {% endfor %}
+  </ul>
   <h2>Members</h2>
   <ul class="events">
     {% for member in members %}

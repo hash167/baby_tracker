@@ -7,6 +7,7 @@ from urllib.parse import urlencode
 from django.contrib.auth import authenticate, login, logout, update_session_auth_hash
 from django.contrib.auth.forms import PasswordChangeForm
 from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.http import Http404, HttpResponse, HttpResponseForbidden
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -23,17 +24,19 @@ from tracker.access import (
     create_invitation,
     drop_tracked_session,
     invitation_from_token,
-    lockout_status,
+    lock_login_attempt,
     login_subject,
     membership_for_login,
     record_login_failure,
+    revoke_invitation,
     revoke_other_sessions,
     sign_out_everywhere,
     update_membership,
     user_for_login,
     username_for_email,
 )
-from tracker.extra_models import Membership, Role, TrackedSession
+from tracker.days import validate_iana_timezone
+from tracker.extra_models import Invitation, Membership, Role, TrackedSession
 from tracker.policy import can_admin
 
 
@@ -81,40 +84,42 @@ def login_view(request):
         password = request.POST.get('password') or ''
         ip = client_ip(request)
         subject = login_subject(identifier)
-        if lockout_status(subject, ip):
-            error = 'Too many attempts. Try again later.'
-            status = 429
-        else:
-            account = user_for_login(identifier)
-            user = None
-            if account is not None:
-                user = authenticate(
-                    request,
-                    username=account.username,
-                    password=password,
-                )
-            if user is None:
-                record_login_failure(subject, ip)
-                error = 'Those credentials were not accepted.'
-                status = 400
+        with transaction.atomic():
+            blocked = lock_login_attempt(subject, ip)
+            if blocked:
+                error = 'Too many attempts. Try again later.'
+                status = 429
             else:
-                membership = membership_for_login(user)
-                if membership is None:
-                    # Same response as a bad password, so a correct password
-                    # does not reveal that the account is deactivated.
+                account = user_for_login(identifier)
+                user = None
+                if account is not None:
+                    user = authenticate(
+                        request,
+                        username=account.username,
+                        password=password,
+                    )
+                if user is None:
                     record_login_failure(subject, ip)
                     error = 'Those credentials were not accepted.'
                     status = 400
                 else:
-                    login(request, user)
-                    bind_session(request, user, membership)
-                    clear_login_failures(subject, ip)
-                    record_functional_attributes(
-                        event_type='account',
-                        outcome='success',
-                        role=membership.role,
-                    )
-                    return redirect(_safe_next(request, request.POST.get('next')))
+                    membership = membership_for_login(user)
+                    if membership is None:
+                        # Same response as a bad password, so a correct password
+                        # does not reveal that the account is deactivated.
+                        record_login_failure(subject, ip)
+                        error = 'Those credentials were not accepted.'
+                        status = 400
+                    else:
+                        login(request, user)
+                        bind_session(request, user, membership)
+                        clear_login_failures(subject, ip)
+                        record_functional_attributes(
+                            event_type='account',
+                            outcome='success',
+                            role=membership.role,
+                        )
+                        return redirect(_safe_next(request, request.POST.get('next')))
         record_functional_attributes(event_type='account', outcome='failure')
     return render(
         request,
@@ -141,18 +146,33 @@ def signup_closed(_request):
     raise Http404()
 
 
-@require_http_methods(['GET', 'POST'])
+def _invite_response(response):
+    response['Referrer-Policy'] = 'no-referrer'
+    response['Cache-Control'] = 'no-store'
+    return response
+
+
+@require_GET
 def accept_invite(request, token):
-    invitation = invitation_from_token(token)
+    request.session['invite_token'] = token
+    return _invite_response(redirect('accept-invite-clean'))
+
+
+@require_http_methods(['GET', 'POST'])
+def accept_invite_clean(request):
+    token = request.session.get('invite_token') or ''
+    invitation = invitation_from_token(token) if token else None
     problem = ''
     username = ''
     if invitation is None:
         problem = 'This invitation link is not valid.'
     elif invitation.accepted_at is not None:
         problem = 'This invitation was already used.'
+    elif invitation.revoked_at is not None:
+        problem = 'This invitation was revoked.'
     elif invitation.expires_at <= timezone.now():
         problem = 'This invitation has expired.'
-    elif invitation is not None:
+    else:
         username = username_for_email(invitation.email)
     if request.method == 'POST' and not problem:
         password = request.POST.get('new_password1') or ''
@@ -165,6 +185,7 @@ def accept_invite(request, token):
             except ValidationError as exc:
                 problem = ' '.join(exc.messages)
             else:
+                request.session.pop('invite_token', None)
                 login(request, user)
                 bind_session(request, user, membership)
                 record_functional_attributes(
@@ -172,18 +193,19 @@ def accept_invite(request, token):
                     outcome='success',
                     role=membership.role,
                 )
-                return redirect('home')
+                return _invite_response(redirect('home'))
     elif request.method == 'POST':
         record_functional_attributes(event_type='invite', outcome='failure')
-    return render(
-        request,
-        'tracker/invite.html',
-        {
-            'problem': problem,
-            'invitation': invitation,
-            'token': token,
-            'username': username,
-        },
+    return _invite_response(
+        render(
+            request,
+            'tracker/invite.html',
+            {
+                'problem': problem,
+                'invitation': invitation,
+                'username': username,
+            },
+        )
     )
 
 
@@ -222,8 +244,8 @@ def revoke_other_sessions_view(request):
     if denied:
         return denied
     revoke_other_sessions(
+        request,
         request.user,
-        keep_session_key=request.session.session_key,
         actor=request.user,
         membership=request.membership,
     )
@@ -256,28 +278,21 @@ def portal(request):
             record_functional_attributes(event_type='invite', outcome='success')
     if request.method == 'POST' and request.POST.get('form') == 'timezone':
         zone_name = (request.POST.get('timezone') or '').strip()
-        request.household.timezone = zone_name
+        previous = request.household.timezone
         try:
+            validate_iana_timezone(zone_name)
+            request.household.timezone = zone_name
             request.household.save(
                 actor=request.user,
                 expected_version=request.household.version,
             )
         except ValidationError as exc:
+            request.household.timezone = previous
             error = ' '.join(exc.messages)
-    members = (
-        Membership.objects.filter(household=request.household)
-        .select_related('user')
-        .order_by('created_at')
-    )
     return render(
         request,
         'tracker/portal.html',
-        {
-            'members': members,
-            'invite_link': invite_link,
-            'error': error,
-            'roles': Role.choices,
-        },
+        _portal_context(request, invite_link=invite_link, error=error),
     )
 
 
@@ -309,14 +324,54 @@ def portal_member(request, membership_id):
         return render(
             request,
             'tracker/portal.html',
-            {
-                'members': Membership.objects.filter(household=request.household),
-                'error': ' '.join(exc.messages),
-                'roles': Role.choices,
-                'invite_link': '',
-            },
+            _portal_context(request, error=' '.join(exc.messages)),
             status=400,
         )
     if request.user.pk == membership.user_id and action == 'sign-out':
         return redirect('login')
+    return redirect('portal')
+
+
+def _portal_context(request, *, invite_link='', error=''):
+    now = timezone.now()
+    return {
+        'members': (
+            Membership.objects.filter(household=request.household)
+            .select_related('user')
+            .order_by('created_at')
+        ),
+        'invitations': Invitation.objects.filter(
+            household=request.household,
+            accepted_at__isnull=True,
+            revoked_at__isnull=True,
+            expires_at__gt=now,
+        ).order_by('created_at'),
+        'invite_link': invite_link,
+        'error': error,
+        'roles': Role.choices,
+    }
+
+
+@require_POST
+def portal_invite_revoke(request, invitation_id):
+    denied = _require(request)
+    if denied:
+        return denied
+    if not can_admin(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    invitation = Invitation.objects.filter(
+        pk=invitation_id,
+        household=request.household,
+    ).first()
+    if invitation is None:
+        raise Http404()
+    try:
+        revoke_invitation(actor=request.user, invitation=invitation)
+    except ValidationError as exc:
+        return render(
+            request,
+            'tracker/portal.html',
+            _portal_context(request, error=' '.join(exc.messages)),
+            status=400,
+        )
     return redirect('portal')

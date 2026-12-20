@@ -35,6 +35,11 @@ def add_member(household, role, *, actor, username=None):
     return user, membership
 
 
+def open_invite(client, token):
+    client.get(f'/invite/{token}/')
+    return client.get('/invite/accept/')
+
+
 def login(client, user):
     return client.post(
         '/login/',

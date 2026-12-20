@@ -9,6 +9,7 @@ urlpatterns = [
     path('logout/', views.logout_view, name='logout'),
     path('signup/', views.signup_closed, name='signup'),
     path('accounts/signup/', views.signup_closed, name='accounts-signup'),
+    path('invite/accept/', views.accept_invite_clean, name='accept-invite-clean'),
     path('invite/<str:token>/', views.accept_invite, name='accept-invite'),
     path('password/', views.password_change, name='password-change'),
     path('sessions/', views.session_list, name='session-list'),
@@ -22,5 +23,10 @@ urlpatterns = [
         'portal/members/<uuid:membership_id>/',
         views.portal_member,
         name='portal-member',
+    ),
+    path(
+        'portal/invites/<uuid:invitation_id>/revoke/',
+        views.portal_invite_revoke,
+        name='portal-invite-revoke',
     ),
 ]

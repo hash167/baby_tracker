@@ -10,7 +10,7 @@
   {% else %}
     <p>Choose a password for {{ invitation.email }}.</p>
     <p>Your username will be <strong id="invite-username">{{ username }}</strong>. You can also sign in later with this email.</p>
-    <form method="post">
+    <form method="post" action="{% url 'accept-invite-clean' %}">
       {% csrf_token %}
       <label>Password
         <input name="new_password1" type="password" autocomplete="new-password" required>

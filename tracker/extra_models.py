@@ -59,6 +59,7 @@ class Invitation(AuditableModel):
     role = models.CharField(max_length=16, choices=Role.choices)
     expires_at = models.DateTimeField()
     accepted_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         indexes = [
@@ -70,7 +71,11 @@ class Invitation(AuditableModel):
 
     @property
     def is_open(self) -> bool:
-        return self.accepted_at is None and self.expires_at > dj_timezone.now()
+        return (
+            self.accepted_at is None
+            and self.revoked_at is None
+            and self.expires_at > dj_timezone.now()
+        )
 
 
 class AccountControl(models.Model):

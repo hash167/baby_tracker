@@ -1,6 +1,6 @@
 from django.utils import timezone
 
-from tracker.days import local_date
+from tracker.days import local_date, zone_or_utc
 from tracker.policy import can_admin
 
 
@@ -18,7 +18,7 @@ def shell(request):
                 break
         if baby is None and babies:
             baby = babies[0]
-        day = local_date(timezone.now(), household.timezone)
+        day = local_date(timezone.now(), zone_or_utc(household.timezone))
         today = f'{day.strftime("%A, %b")} {day.day}'
     return {
         'nav_membership': membership,
