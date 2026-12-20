@@ -8,7 +8,7 @@
   {% if problem %}
     <p class="error" role="alert">{{ problem }}</p>
   {% endif %}
-  {% if ask_for_token or problem %}
+  {% if ask_for_token %}
     <form method="post" action="{% url 'accept-invite' %}">
       {% csrf_token %}
       <label>Invitation token

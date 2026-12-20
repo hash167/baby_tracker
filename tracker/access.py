@@ -123,9 +123,7 @@ def record_login_failure(username: str, ip: str, *, now=None) -> None:
 
 
 def clear_login_failures(username: str, ip: str) -> None:
-    LoginThrottle.objects.filter(
-        subject_hash__in=[_pair_digest(username, ip), _ip_digest(ip)]
-    ).delete()
+    LoginThrottle.objects.filter(subject_hash=_pair_digest(username, ip)).delete()
 
 
 def login_subject(identifier: str) -> str:
@@ -143,11 +141,10 @@ def user_for_login(identifier: str):
     user_model = get_user_model()
     if '@' in identifier:
         matches = list(user_model.objects.filter(email__iexact=identifier)[:2])
-    else:
-        matches = list(user_model.objects.filter(username__iexact=identifier)[:2])
-    if len(matches) != 1:
-        return None
-    return matches[0]
+        if len(matches) != 1:
+            return None
+        return matches[0]
+    return user_model.objects.filter(username=identifier).first()
 
 
 def active_admin_count(household) -> int:
@@ -252,6 +249,16 @@ def create_invitation(*, actor, household, email, role, now=None):
     if user_model.objects.filter(email__iexact=email).exists():
         raise ValidationError({'email': 'An account with this email already exists.'})
     now = now or timezone.now()
+    expired = Invitation.objects.filter(
+        household=household,
+        email__iexact=email,
+        accepted_at__isnull=True,
+        revoked_at__isnull=True,
+        expires_at__lte=now,
+    )
+    for invitation in expired:
+        invitation.revoked_at = now
+        invitation.save(actor=actor, expected_version=invitation.version)
     if Invitation.objects.filter(
         household=household,
         email=email,

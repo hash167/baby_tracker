@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 from django.core.exceptions import ValidationError
 
 _IANA_ERROR = 'Enter a valid IANA time zone name (example: America/Los_Angeles).'
+_ZONE_ERRORS = (TypeError, ValueError, KeyError)
 
 
 @lru_cache(maxsize=1)
@@ -49,7 +50,7 @@ def zone_or_utc(zone: str | ZoneInfo) -> ZoneInfo:
     """Return the zone, or UTC when a stored name is not a valid IANA zone."""
     try:
         return _zone(zone)
-    except TypeError, ValueError, KeyError:
+    except _ZONE_ERRORS:
         return ZoneInfo('UTC')
 
 

@@ -74,7 +74,7 @@ def test_successful_login_clears_the_ip_throttle():
     client = Client(REMOTE_ADDR=ip)
     signed_in = login(client, user)
     assert signed_in.status_code == 302
-    assert not LoginThrottle.objects.filter(subject_hash=_ip_digest(ip)).exists()
+    assert LoginThrottle.objects.filter(subject_hash=_ip_digest(ip)).exists()
     again = Client(REMOTE_ADDR=ip).post(
         '/login/',
         {'username': 'missing-user', 'password': 'wrong-synthetic'},  # nosec B105

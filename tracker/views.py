@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from urllib.parse import quote, urlencode
 
-from django.contrib.auth import authenticate, login, logout, update_session_auth_hash
+from django.contrib.auth import (
+    authenticate,
+    get_user_model,
+    login,
+    logout,
+    update_session_auth_hash,
+)
 from django.contrib.auth.forms import PasswordChangeForm
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -98,6 +104,10 @@ def login_view(request):
                         username=account.username,
                         password=password,
                     )
+                else:
+                    # Hash even when the account is missing so the failure
+                    # does not return faster than a wrong password.
+                    get_user_model()().set_password(password)
                 if user is None:
                     record_login_failure(subject, ip)
                     error = 'Those credentials were not accepted.'
@@ -159,7 +169,6 @@ def accept_invite(request):
     invitation = invitation_from_token(token) if token else None
     problem = ''
     username = ''
-    ask_for_token = invitation is None and not token
     if token and invitation is None:
         problem = 'This invitation link is not valid.'
     elif invitation is not None and invitation.accepted_at is not None:
@@ -171,10 +180,11 @@ def accept_invite(request):
     elif invitation is not None:
         username = username_for_email(invitation.email)
         request.session['invite_token'] = token
+    usable = invitation is not None and not problem
     wants_password = bool(
         request.POST.get('new_password1') or request.POST.get('new_password2')
     )
-    if request.method == 'POST' and wants_password and not problem and invitation:
+    if request.method == 'POST' and wants_password and usable:
         password = request.POST.get('new_password1') or ''
         confirm = request.POST.get('new_password2') or ''
         if password != confirm:
@@ -204,8 +214,8 @@ def accept_invite(request):
                 'problem': problem,
                 'invitation': invitation,
                 'username': username,
-                'token': token if invitation is not None and not problem else '',
-                'ask_for_token': ask_for_token or bool(problem and not invitation),
+                'token': token if usable else '',
+                'ask_for_token': not usable,
             },
         )
     )
