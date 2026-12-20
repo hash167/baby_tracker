@@ -27,4 +27,4 @@ export POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-baby_tracker}"
 # Long enough for Django's SECRET_KEY check. Not a credential.
 export DJANGO_SECRET_KEY="$(printf 'deploy-check-placeholder-%.0s' 1 2 3 4 5 6)"
 
-uv run python manage.py check --deploy --fail-level WARNING
+uv run --frozen python manage.py check --deploy --fail-level WARNING

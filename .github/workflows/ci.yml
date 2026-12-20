@@ -1,7 +1,7 @@
-# Required status checks: CI / lint, CI / pytest, CI / migrations, CI / playwright.
-# Security jobs below also fail this workflow: dependency-audit, bandit,
-# deploy-check, secrets, manifests, and image. Branch protection is a repository setting and is
-# not configured here.
+# Jobs: lint, pytest, migrations, playwright, dependency-audit, bandit,
+# deploy-check, secrets, manifests, image, and ci-required. ci-required succeeds
+# only when the other jobs succeed, so branch protection can require that one check.
+# Branch protection itself is a repository setting and is not configured here.
 # Credentials match docker-compose.yml. They are local/dev values, not production secrets.
 name: CI
 
@@ -328,3 +328,41 @@ jobs:
             -e POSTGRES_PASSWORD=baby_tracker \
             --entrypoint python \
             baby-tracker:ci /app/docker/migrate.py
+
+  ci-required:
+    name: ci-required
+    if: always()
+    needs:
+      - lint
+      - pytest
+      - migrations
+      - playwright
+      - dependency-audit
+      - bandit
+      - deploy-check
+      - secrets
+      - manifests
+      - image
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every CI job
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          needs = json.loads(os.environ['NEEDS'])
+          failed = {
+              name: job.get('result')
+              for name, job in needs.items()
+              if job.get('result') != 'success'
+          }
+          if failed:
+              print(failed)
+              sys.exit(1)
+          print('all required jobs succeeded')
+          PY

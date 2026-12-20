@@ -31,13 +31,26 @@ DUMP_SUFFIXES = (
     '.dump.gz',
     '.dump.bz2',
     '.dump.xz',
+    '.backup',
+    '.backup.gz',
+    '.backup.bz2',
+    '.backup.xz',
     '.pgdump',
     '.pgdump.gz',
     '.pgsql',
     '.psql',
     '.sqlite',
+    '.sqlite-journal',
+    '.sqlite-wal',
+    '.sqlite-shm',
     '.sqlite3',
+    '.sqlite3-journal',
+    '.sqlite3-wal',
+    '.sqlite3-shm',
     '.db',
+    '.db-journal',
+    '.db-wal',
+    '.db-shm',
 )
 FIXTURE_PREFIX = 'tests/fixtures/'
 
@@ -47,22 +60,19 @@ def repo_root() -> Path:
 
 
 def relative_posix(path: str, root: Path) -> str:
+    """Resolve path against the repo root.
+
+    A path that escapes the repo, including one that starts with ``..``, is
+    returned as an absolute path so it cannot match ``tests/fixtures/``.
+    """
+    root = root.resolve()
     raw = Path(path)
-    if raw.is_absolute():
-        try:
-            return raw.resolve().relative_to(root.resolve()).as_posix()
-        except ValueError:
-            return raw.as_posix()
-    parts: list[str] = []
-    for part in raw.parts:
-        if part in ('.', ''):
-            continue
-        if part == '..':
-            if parts:
-                parts.pop()
-            continue
-        parts.append(part)
-    return '/'.join(parts)
+    candidate = raw if raw.is_absolute() else root / raw
+    resolved = candidate.resolve()
+    try:
+        return resolved.relative_to(root).as_posix()
+    except ValueError:
+        return resolved.as_posix()
 
 
 def _matched_suffix(name: str, suffixes: tuple[str, ...]) -> str | None:
