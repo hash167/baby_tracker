@@ -2,11 +2,11 @@
 
 Baby Tracker is a mobile-friendly web app for shared baby care. Parents and caregivers will use one site to record diapers and breastfeeding and to read a shared timeline. Accounts are planned to be invite-only, with an admin who invites people, changes roles, and deactivates accounts.
 
-The running code is the Django skeleton from [Django project skeleton, settings and container image](https://github.com/hash167/baby_tracker/issues/7), merged in [pull request #43](https://github.com/hash167/baby_tracker/pull/43), plus local PostgreSQL, pytest, GitHub Actions CI, and baseline OpenTelemetry tracing with sensitive-data filtering ([issue #12](https://github.com/hash167/baby_tracker/issues/12)). The app serves a home page and `/healthz`. Accounts, diaper logging, feeding timers, the shared timeline, CSV import, and deployment are still planned. They are specified in the epics below and are not part of the app you can run today.
+The running code is the Django skeleton from [Django project skeleton, settings and container image](https://github.com/hash167/baby_tracker/issues/7), merged in [pull request #43](https://github.com/hash167/baby_tracker/pull/43), plus local PostgreSQL, pytest, GitHub Actions CI, and baseline OpenTelemetry tracing with sensitive-data filtering ([issue #12](https://github.com/hash167/baby_tracker/issues/12)). The app serves a home page, `/healthz`, and invite-only accounts. An admin invites people, changes roles, and deactivates accounts. Diaper logging, feeding timers, the shared timeline, CSV import, and deployment are still planned. They are specified in the epics below and are not part of the app you can run today.
 
 ## What the app will do
 
-These behaviors are the product. They are not implemented yet.
+Accounts are implemented. The other behaviors below are the product and are not implemented yet.
 
 - **Accounts.** Invite-only accounts for parents and caregivers. An admin manages invitations, roles, and deactivation. Authorization is checked on the server. The default policy is that parents manage every entry, and caregivers can view the shared history and add or edit their own entries.
 - **Diapers.** Each diaper event has a type (wet, dirty, both, or dry) and a timestamp.

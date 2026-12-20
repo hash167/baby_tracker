@@ -916,3 +916,8 @@ class AuditEntry(models.Model):
         )
         entry.save()
         return entry
+
+
+# Imported for Django model discovery. Lives at the bottom so Household and
+# AuditEntry exist before the membership tables are defined.
+from tracker import extra_models as _extra_models  # noqa: E402, F401

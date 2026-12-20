@@ -1,0 +1,34 @@
+:root {
+  color-scheme: light;
+  --ink: #1f2433;
+  --muted: #5c6478;
+  --warn: #9b2c2c;
+  --line: #d9d3c7;
+  --paper: #f6f1e7;
+}
+
+body {
+  margin: 0;
+  font-family: Georgia, serif;
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.account-bar, .card {
+  margin: 1rem;
+  padding: 1rem;
+  background: #fff;
+  border: 1px solid var(--line);
+}
+
+.narrow { max-width: 28rem; }
+
+.muted { color: var(--muted); }
+
+.error { color: var(--warn); font-weight: 700; }
+
+label, input, select, button { display: block; margin: 0.4rem 0; }
+
+input, select { width: 100%; max-width: 24rem; padding: 0.4rem; }
+
+button, a { color: inherit; }

@@ -3,12 +3,23 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Baby Tracker{% endblock %}</title>
   <link rel="stylesheet" href="{% static 'css/app.css' %}">
   <script src="{% static 'js/htmx.min.js' %}" defer></script>
   <script src="{% static 'js/app.js' %}" defer></script>
 </head>
-<body hx-boost="true">
+<body>
+  {% if nav_membership %}
+    <header class="account-bar">
+      <p>{% if nav_baby %}{{ nav_baby.name }}{% else %}Baby{% endif %} · {{ nav_today }}</p>
+      <nav>
+        <a href="{% url 'home' %}">Home</a>
+        <a href="{% url 'session-list' %}">Account</a>
+        {% if can_admin_portal %}<a href="{% url 'portal' %}">Admin</a>{% endif %}
+      </nav>
+    </header>
+  {% endif %}
   {% block content %}{% endblock %}
 </body>
 </html>

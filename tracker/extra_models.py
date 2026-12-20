@@ -1,0 +1,114 @@
+"""Household membership, invitations, and session controls.
+
+These are registered by importing this module at the bottom of
+`tracker.models`. Audit payloads stay in the database.
+"""
+
+from __future__ import annotations
+
+from django.conf import settings
+from django.db import models
+from django.utils import timezone as dj_timezone
+
+from tracker.models import AuditableModel, Household
+
+
+class Role(models.TextChoices):
+    ADMIN = 'admin', 'admin'
+    PARENT = 'parent', 'parent'
+    CAREGIVER = 'caregiver', 'caregiver'
+
+
+class Membership(AuditableModel):
+    """A user's role in one household."""
+
+    household = models.ForeignKey(
+        Household,
+        on_delete=models.PROTECT,
+        related_name='memberships',
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='memberships',
+    )
+    role = models.CharField(max_length=16, choices=Role.choices)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['household', 'user'],
+                name='one_membership_per_household_user',
+            ),
+        ]
+
+    def __str__(self):
+        return f'Membership {self.pk}'
+
+
+class Invitation(AuditableModel):
+    """Single-use invite. The signed token is not stored on the row."""
+
+    household = models.ForeignKey(
+        Household,
+        on_delete=models.PROTECT,
+        related_name='invitations',
+    )
+    email = models.EmailField()
+    role = models.CharField(max_length=16, choices=Role.choices)
+    expires_at = models.DateTimeField()
+    accepted_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=['household', 'email'], name='invite_household_email'),
+        ]
+
+    def __str__(self):
+        return f'Invitation {self.pk}'
+
+    @property
+    def is_open(self) -> bool:
+        return self.accepted_at is None and self.expires_at > dj_timezone.now()
+
+
+class AccountControl(models.Model):
+    """Session generation for one user. Bumping it revokes every session."""
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='account_control',
+    )
+    generation = models.PositiveIntegerField(default=1)
+
+    def __str__(self):
+        return f'AccountControl {self.user_id}'
+
+
+class TrackedSession(models.Model):
+    """Maps a Django session key to a user so it can be deleted."""
+
+    session_key = models.CharField(max_length=40, unique=True)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='tracked_sessions',
+    )
+    created_at = models.DateTimeField(default=dj_timezone.now)
+
+    def __str__(self):
+        return f'TrackedSession {self.pk}'
+
+
+class LoginThrottle(models.Model):
+    """Failed-login window. `subject_hash` is not the username."""
+
+    subject_hash = models.CharField(max_length=64, unique=True)
+    failures = models.PositiveIntegerField(default=0)
+    window_started = models.DateTimeField(default=dj_timezone.now)
+    locked_until = models.DateTimeField(null=True, blank=True)
+
+    def __str__(self):
+        return f'LoginThrottle {self.pk}'
