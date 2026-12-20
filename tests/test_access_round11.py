@@ -9,6 +9,7 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import IntegrityError, connection, transaction
 from django.test import Client
 from django.utils import timezone
 
@@ -80,8 +81,25 @@ def test_open_invite_email_is_unique_across_households():
         role=Role.PARENT,
         expires_at=timezone.now() + timedelta(hours=2),
     )
-    with pytest.raises(ValidationError):
+    # Invitation.save() translates the global open-email index into ValidationError.
+    with pytest.raises(ValidationError, match='already open'):
         duplicate.save(actor=admin_b)
+    with pytest.raises(IntegrityError):
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    INSERT INTO tracker_invitation (
+                        id, version, created_at, updated_at, email, role,
+                        expires_at, household_id
+                    )
+                    VALUES (
+                        gen_random_uuid(), 1, NOW(), NOW(), %s, %s,
+                        NOW() + interval '2 hours', %s
+                    )
+                    """,
+                    ['shared-open@example.com', 'parent', str(household_b.pk)],
+                )
 
 
 def test_bootstrap_rejects_invalid_username_and_email(monkeypatch):

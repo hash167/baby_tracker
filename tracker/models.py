@@ -88,6 +88,14 @@ def _raise_integrity(exc: IntegrityError):
     raise
 
 
+def open_invite_email_conflict(exc: IntegrityError) -> bool:
+    """True when the open-invitation email unique index rejected the write."""
+    cause = exc.__cause__
+    name = getattr(getattr(cause, 'diag', None), 'constraint_name', '') or ''
+    text = f'{name} {exc}'
+    return 'invite_open_email_ci' in text or 'invite_open_email_global' in text
+
+
 def validate_aware_datetime(value):
     if value is None:
         return
@@ -352,6 +360,8 @@ class AuditableModel(models.Model):
         except IntegrityError as exc:
             if inserted:
                 self._mark_unsaved()
+            if open_invite_email_conflict(exc):
+                raise
             _raise_integrity(exc)
         except Exception:
             if inserted:
@@ -451,6 +461,8 @@ class AuditableModel(models.Model):
                 )
                 self.refresh_from_db()
         except IntegrityError as exc:
+            if open_invite_email_conflict(exc):
+                raise
             _raise_integrity(exc)
 
     def _lock_current(self, expected_version):

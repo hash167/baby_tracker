@@ -7,10 +7,11 @@ These are registered by importing this module at the bottom of
 from __future__ import annotations
 
 from django.conf import settings
-from django.db import models
+from django.core.exceptions import ValidationError
+from django.db import IntegrityError, models, transaction
 from django.utils import timezone as dj_timezone
 
-from tracker.models import AuditableModel, Household
+from tracker.models import AuditableModel, Household, open_invite_email_conflict
 
 
 class Role(models.TextChoices):
@@ -65,6 +66,22 @@ class Invitation(AuditableModel):
         indexes = [
             models.Index(fields=['household', 'email'], name='invite_household_email'),
         ]
+
+    def save(self, *args, actor=None, expected_version=None, **kwargs):
+        try:
+            with transaction.atomic():
+                super().save(
+                    *args,
+                    actor=actor,
+                    expected_version=expected_version,
+                    **kwargs,
+                )
+        except IntegrityError as exc:
+            if open_invite_email_conflict(exc):
+                raise ValidationError(
+                    {'email': 'An invitation for this email is already open.'}
+                ) from exc
+            raise
 
     def __str__(self):
         return f'Invitation {self.pk}'
