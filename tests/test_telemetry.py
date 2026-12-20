@@ -15,8 +15,14 @@ from opentelemetry.trace import SpanContext, SpanKind, Status, StatusCode, Trace
 
 from config.telemetry import (
     SanitizingSpanExporter,
+    SanitizingSpanProcessor,
+    _span_still_unsafe,
+    _wipe_span,
     build_otlp_exporter,
+    known_django_route_templates,
     memory_exporter,
+    record_functional_attributes,
+    redact_span,
     safe_resource,
     setup_telemetry,
 )
@@ -892,3 +898,101 @@ def test_direct_otlp_export_does_not_trace_the_collector(exported_spans):
         provider.shutdown()
     assert hits['n'] == 1
     assert exported_spans.get_finished_spans() == ()
+
+
+def test_failed_wipe_does_not_escape_span_end(monkeypatch):
+    import config.telemetry as telemetry
+
+    def boom_redact(span):
+        raise RuntimeError('redact failed')
+
+    def boom_wipe(span):
+        raise RuntimeError('wipe failed')
+
+    monkeypatch.setattr(telemetry, 'redact_span', boom_redact)
+    monkeypatch.setattr(telemetry, '_wipe_span', boom_wipe)
+    SanitizingSpanProcessor().on_end(object())
+
+
+def test_empty_urlconf_route_is_the_site_root(client, exported_spans):
+    assert '/' in known_django_route_templates()
+    response = client.get('/')
+    assert response.status_code == 200
+    spans = exported_spans.get_finished_spans()
+    home = [span for span in spans if span.attributes.get('http.route') == '/']
+    assert len(home) == 1
+    assert home[0].name == 'GET /'
+
+
+def test_privacy_check_rejects_values_outside_allowlists():
+    from opentelemetry.sdk.trace import ReadableSpan
+
+    base = {
+        'http.request.method': 'GET',
+        'http.response.status_code': 200,
+        'http.route': '/healthz',
+    }
+    for key, value in (
+        ('app.role', BABY.lower()),
+        ('app.event_type', BABY.lower()),
+        ('error.type', BABY.lower()),
+        ('http.route', '/babies/syntheticbabynameqq7/'),
+    ):
+        attributes = dict(base)
+        attributes[key] = value
+        span = ReadableSpan(
+            name='GET /healthz',
+            attributes=attributes,
+            kind=SpanKind.SERVER,
+            resource=safe_resource(),
+        )
+        assert _span_still_unsafe(span)
+
+
+def test_in_place_redaction_replaces_instrumentation_scope():
+    from opentelemetry.sdk.util.instrumentation import InstrumentationScope
+
+    provider = TracerProvider(resource=safe_resource())
+    memory = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(memory))
+    tracer = provider.get_tracer(
+        'synthetic.scope',
+        schema_url='https://example.invalid/SyntheticNoteAlpha9f3c',
+        attributes={'note': NOTE},
+    )
+    with tracer.start_as_current_span('GET /healthz') as span:
+        span.set_attribute('http.request.method', 'GET')
+    finished = memory.get_finished_spans()[0]
+    redact_span(finished)
+    assert finished.instrumentation_scope.name == 'baby-tracker'
+    assert not finished.instrumentation_scope.schema_url
+    assert not finished.instrumentation_scope.attributes
+
+    with tracer.start_as_current_span('GET /healthz'):
+        pass
+    dirty = memory.get_finished_spans()[1]
+    dirty._instrumentation_scope = InstrumentationScope(
+        name='synthetic.scope',
+        schema_url='https://example.invalid/SyntheticNoteAlpha9f3c',
+        attributes={'note': NOTE},
+    )
+    _wipe_span(dirty)
+    assert dirty.instrumentation_scope.name == 'baby-tracker'
+    assert not dirty.instrumentation_scope.schema_url
+    assert not dirty.instrumentation_scope.attributes
+    provider.shutdown()
+
+
+def test_unhashable_functional_attributes_are_ignored(exported_spans):
+    from opentelemetry import trace
+
+    tracer = trace.get_tracer('telemetry-test')
+    with tracer.start_as_current_span('GET /healthz') as span:
+        record_functional_attributes(
+            event_type=['diaper'],
+            outcome={'value': 'success'},
+            role=['parent'],
+        )
+        assert 'app.event_type' not in (span.attributes or {})
+        assert 'app.outcome' not in (span.attributes or {})
+        assert 'app.role' not in (span.attributes or {})

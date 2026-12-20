@@ -177,11 +177,11 @@ def record_functional_attributes(
     span = trace.get_current_span()
     if not getattr(span, 'is_recording', lambda: False)():
         return
-    if event_type in EVENT_TYPES:
+    if isinstance(event_type, str) and event_type in EVENT_TYPES:
         span.set_attribute('app.event_type', event_type)
-    if outcome in OUTCOMES:
+    if isinstance(outcome, str) and outcome in OUTCOMES:
         span.set_attribute('app.outcome', outcome)
-    if role in ROLES:
+    if isinstance(role, str) and role in ROLES:
         span.set_attribute('app.role', role)
     error_leaf = _allowed_error_leaf(error_class)
     if error_leaf:
@@ -281,7 +281,10 @@ class SanitizingSpanProcessor(SpanProcessor):
             redact_span(span)
         except Exception:
             logger.warning('span redaction failed; dropping span content')
-            _wipe_span(span)
+            try:
+                _wipe_span(span)
+            except Exception:
+                logger.warning('span wipe failed; request continues')
 
     def shutdown(self) -> None:
         return None
@@ -360,6 +363,7 @@ def redact_span(span: ReadableSpan) -> None:
     span._resource = clean.resource
     span._context = clean.context
     span._parent = clean.parent
+    span._instrumentation_scope = _safe_scope(span.instrumentation_scope)
 
 
 def build_sanitized_span(span: ReadableSpan) -> ReadableSpan:
@@ -588,7 +592,7 @@ def _route_for_request(request) -> str | None:
     else:
         match = getattr(request, 'resolver_match', None)
         route = getattr(match, 'route', None) if match is not None else None
-        if not isinstance(route, str) or not route:
+        if not isinstance(route, str):
             return None
         candidate = _normalize_django_route(route)
     if candidate and candidate in known_django_route_templates():
@@ -769,8 +773,11 @@ def _normalize_django_route(candidate: str) -> str | None:
     only when it is also one of known_django_route_templates().
     """
     text = candidate.strip()
-    if not text or any(char in text for char in '\n\r\x00'):
+    if any(char in text for char in '\n\r\x00'):
         return None
+    # path('', view) is the site root. An empty pattern is the route '/'.
+    if not text:
+        return '/'
     pieces = text.split(' ', 1)
     if len(pieces) == 2 and pieces[0].upper() in HTTP_METHODS:
         text = pieces[1].strip()
@@ -1009,6 +1016,7 @@ def _wipe_span(span: ReadableSpan) -> None:
         span._context = _clean_context(span.context)
     if span.parent is not None:
         span._parent = _clean_context(span.parent)
+    span._instrumentation_scope = _safe_scope(span.instrumentation_scope)
 
 
 def _span_still_unsafe(span: ReadableSpan) -> bool:
@@ -1016,10 +1024,14 @@ def _span_still_unsafe(span: ReadableSpan) -> bool:
     try:
         if not _name_is_safe(span.name):
             return True
+        if not _attribute_values_allowed(span.attributes):
+            return True
         values: list[str] = []
         values.extend(_strings(span.attributes))
         for event in span.events:
             if event.name != 'exception':
+                return True
+            if not _event_values_allowed(event.attributes):
                 return True
             values.extend(_strings(event.attributes))
         for link in span.links:
@@ -1066,6 +1078,58 @@ def _span_still_unsafe(span: ReadableSpan) -> bool:
         return not set(span.attributes or {}).issubset(_SPAN_ATTRIBUTE_KEYS)
     except Exception:
         return True
+
+
+def _attribute_values_allowed(attributes) -> bool:
+    """Require retained attribute values to match the export allowlists."""
+    for key, value in dict(attributes or {}).items():
+        if key == 'http.request.method':
+            if not isinstance(value, str) or value not in HTTP_METHODS:
+                return False
+        elif key == 'http.response.status_code':
+            if isinstance(value, bool) or not isinstance(value, int):
+                return False
+            if not 100 <= value <= 599:
+                return False
+        elif key == 'http.route':
+            if (
+                not isinstance(value, str)
+                or value not in known_django_route_templates()
+            ):
+                return False
+        elif key == 'db.system':
+            if value != 'postgresql':
+                return False
+        elif key == 'db.operation':
+            if not isinstance(value, str) or value not in DB_OPERATIONS:
+                return False
+        elif key == 'app.event_type':
+            if not isinstance(value, str) or value not in EVENT_TYPES:
+                return False
+        elif key == 'app.outcome':
+            if not isinstance(value, str) or value not in OUTCOMES:
+                return False
+        elif key == 'app.role':
+            if not isinstance(value, str) or value not in ROLES:
+                return False
+        elif key == 'error.type':
+            if _allowed_error_leaf(value) != value:
+                return False
+        else:
+            return False
+    return True
+
+
+def _event_values_allowed(attributes) -> bool:
+    raw = dict(attributes or {})
+    if set(raw) - {'exception.type', 'exception.escaped'}:
+        return False
+    escaped = raw.get('exception.escaped')
+    if escaped is not None and escaped not in ('True', 'False'):
+        return False
+    if 'exception.type' not in raw:
+        return escaped is not None
+    return _allowed_error_leaf(raw.get('exception.type')) == raw.get('exception.type')
 
 
 def _strings(value) -> list[str]:
