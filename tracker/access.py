@@ -11,10 +11,12 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.contrib.auth.password_validation import validate_password
 from django.contrib.sessions.models import Session
 from django.core import signing
 from django.core.exceptions import ValidationError
-from django.db import transaction
+from django.db import IntegrityError, transaction
+from django.db.models import F
 from django.utils import timezone
 
 from tracker.extra_models import (
@@ -30,41 +32,88 @@ from tracker.models import AuditEntry
 INVITE_SALT = 'baby-tracker-invite'
 
 
-def subject_hash(username: str) -> str:
-    normalized = (username or '').strip().lower().encode()
+def client_ip(request) -> str:
+    return (request.META.get('REMOTE_ADDR') or '').strip()
+
+
+def subject_hash(value: str) -> str:
+    normalized = (value or '').strip().lower().encode()
     return hashlib.sha256(normalized).hexdigest()
 
 
-def lockout_status(username: str, *, now=None):
-    now = now or timezone.now()
-    row = LoginThrottle.objects.filter(subject_hash=subject_hash(username)).first()
+def _pair_digest(username: str, ip: str) -> str:
+    return subject_hash(f'user:{(username or "").strip().lower()}|ip:{ip}')
+
+
+def _ip_digest(ip: str) -> str:
+    return subject_hash(f'ip:{ip}')
+
+
+def _locked(digest: str, *, now) -> bool:
+    row = LoginThrottle.objects.filter(subject_hash=digest).first()
     if row is None or row.locked_until is None:
         return False
-    if row.locked_until > now:
-        return True
-    return False
+    return row.locked_until > now
 
 
-def record_login_failure(username: str, *, now=None) -> None:
+def lockout_status(username: str, ip: str, *, now=None):
     now = now or timezone.now()
-    digest = subject_hash(username)
-    window = timedelta(seconds=settings.LOGIN_WINDOW_SECONDS)
-    row, _created = LoginThrottle.objects.get_or_create(
-        subject_hash=digest,
-        defaults={'failures': 0, 'window_started': now},
+    return _locked(_pair_digest(username, ip), now=now) or _locked(
+        _ip_digest(ip), now=now
     )
+
+
+def _bump(digest: str, *, now, limit: int) -> None:
+    window = timedelta(seconds=settings.LOGIN_WINDOW_SECONDS)
+    try:
+        with transaction.atomic():
+            LoginThrottle.objects.create(
+                subject_hash=digest,
+                failures=0,
+                window_started=now,
+            )
+    except IntegrityError:
+        pass
+    row = LoginThrottle.objects.select_for_update().get(subject_hash=digest)
     if row.window_started < now - window:
         row.failures = 0
         row.window_started = now
         row.locked_until = None
-    row.failures += 1
-    if row.failures >= settings.LOGIN_MAX_FAILURES:
+    row.failures = F('failures') + 1
+    row.save(update_fields=['failures', 'window_started', 'locked_until'])
+    row.refresh_from_db()
+    if row.failures >= limit:
         row.locked_until = now + timedelta(seconds=settings.LOGIN_LOCKOUT_SECONDS)
-    row.save()
+        row.save(update_fields=['locked_until'])
 
 
-def clear_login_failures(username: str) -> None:
-    LoginThrottle.objects.filter(subject_hash=subject_hash(username)).delete()
+@transaction.atomic
+def record_login_failure(username: str, ip: str, *, now=None) -> None:
+    now = now or timezone.now()
+    _bump(_pair_digest(username, ip), now=now, limit=settings.LOGIN_MAX_FAILURES)
+    _bump(_ip_digest(ip), now=now, limit=settings.LOGIN_IP_MAX_FAILURES)
+
+
+def clear_login_failures(username: str, ip: str) -> None:
+    LoginThrottle.objects.filter(subject_hash=_pair_digest(username, ip)).delete()
+
+
+def login_subject(identifier: str) -> str:
+    """Throttle key. Prefer the account username when the identifier matches."""
+    user = user_for_login(identifier)
+    if user is not None:
+        return user.username
+    return (identifier or '').strip()
+
+
+def user_for_login(identifier: str):
+    identifier = (identifier or '').strip()
+    if not identifier:
+        return None
+    user_model = get_user_model()
+    if '@' in identifier:
+        return user_model.objects.filter(email__iexact=identifier).first()
+    return user_model.objects.filter(username=identifier).first()
 
 
 def active_admin_count(household) -> int:
@@ -162,6 +211,17 @@ def invitation_from_token(token: str):
     return Invitation.all_objects.filter(pk=raw_pk, deleted_at__isnull=True).first()
 
 
+def username_for_email(email: str) -> str:
+    user_model = get_user_model()
+    base = email.split('@', 1)[0][:140] or 'member'
+    candidate = base
+    suffix = 1
+    while user_model.objects.filter(username=candidate).exists():
+        suffix += 1
+        candidate = f'{base}-{suffix}'
+    return candidate
+
+
 @transaction.atomic
 def accept_invitation(*, token, password, now=None):
     now = now or timezone.now()
@@ -176,12 +236,20 @@ def accept_invitation(*, token, password, now=None):
     user_model = get_user_model()
     if user_model.objects.filter(email__iexact=locked.email).exists():
         raise ValidationError('An account with this email already exists.')
-    username = _username_for_email(locked.email)
-    user = user_model.objects.create_user(
-        username=username,
-        email=locked.email,
-        password=password,
-    )
+    username = username_for_email(locked.email)
+    pending = user_model(username=username, email=locked.email)
+    validate_password(password, user=pending)
+    try:
+        with transaction.atomic():
+            user = user_model.objects.create_user(
+                username=username,
+                email=locked.email,
+                password=password,
+            )
+    except IntegrityError as exc:
+        raise ValidationError(
+            'An account with this email or username already exists.'
+        ) from exc
     membership = Membership(
         household=locked.household,
         user=user,
@@ -195,32 +263,44 @@ def accept_invitation(*, token, password, now=None):
     return user, membership
 
 
-def _username_for_email(email: str) -> str:
-    user_model = get_user_model()
-    base = email.split('@', 1)[0][:140] or 'member'
-    candidate = base
-    suffix = 1
-    while user_model.objects.filter(username=candidate).exists():
-        suffix += 1
-        candidate = f'{base}-{suffix}'
-    return candidate
-
-
 @transaction.atomic
 def update_membership(*, actor, membership, role, is_active: bool):
     if role not in Role.values:
         raise ValidationError({'role': 'Choose admin, parent, or caregiver.'})
-    if _would_remove_last_admin(membership, role=role, is_active=is_active):
+    household_id = (
+        Membership.objects.filter(pk=membership.pk)
+        .values_list('household_id', flat=True)
+        .get()
+    )
+    list(
+        Membership.objects.select_for_update()
+        .filter(household_id=household_id)
+        .order_by('id')
+    )
+    locked = Membership.objects.get(pk=membership.pk)
+    if _would_remove_last_admin(locked, role=role, is_active=is_active):
         raise ValidationError('The household needs at least one active admin.')
-    role_changed = membership.role != role
-    active_changed = membership.is_active != is_active
-    membership.role = role
-    membership.is_active = is_active
-    membership.save(actor=actor, expected_version=membership.version)
+    role_changed = locked.role != role
+    active_changed = locked.is_active != is_active
+    locked.role = role
+    locked.is_active = is_active
+    locked.save(actor=actor, expected_version=locked.version)
     if role_changed or (active_changed and not is_active):
-        revoke_all_sessions(membership.user, actor=actor, membership=membership)
-    return membership
+        revoke_all_sessions(locked.user, actor=actor, membership=locked)
+    membership.role = locked.role
+    membership.is_active = locked.is_active
+    membership.version = locked.version
+    return locked
 
 
 def sign_out_everywhere(*, actor, membership):
     revoke_all_sessions(membership.user, actor=actor, membership=membership)
+
+
+def membership_for_login(user):
+    return (
+        Membership.objects.filter(user=user, is_active=True)
+        .select_related('household')
+        .order_by('created_at', 'id')
+        .first()
+    )

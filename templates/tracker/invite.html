@@ -9,6 +9,7 @@
     <p class="error" role="alert">{{ problem }}</p>
   {% else %}
     <p>Choose a password for {{ invitation.email }}.</p>
+    <p>Your username will be <strong id="invite-username">{{ username }}</strong>. You can also sign in later with this email.</p>
     <form method="post">
       {% csrf_token %}
       <label>Password

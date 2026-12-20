@@ -33,24 +33,41 @@ class HouseholdMiddleware:
         # Read the session key directly. Touching request.user would load the
         # session on requests that never asked who is signed in.
         signed_in = bool(request.session.get('_auth_user_id'))
+        household_login = False
         if signed_in:
             user = request.user
-            if not _generation_matches(request, user):
+            if not user.is_authenticated:
                 return _reject(request)
-            membership = _load_membership(request, user)
-            if membership is None:
-                return _reject(request)
-            request.membership = membership
-            request.household = membership.household
-            user.role = membership.role
-            timezone.activate(ZoneInfo(membership.household.timezone))
+            if not _household_bound(request):
+                # A staff session from Django admin has no household binding.
+                # Leave that login alone. A product session that lost its
+                # binding is rejected.
+                if not (user.is_staff or user.is_superuser):
+                    return _reject(request)
+            else:
+                if not _generation_matches(request, user):
+                    return _reject(request)
+                membership = _load_membership(request, user)
+                if membership is None:
+                    return _reject(request)
+                request.membership = membership
+                request.household = membership.household
+                user.role = membership.role
+                household_login = True
+                timezone.activate(ZoneInfo(membership.household.timezone))
         try:
             response = self.get_response(request)
         finally:
             timezone.deactivate()
-        if signed_in:
+        if household_login:
             response['Cache-Control'] = 'no-store'
         return response
+
+
+def _household_bound(request) -> bool:
+    return bool(request.session.get('household_id')) and (
+        request.session.get('session_generation') is not None
+    )
 
 
 def _generation_matches(request, user) -> bool:

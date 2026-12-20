@@ -7,6 +7,7 @@
   <h1>Home</h1>
   {% if nav_membership %}
     <p>Signed in to {{ nav_membership.household.name }} as {{ nav_membership.role }}.</p>
+    <p>Username: <strong id="home-username">{{ request.user.username }}</strong></p>
     <p><a href="{% url 'session-list' %}">Account and sessions</a></p>
     {% if can_admin_portal %}<p><a href="{% url 'portal' %}">Household admin</a></p>{% endif %}
   {% else %}

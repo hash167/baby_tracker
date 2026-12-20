@@ -39,6 +39,8 @@ def can_create(membership) -> bool:
 
 
 def can_edit_event(membership, event) -> bool:
+    if not same_household(membership, event):
+        return False
     role = _role(membership)
     if role in (Role.ADMIN, Role.PARENT):
         return True
@@ -52,7 +54,8 @@ def can_delete_event(membership, event) -> bool:
 
 
 def can_restore_event(membership, event) -> bool:
-    del event
+    if not same_household(membership, event):
+        return False
     return _role(membership) in (Role.ADMIN, Role.PARENT)
 
 
