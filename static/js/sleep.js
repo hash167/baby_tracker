@@ -254,6 +254,7 @@
       var sleepId = opener.getAttribute('data-sleep-id');
       if (sleepId) url += '?event=' + encodeURIComponent(sleepId);
       htmx.ajax('GET', url, {
+        source: dialog,
         target: '#sleep-sheet-host',
         swap: 'innerHTML',
       });

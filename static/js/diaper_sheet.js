@@ -13,7 +13,11 @@
     var host = dialog();
     if (!host || !window.htmx) return;
     pendingOpen = true;
-    htmx.ajax('GET', url, { target: '#diaper-sheet-host', swap: 'innerHTML' });
+    htmx.ajax('GET', url, {
+      source: host,
+      target: '#diaper-sheet-host',
+      swap: 'innerHTML',
+    });
   }
 
   function flag(node, name) {

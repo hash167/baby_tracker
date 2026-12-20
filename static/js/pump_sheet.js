@@ -113,7 +113,11 @@
     var host = dialog();
     if (!host || !window.htmx) return;
     pendingOpen = true;
-    htmx.ajax('GET', url, { target: '#pump-sheet-host', swap: 'innerHTML' });
+    htmx.ajax('GET', url, {
+      source: host,
+      target: '#pump-sheet-host',
+      swap: 'innerHTML',
+    });
   }
 
   function setMode(node, mode) {

@@ -129,7 +129,11 @@
     var dialog = hostDialog();
     if (!dialog || !window.htmx) return;
     pendingOpen = true;
-    htmx.ajax('GET', url, { target: '#feed-sheet-host', swap: 'innerHTML' });
+    htmx.ajax('GET', url, {
+      source: dialog,
+      target: '#feed-sheet-host',
+      swap: 'innerHTML',
+    });
   }
 
   document.addEventListener('click', function (event) {

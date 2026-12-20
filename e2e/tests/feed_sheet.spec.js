@@ -184,8 +184,13 @@ test('a saved sleep opens the sheet so an end time can be added', async ({ page 
     await sheet.getByRole('button', { name: 'Save' }).click();
     await page.getByRole('button', { name: 'Add sleep' }).click();
   }
+  const refreshed = page.waitForResponse((response) => (
+    response.url().includes('/activity/partial/') && response.ok()
+  ));
   await sheet.getByRole('button', { name: 'Save' }).click();
   await expect(page.locator('#log-toast')).toContainText('Saved Sleep');
+  await refreshed;
+  await expect(page.locator('#sleep-dialog')).toBeHidden();
 
   await page.locator('#sleep-card a.act-line').first().click();
   await expect(sheet.getByRole('heading', { name: 'Sleep' })).toBeVisible();
