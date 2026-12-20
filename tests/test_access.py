@@ -37,7 +37,11 @@ def test_invite_is_single_use_and_expiry_is_enforced(client):
     open_invite(client, token)
     mismatch = client.post(
         '/invite/accept/',
-        {'new_password1': 'synthetic-pass-word-1', 'new_password2': 'other'},
+        {
+            'token': token,
+            'new_password1': 'synthetic-pass-word-1',
+            'new_password2': 'other',
+        },
     )
     assert mismatch.status_code == 200
     assert get_user_model().objects.count() == before
@@ -45,6 +49,7 @@ def test_invite_is_single_use_and_expiry_is_enforced(client):
     response = client.post(
         '/invite/accept/',
         {
+            'token': token,
             'new_password1': 'synthetic-pass-word-1',
             'new_password2': 'synthetic-pass-word-1',
         },
@@ -58,6 +63,7 @@ def test_invite_is_single_use_and_expiry_is_enforced(client):
     again = again_client.post(
         '/invite/accept/',
         {
+            'token': token,
             'new_password1': 'synthetic-pass-word-1',
             'new_password2': 'synthetic-pass-word-1',
         },
@@ -223,8 +229,12 @@ def test_admin_portal_invites_and_audits(client):
         '/portal/',
         {'form': 'invite', 'email': 'doula@example.com', 'role': 'caregiver'},
     )
-    assert response.status_code == 200
-    assert b'/invite/' in response.content
+    assert response.status_code == 302
+    assert response['Location'] == '/portal/'
+    shown = client.get('/portal/')
+    assert b'/invite/accept/#' in shown.content
+    refreshed = client.get('/portal/')
+    assert b'/invite/accept/#' not in refreshed.content
     assert AuditEntry.objects.count() > before
     assert not get_user_model().objects.filter(email='doula@example.com').exists()
     page = client.get('/portal/')

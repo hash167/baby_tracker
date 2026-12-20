@@ -123,15 +123,17 @@ def record_login_failure(username: str, ip: str, *, now=None) -> None:
 
 
 def clear_login_failures(username: str, ip: str) -> None:
-    LoginThrottle.objects.filter(subject_hash=_pair_digest(username, ip)).delete()
+    LoginThrottle.objects.filter(
+        subject_hash__in=[_pair_digest(username, ip), _ip_digest(ip)]
+    ).delete()
 
 
 def login_subject(identifier: str) -> str:
     """Throttle key. Prefer the account username when the identifier matches."""
     user = user_for_login(identifier)
     if user is not None:
-        return user.username
-    return (identifier or '').strip()
+        return user.username.strip().lower()
+    return (identifier or '').strip().lower()
 
 
 def user_for_login(identifier: str):
@@ -140,8 +142,12 @@ def user_for_login(identifier: str):
         return None
     user_model = get_user_model()
     if '@' in identifier:
-        return user_model.objects.filter(email__iexact=identifier).first()
-    return user_model.objects.filter(username=identifier).first()
+        matches = list(user_model.objects.filter(email__iexact=identifier)[:2])
+    else:
+        matches = list(user_model.objects.filter(username__iexact=identifier)[:2])
+    if len(matches) != 1:
+        return None
+    return matches[0]
 
 
 def active_admin_count(household) -> int:
@@ -229,6 +235,7 @@ def drop_tracked_session(session_key: str | None) -> None:
         TrackedSession.objects.filter(session_key=session_key).delete()
 
 
+@transaction.atomic
 def create_invitation(*, actor, household, email, role, now=None):
     if role not in Role.values:
         raise ValidationError({'role': 'Choose admin, parent, or caregiver.'})
@@ -261,7 +268,12 @@ def create_invitation(*, actor, household, email, role, now=None):
         role=role,
         expires_at=now + timedelta(hours=settings.INVITE_TTL_HOURS),
     )
-    invitation.save(actor=actor)
+    try:
+        invitation.save(actor=actor)
+    except IntegrityError as exc:
+        raise ValidationError(
+            {'email': 'An invitation for this email is already open.'}
+        ) from exc
     token = signing.dumps(str(invitation.pk), salt=INVITE_SALT)
     return invitation, token
 

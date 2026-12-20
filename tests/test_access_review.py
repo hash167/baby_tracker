@@ -67,6 +67,7 @@ def test_invite_shows_username_and_email_login_works(client):
     accepted = client.post(
         '/invite/accept/',
         {
+            'token': token,
             'new_password1': 'synthetic-pass-word-1',
             'new_password2': 'synthetic-pass-word-1',
         },
@@ -103,6 +104,7 @@ def test_invite_password_cannot_match_the_email(client):
     response = client.post(
         '/invite/accept/',
         {
+            'token': token,
             'new_password1': 'similar-caregiver@example.com',
             'new_password2': 'similar-caregiver@example.com',
         },
@@ -330,33 +332,16 @@ def test_concurrent_invites_for_one_email_create_one_account():
         email='race-caregiver@example.com',
         role=Role.CAREGIVER,
     )
-    from datetime import timedelta
-
-    from django.utils import timezone
-
-    from tracker.extra_models import Invitation
-
-    second = Invitation(
-        household=household,
-        email='race-caregiver@example.com',
-        role=Role.PARENT,
-        expires_at=timezone.now() + timedelta(hours=2),
-    )
-    second.save(actor=admin)
-    from django.core import signing
-
-    from tracker.access import INVITE_SALT
-
-    token_b = signing.dumps(str(second.pk), salt=INVITE_SALT)
+    token_b = token_a
     results = []
 
     def accept(token):
         client = Client()
         try:
-            client.get(f'/invite/{token}/')
             response = client.post(
                 '/invite/accept/',
                 {
+                    'token': token,
                     'new_password1': 'synthetic-pass-word-1',
                     'new_password2': 'synthetic-pass-word-1',
                 },

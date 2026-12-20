@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from django.contrib.auth import authenticate, login, logout, update_session_auth_hash
 from django.contrib.auth.forms import PasswordChangeForm
@@ -152,29 +152,29 @@ def _invite_response(response):
     return response
 
 
-@require_GET
-def accept_invite(request, token):
-    request.session['invite_token'] = token
-    return _invite_response(redirect('accept-invite-clean'))
-
-
 @require_http_methods(['GET', 'POST'])
-def accept_invite_clean(request):
-    token = request.session.get('invite_token') or ''
+def accept_invite(request):
+    posted_token = (request.POST.get('token') or '').strip()
+    token = posted_token or request.session.get('invite_token') or ''
     invitation = invitation_from_token(token) if token else None
     problem = ''
     username = ''
-    if invitation is None:
+    ask_for_token = invitation is None and not token
+    if token and invitation is None:
         problem = 'This invitation link is not valid.'
-    elif invitation.accepted_at is not None:
+    elif invitation is not None and invitation.accepted_at is not None:
         problem = 'This invitation was already used.'
-    elif invitation.revoked_at is not None:
+    elif invitation is not None and invitation.revoked_at is not None:
         problem = 'This invitation was revoked.'
-    elif invitation.expires_at <= timezone.now():
+    elif invitation is not None and invitation.expires_at <= timezone.now():
         problem = 'This invitation has expired.'
-    else:
+    elif invitation is not None:
         username = username_for_email(invitation.email)
-    if request.method == 'POST' and not problem:
+        request.session['invite_token'] = token
+    wants_password = bool(
+        request.POST.get('new_password1') or request.POST.get('new_password2')
+    )
+    if request.method == 'POST' and wants_password and not problem and invitation:
         password = request.POST.get('new_password1') or ''
         confirm = request.POST.get('new_password2') or ''
         if password != confirm:
@@ -194,7 +194,7 @@ def accept_invite_clean(request):
                     role=membership.role,
                 )
                 return _invite_response(redirect('home'))
-    elif request.method == 'POST':
+    elif request.method == 'POST' and wants_password:
         record_functional_attributes(event_type='invite', outcome='failure')
     return _invite_response(
         render(
@@ -204,6 +204,8 @@ def accept_invite_clean(request):
                 'problem': problem,
                 'invitation': invitation,
                 'username': username,
+                'token': token if invitation is not None and not problem else '',
+                'ask_for_token': ask_for_token or bool(problem and not invitation),
             },
         )
     )
@@ -261,6 +263,8 @@ def portal(request):
         return HttpResponseForbidden('You cannot do that.')
     invite_link = ''
     error = ''
+    if request.method == 'GET':
+        invite_link = request.session.pop('last_invite_link', '')
     if request.method == 'POST' and request.POST.get('form') == 'invite':
         try:
             _invitation, token = create_invitation(
@@ -272,10 +276,14 @@ def portal(request):
         except ValidationError as exc:
             error = ' '.join(exc.messages)
         else:
-            invite_link = request.build_absolute_uri(
-                reverse('accept-invite', args=[token])
+            invite_link = (
+                request.build_absolute_uri(reverse('accept-invite'))
+                + '#'
+                + quote(token, safe='')
             )
+            request.session['last_invite_link'] = invite_link
             record_functional_attributes(event_type='invite', outcome='success')
+            return redirect('portal')
     if request.method == 'POST' and request.POST.get('form') == 'timezone':
         zone_name = (request.POST.get('timezone') or '').strip()
         previous = request.household.timezone

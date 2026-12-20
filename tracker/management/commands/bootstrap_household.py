@@ -84,6 +84,15 @@ def _admin_user(values):
         username=values['BOOTSTRAP_ADMIN_USERNAME']
     ).first()
     if existing is not None:
+        email_matches = (
+            existing.email.lower() == values['BOOTSTRAP_ADMIN_EMAIL'].lower()
+        )
+        password_matches = existing.check_password(values['BOOTSTRAP_ADMIN_PASSWORD'])
+        if not email_matches or not password_matches:
+            raise CommandError(
+                'The existing bootstrap username does not match the configured '
+                'email and password. The account was left unchanged.'
+            )
         return existing
     pending = user_model(
         username=values['BOOTSTRAP_ADMIN_USERNAME'],

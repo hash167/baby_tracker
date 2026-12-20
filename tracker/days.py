@@ -49,7 +49,7 @@ def zone_or_utc(zone: str | ZoneInfo) -> ZoneInfo:
     """Return the zone, or UTC when a stored name is not a valid IANA zone."""
     try:
         return _zone(zone)
-    except TypeError, ValueError:
+    except TypeError, ValueError, KeyError:
         return ZoneInfo('UTC')
 
 

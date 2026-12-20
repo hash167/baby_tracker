@@ -36,8 +36,7 @@ def add_member(household, role, *, actor, username=None):
 
 
 def open_invite(client, token):
-    client.get(f'/invite/{token}/')
-    return client.get('/invite/accept/')
+    return client.post('/invite/accept/', {'token': token})
 
 
 def login(client, user):

@@ -9,7 +9,7 @@ from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.core.management.base import CommandError
 
-from tests.factories import SYNTHETIC_PASSWORD, CaregiverFactory
+from tests.factories import CaregiverFactory
 from tests.helpers import add_member, make_household
 from tracker.extra_models import Membership, Role
 from tracker.models import BabyProfile, Household
@@ -93,15 +93,19 @@ def test_existing_household_needs_no_password(monkeypatch):
 
 
 def test_existing_admin_is_not_rewritten(monkeypatch):
-    user = CaregiverFactory(username='synth_bootstrap', email='kept@example.com')
+    user = CaregiverFactory(
+        username='synth_bootstrap',
+        email='synth_bootstrap@example.com',
+    )
+    user.set_password('synthetic-bootstrap-password')
+    user.save()
     _set_env(monkeypatch)
     out = StringIO()
     call_command('bootstrap_household', stdout=out)
     assert 'household created' in out.getvalue()
     user.refresh_from_db()
-    assert user.email == 'kept@example.com'
-    assert user.check_password(SYNTHETIC_PASSWORD)
-    assert not user.check_password('synthetic-bootstrap-password')  # nosec B105
+    assert user.email == 'synth_bootstrap@example.com'
+    assert user.check_password('synthetic-bootstrap-password')  # nosec B105
     household = Household.objects.get()
     membership = Membership.objects.get(user=user, household=household)
     assert membership.role == Role.ADMIN
@@ -121,6 +125,8 @@ def test_bootstrap_repairs_a_user_without_a_household(monkeypatch):
         username='synth_bootstrap',
         email='synth_bootstrap@example.com',
     )
+    user.set_password('synthetic-bootstrap-password')
+    user.save()
     _set_env(monkeypatch)
     call_command('bootstrap_household')
     household = Household.objects.get()
@@ -128,7 +134,7 @@ def test_bootstrap_repairs_a_user_without_a_household(monkeypatch):
     membership = Membership.objects.get(user=user, household=household)
     assert membership.role == Role.ADMIN
     user.refresh_from_db()
-    assert user.check_password(SYNTHETIC_PASSWORD)
+    assert user.check_password('synthetic-bootstrap-password')  # nosec B105
 
 
 def test_bootstrap_repairs_a_household_missing_baby_and_admin(monkeypatch):

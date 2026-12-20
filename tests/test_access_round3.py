@@ -99,6 +99,7 @@ def test_admin_can_revoke_an_open_invitation():
     blocked = guest.post(
         '/invite/accept/',
         {
+            'token': token,
             'new_password1': 'synthetic-pass-word-1',
             'new_password2': 'synthetic-pass-word-1',
         },
@@ -226,17 +227,16 @@ def test_invite_token_is_exchanged_for_a_clean_url():
         role=Role.CAREGIVER,
     )
     guest = Client()
-    started = guest.get(f'/invite/{token}/')
-    assert started.status_code == 302
-    assert started['Location'] == '/invite/accept/'
-    assert started['Referrer-Policy'] == 'no-referrer'
-    assert started['Cache-Control'] == 'no-store'
     page = guest.get('/invite/accept/')
     assert page.status_code == 200
     assert token.encode() not in page.content
     assert page['Referrer-Policy'] == 'no-referrer'
     assert page['Cache-Control'] == 'no-store'
-    assert b'clean-url@example.com' in page.content
+    opened = guest.post('/invite/accept/', {'token': token})
+    assert opened.status_code == 200
+    assert b'clean-url@example.com' in opened.content
+    assert opened['Referrer-Policy'] == 'no-referrer'
+    assert opened['Cache-Control'] == 'no-store'
 
 
 @pytest.fixture
@@ -260,7 +260,7 @@ def test_invite_span_route_does_not_include_the_token(client, exported_spans):
         email='trace-invite@example.com',
         role=Role.CAREGIVER,
     )
-    client.get(f'/invite/{token}/')
+    client.post('/invite/accept/', {'token': token})
     spans = exported_spans.get_finished_spans()
     blob = ' '.join(
         str(value) for span in spans for value in (span.attributes or {}).values()
