@@ -49,8 +49,8 @@ _FROZEN_ON_UPDATE = frozenset(
 )
 
 
-def _require_actor(actor):
-    if actor is None:
+def _require_actor(actor, *, allow_system_actor=False):
+    if actor is None and allow_system_actor:
         return
     if getattr(actor, 'pk', None) is None:
         raise TypeError('actor must be a saved user')
@@ -250,19 +250,26 @@ class AuditableModel(models.Model):
         default_manager_name = 'objects'
         base_manager_name = 'all_objects'
 
-    def save(self, *args, actor=None, expected_version=None, **kwargs):
+    def save(
+        self,
+        *args,
+        actor=None,
+        expected_version=None,
+        allow_system_actor=False,
+        **kwargs,
+    ):
         if args or kwargs:
             raise TypeError(
                 'Use save(actor=..., expected_version=...) so the version '
                 'check and audit history stay in effect.'
             )
-        _require_actor(actor)
+        _require_actor(actor, allow_system_actor=allow_system_actor)
         if self._state.adding:
             if expected_version not in (None, 1):
                 raise ValueError('expected_version applies to updates')
             self._insert(actor)
             return
-        self._update(actor, expected_version)
+        self._update(actor, expected_version, allow_system_actor=allow_system_actor)
 
     def delete(self, *args, actor=None, expected_version=None, **kwargs):
         if args or kwargs:
@@ -359,7 +366,7 @@ class AuditableModel(models.Model):
         self._state.adding = True
         self._state.db = None
 
-    def _update(self, actor, expected_version):
+    def _update(self, actor, expected_version, *, allow_system_actor=False):
         model_label = type(self)._meta.label
 
         def build(current, expected, actor_):
@@ -384,6 +391,7 @@ class AuditableModel(models.Model):
 
         self._cas_write(
             actor=actor,
+            allow_system_actor=allow_system_actor,
             expected_version=expected_version,
             action=AuditEntry.Action.UPDATE,
             build_assignments=build,
@@ -398,6 +406,7 @@ class AuditableModel(models.Model):
         action,
         build_assignments,
         active_only,
+        allow_system_actor=False,
     ):
         model = type(self)
         if expected_version is None:
@@ -444,6 +453,7 @@ class AuditableModel(models.Model):
                     actor=actor,
                     action=action,
                     changes=changes,
+                    allow_system_actor=allow_system_actor,
                 )
                 self.refresh_from_db()
         except IntegrityError as exc:
@@ -906,9 +916,9 @@ class AuditEntry(models.Model):
         )
 
     @classmethod
-    def record(cls, record, *, actor, action, changes):
+    def record(cls, record, *, actor, action, changes, allow_system_actor=False):
         # Insert the payload. Do not log `changes`.
-        _require_actor(actor)
+        _require_actor(actor, allow_system_actor=allow_system_actor)
         entry = cls(
             content_type=ContentType.objects.get_for_model(type(record)),
             object_id=str(record.pk),
@@ -917,7 +927,7 @@ class AuditEntry(models.Model):
             at=dj_timezone.now(),
             changes=changes,
         )
-        entry._system_actor = actor is None
+        entry._system_actor = actor is None and allow_system_actor
         entry.save()
         return entry
 

@@ -233,6 +233,11 @@ def revoke_other_sessions(request, user, *, actor, membership) -> int:
     if keys:
         Session.objects.filter(session_key__in=keys).delete()
         others.delete()
+    request.session.cycle_key()
+    if keep_session_key:
+        TrackedSession.objects.filter(session_key=keep_session_key).update(
+            session_key=request.session.session_key
+        )
     request.session['session_generation'] = control.generation
     request.session.save()
     AuditEntry.record(
@@ -244,8 +249,10 @@ def revoke_other_sessions(request, user, *, actor, membership) -> int:
     return len(keys)
 
 
+@transaction.atomic
 def bind_session(request, user, membership) -> None:
-    control, _created = AccountControl.objects.get_or_create(user=user)
+    AccountControl.objects.get_or_create(user=user)
+    control = AccountControl.objects.select_for_update().get(user=user)
     request.session['session_generation'] = control.generation
     request.session['household_id'] = str(membership.household_id)
     request.session.save()
@@ -335,7 +342,11 @@ def close_expired_invitations(*, actor, household=None, email=None, now=None) ->
     closed = 0
     for invitation in expired:
         invitation.revoked_at = now
-        invitation.save(actor=actor, expected_version=invitation.version)
+        invitation.save(
+            actor=actor,
+            expected_version=invitation.version,
+            allow_system_actor=actor is None,
+        )
         closed += 1
     return closed
 
@@ -370,13 +381,15 @@ def accept_invitation(*, token, password, now=None):
     if locked.expires_at <= now:
         raise ValidationError('This invitation has expired.')
     user_model = get_user_model()
-    if user_model.objects.filter(email__iexact=locked.email).exists():
+    if user_model.objects.filter(
+        Q(email__iexact=locked.email) | Q(username__iexact=locked.email)
+    ).exists():
         raise ValidationError('An account with this email already exists.')
-    pending = user_model(username='pending', email=locked.email)
-    validate_password(password, user=pending)
     user = None
     for _attempt in range(8):
         username = username_for_email(locked.email)
+        pending = user_model(username=username, email=locked.email)
+        validate_password(password, user=pending)
         try:
             with transaction.atomic():
                 user = user_model.objects.create_user(
