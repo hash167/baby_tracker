@@ -127,6 +127,9 @@ LOGIN_URL = '/login/'
 LOGIN_REDIRECT_URL = '/'
 
 LOGIN_MAX_FAILURES = int(os.environ.get('LOGIN_MAX_FAILURES', '5'))
+# Proxied deployments must list the reverse-proxy addresses here. client_ip()
+# reads X-Forwarded-For only when REMOTE_ADDR is one of these addresses.
+# Otherwise every client looks like the proxy and shares one login throttle.
 TRUSTED_PROXY_IPS = tuple(
     item.strip()
     for item in os.environ.get('TRUSTED_PROXY_IPS', '').split(',')

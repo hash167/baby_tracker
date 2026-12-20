@@ -17,7 +17,7 @@ from django.core import signing
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
-from django.db.models import F
+from django.db.models import F, Q
 from django.utils import timezone
 
 from tracker.extra_models import (
@@ -83,6 +83,7 @@ def lock_login_attempt(username: str, ip: str, *, now=None) -> bool:
     is written.
     """
     now = now or timezone.now()
+    prune_login_throttles(now=now)
     row = _lock_throttle_row(_pair_digest(username, ip), now=now)
     return row.locked_until is not None and row.locked_until > now
 
@@ -125,9 +126,18 @@ def _bump(digest: str, *, now, limit: int) -> None:
         row.save(update_fields=['locked_until'])
 
 
+def prune_login_throttles(*, now=None) -> None:
+    now = now or timezone.now()
+    window = timedelta(seconds=settings.LOGIN_WINDOW_SECONDS)
+    LoginThrottle.objects.filter(window_started__lte=now - window).filter(
+        Q(locked_until__isnull=True) | Q(locked_until__lte=now)
+    ).delete()
+
+
 @transaction.atomic
 def record_login_failure(username: str, ip: str, *, now=None) -> None:
     now = now or timezone.now()
+    prune_login_throttles(now=now)
     _bump(_pair_digest(username, ip), now=now, limit=settings.LOGIN_MAX_FAILURES)
 
 
@@ -259,16 +269,7 @@ def create_invitation(*, actor, household, email, role, now=None):
     if user_model.objects.filter(email__iexact=email).exists():
         raise ValidationError({'email': 'An account with this email already exists.'})
     now = now or timezone.now()
-    expired = Invitation.objects.filter(
-        household=household,
-        email__iexact=email,
-        accepted_at__isnull=True,
-        revoked_at__isnull=True,
-        expires_at__lte=now,
-    )
-    for invitation in expired:
-        invitation.revoked_at = now
-        invitation.save(actor=actor, expected_version=invitation.version)
+    close_expired_invitations(actor=actor, household=household, now=now)
     if Invitation.objects.filter(
         household=household,
         email=email,
@@ -301,6 +302,28 @@ def invitation_from_token(token: str):
     except signing.BadSignature:
         return None
     return Invitation.all_objects.filter(pk=raw_pk, deleted_at__isnull=True).first()
+
+
+def close_expired_invitations(*, actor, household=None, now=None) -> int:
+    """Mark expired open invites revoked.
+
+    The open-email unique index cannot use now(), so expired rows stay in
+    that index until application code closes them.
+    """
+    now = now or timezone.now()
+    expired = Invitation.objects.filter(
+        accepted_at__isnull=True,
+        revoked_at__isnull=True,
+        expires_at__lte=now,
+    )
+    if household is not None:
+        expired = expired.filter(household=household)
+    closed = 0
+    for invitation in expired:
+        invitation.revoked_at = now
+        invitation.save(actor=actor, expected_version=invitation.version)
+        closed += 1
+    return closed
 
 
 def username_for_email(email: str) -> str:

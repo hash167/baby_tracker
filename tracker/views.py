@@ -27,6 +27,7 @@ from tracker.access import (
     bind_session,
     clear_login_failures,
     client_ip,
+    close_expired_invitations,
     create_invitation,
     drop_tracked_session,
     invitation_from_token,
@@ -253,6 +254,7 @@ def session_list(request):
     denied = _require(request)
     if denied:
         return denied
+    _drop_stale_tracked_sessions(request)
     rows = TrackedSession.objects.filter(user=request.user).order_by('-created_at')
     return render(
         request,
@@ -282,15 +284,20 @@ def portal(request):
         return denied
     if not can_admin(request.membership):
         return HttpResponseForbidden('You cannot do that.')
-    invite_link = ''
     error = ''
-    invite_link = request.session.get('last_invite_link', '')
+    close_expired_invitations(actor=request.user, household=request.household)
     if request.method == 'POST' and request.POST.get('form') == 'dismiss-invite':
-        request.session.pop('last_invite_link', None)
+        pending = dict(request.session.get('pending_invite_links') or {})
+        invitation_id = request.POST.get('invitation_id') or ''
+        if invitation_id:
+            pending.pop(invitation_id, None)
+        else:
+            pending = {}
+        request.session['pending_invite_links'] = pending
         return redirect('portal')
     if request.method == 'POST' and request.POST.get('form') == 'invite':
         try:
-            _invitation, token = create_invitation(
+            invitation, token = create_invitation(
                 actor=request.user,
                 household=request.household,
                 email=request.POST.get('email') or '',
@@ -304,7 +311,9 @@ def portal(request):
                 + '#'
                 + quote(token, safe='')
             )
-            request.session['last_invite_link'] = invite_link
+            pending = dict(request.session.get('pending_invite_links') or {})
+            pending[str(invitation.pk)] = invite_link
+            request.session['pending_invite_links'] = pending
             record_functional_attributes(event_type='invite', outcome='success')
             return redirect('portal')
     if request.method == 'POST' and request.POST.get('form') == 'timezone':
@@ -323,7 +332,7 @@ def portal(request):
     return render(
         request,
         'tracker/portal.html',
-        _portal_context(request, invite_link=invite_link, error=error),
+        _portal_context(request, error=error),
     )
 
 
@@ -363,8 +372,48 @@ def portal_member(request, membership_id):
     return redirect('portal')
 
 
-def _portal_context(request, *, invite_link='', error=''):
+def _drop_stale_tracked_sessions(request) -> None:
+    from django.contrib.sessions.models import Session
+
+    current = request.session.session_key
+    keys = list(
+        TrackedSession.objects.filter(user=request.user).values_list(
+            'session_key', flat=True
+        )
+    )
+    live = set(
+        Session.objects.filter(
+            session_key__in=keys,
+            expire_date__gt=timezone.now(),
+        ).values_list('session_key', flat=True)
+    )
+    if current:
+        live.add(current)
+    TrackedSession.objects.filter(user=request.user).exclude(
+        session_key__in=live
+    ).delete()
+
+
+def _pending_invite_links(request):
+    pending = dict(request.session.get('pending_invite_links') or {})
+    open_ids = {
+        str(pk)
+        for pk in Invitation.objects.filter(
+            household=request.household,
+            accepted_at__isnull=True,
+            revoked_at__isnull=True,
+            expires_at__gt=timezone.now(),
+        ).values_list('pk', flat=True)
+    }
+    kept = {key: url for key, url in pending.items() if key in open_ids}
+    if kept != pending:
+        request.session['pending_invite_links'] = kept
+    return [{'id': key, 'url': url} for key, url in kept.items()]
+
+
+def _portal_context(request, *, error=''):
     now = timezone.now()
+    close_expired_invitations(actor=request.user, household=request.household)
     return {
         'members': (
             Membership.objects.filter(household=request.household)
@@ -377,7 +426,7 @@ def _portal_context(request, *, invite_link='', error=''):
             revoked_at__isnull=True,
             expires_at__gt=now,
         ).order_by('created_at'),
-        'invite_link': invite_link,
+        'invite_links': _pending_invite_links(request),
         'error': error,
         'roles': Role.choices,
     }

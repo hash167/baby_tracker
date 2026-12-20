@@ -6,13 +6,25 @@
 <section class="card">
   <h1>Household admin</h1>
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
-  {% if invite_link %}
-    <p>Share this one-time link. It is not shown again.</p>
-    <p id="invite-link"><a href="{{ invite_link }}">{{ invite_link }}</a></p>
+  {% if invite_links %}
+    <p>Share each one-time link. It is not shown again after you dismiss it.</p>
+    <ul id="invite-links">
+      {% for item in invite_links %}
+        <li>
+          <a href="{{ item.url }}">{{ item.url }}</a>
+          <form method="post">
+            {% csrf_token %}
+            <input type="hidden" name="form" value="dismiss-invite">
+            <input type="hidden" name="invitation_id" value="{{ item.id }}">
+            <button type="submit">Dismiss</button>
+          </form>
+        </li>
+      {% endfor %}
+    </ul>
     <form method="post">
       {% csrf_token %}
       <input type="hidden" name="form" value="dismiss-invite">
-      <button type="submit">Dismiss</button>
+      <button type="submit">Dismiss all</button>
     </form>
   {% endif %}
   <h2>Invite</h2>

@@ -1,4 +1,9 @@
-"""Allow only one open invitation per household email, ignoring case."""
+"""Allow only one open invitation per household email, ignoring case.
+
+Postgres cannot put now() in a partial index predicate, so expired rows
+still match accepted_at IS NULL AND revoked_at IS NULL. Application code
+closes those expired invites before a new invite reuses the email.
+"""
 
 from django.db import migrations
 
