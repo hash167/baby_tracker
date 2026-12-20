@@ -19,6 +19,7 @@ import uuid
 from datetime import datetime
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
@@ -185,6 +186,21 @@ def _mutable_fields(model):
         if field.primary_key or field.name in _FROZEN_ON_UPDATE:
             continue
         yield field
+
+
+def _audit_actor_id_field():
+    """Match the user primary-key column without a foreign-key constraint."""
+    internal_type = get_user_model()._meta.pk.get_internal_type()
+    field_class = {
+        'AutoField': models.IntegerField,
+        'SmallAutoField': models.SmallIntegerField,
+        'BigAutoField': models.BigIntegerField,
+        'IntegerField': models.IntegerField,
+        'SmallIntegerField': models.SmallIntegerField,
+        'BigIntegerField': models.BigIntegerField,
+        'UUIDField': models.UUIDField,
+    }.get(internal_type, models.IntegerField)
+    return field_class(db_index=True)
 
 
 def _version_check(name: str) -> models.CheckConstraint:
@@ -780,6 +796,12 @@ class AuditEntryQuerySet(models.QuerySet):
     def bulk_update(self, objs, fields, **kwargs):
         raise RuntimeError('Audit entries are append-only.')
 
+    def bulk_create(self, objs, **kwargs):
+        raise RuntimeError('Audit entries are append-only.')
+
+    def create(self, **kwargs):
+        raise RuntimeError('Audit entries are append-only.')
+
     async def aupdate(self, **kwargs):
         raise RuntimeError('Audit entries are append-only.')
 
@@ -787,6 +809,12 @@ class AuditEntryQuerySet(models.QuerySet):
         raise RuntimeError('Audit entries are append-only.')
 
     async def abulk_update(self, objs, fields, **kwargs):
+        raise RuntimeError('Audit entries are append-only.')
+
+    async def abulk_create(self, objs, **kwargs):
+        raise RuntimeError('Audit entries are append-only.')
+
+    async def acreate(self, **kwargs):
         raise RuntimeError('Audit entries are append-only.')
 
 
@@ -811,16 +839,9 @@ class AuditEntry(models.Model):
     content_type = models.ForeignKey(ContentType, on_delete=models.PROTECT)
     object_id = models.CharField(max_length=36)
     content_object = GenericForeignKey('content_type', 'object_id')
-    # No database FK: deleting a user must not UPDATE or block on this
-    # append-only table. actor_id stays as the original user id.
-    actor = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        on_delete=models.DO_NOTHING,
-        db_constraint=False,
-        null=True,
-        blank=True,
-        related_name='+',
-    )
+    # Plain id, not a foreign key: deleting a user must not UPDATE this
+    # append-only table, and the original actor id stays on the row.
+    actor_id = _audit_actor_id_field()
     action = models.CharField(max_length=16, choices=Action.choices)
     at = models.DateTimeField(default=dj_timezone.now)
     changes = models.JSONField()
@@ -828,16 +849,31 @@ class AuditEntry(models.Model):
 
     objects = AuditEntryManager()
 
+    def __init__(self, *args, actor=None, **kwargs):
+        if actor is not None:
+            kwargs['actor_id'] = getattr(actor, 'pk', actor)
+        super().__init__(*args, **kwargs)
+
+    @property
+    def actor(self):
+        if self.actor_id is None:
+            return None
+        return get_user_model().objects.filter(pk=self.actor_id).first()
+
+    @actor.setter
+    def actor(self, value):
+        self.actor_id = None if value is None else getattr(value, 'pk', value)
+
     def clean(self):
         super().clean()
         if self._state.adding and self.actor_id is None:
-            raise ValidationError({'actor': 'Actor is required.'})
+            raise ValidationError({'actor_id': 'Actor is required.'})
 
     def save(self, *args, **kwargs):
         if not self._state.adding:
             raise RuntimeError('Audit entries are append-only.')
         if self.actor_id is None:
-            raise ValidationError({'actor': 'Actor is required.'})
+            raise ValidationError({'actor_id': 'Actor is required.'})
         if self.seq is None:
             with connection.cursor() as cursor:
                 cursor.execute("SELECT nextval('tracker_auditentry_seq')")
@@ -870,7 +906,7 @@ class AuditEntry(models.Model):
     def record(cls, record, *, actor, action, changes):
         # Insert the payload. Do not log `changes`.
         _require_actor(actor)
-        return cls.objects.create(
+        entry = cls(
             content_type=ContentType.objects.get_for_model(type(record)),
             object_id=str(record.pk),
             actor=actor,
@@ -878,3 +914,5 @@ class AuditEntry(models.Model):
             at=dj_timezone.now(),
             changes=changes,
         )
+        entry.save()
+        return entry

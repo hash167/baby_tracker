@@ -140,6 +140,29 @@ def test_partial_indexes_and_version_checks_exist():
         actor_fks = cursor.fetchone()[0]
     assert row is not None and row[0] is True
     assert actor_fks == 0
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT is_nullable
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = 'tracker_auditentry'
+              AND column_name = 'actor_id'
+            """
+        )
+        nullable = cursor.fetchone()[0]
+        cursor.execute(
+            """
+            SELECT data_type
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = 'auth_user'
+              AND column_name = 'id'
+            """
+        )
+        user_id_type = cursor.fetchone()[0]
+    assert nullable == 'NO'
+    assert _column_type(AuditEntry._meta.db_table, 'actor_id') == user_id_type
 
 
 def test_default_managers_hide_deleted_rows():

@@ -334,6 +334,17 @@ def test_direct_writes_that_skip_audit_are_rejected():
             await audit.adelete()
         with pytest.raises(RuntimeError, match='append-only'):
             await AuditEntry.objects.abulk_update([audit_entry], ['action'])
+        with pytest.raises(RuntimeError, match='append-only'):
+            await AuditEntry.objects.abulk_create([audit_entry])
+        with pytest.raises(RuntimeError, match='append-only'):
+            await AuditEntry.objects.acreate(
+                content_type_id=audit_entry.content_type_id,
+                object_id=audit_entry.object_id,
+                actor_id=audit_entry.actor_id,
+                action=AuditEntry.Action.UPDATE,
+                changes={},
+                seq=audit_entry.seq,
+            )
 
     audit_entry = household.history().get()
     asyncio.run(rejected_async_writes())
@@ -791,6 +802,20 @@ def test_soft_deleted_parent_is_rejected_for_new_rows_and_parent_changes():
     assert event.baby_id == baby.pk
 
 
+async def _reject_async_audit_inserts(entry):
+    with pytest.raises(RuntimeError, match='append-only'):
+        await AuditEntry.objects.abulk_create([entry])
+    with pytest.raises(RuntimeError, match='append-only'):
+        await AuditEntry.objects.acreate(
+            content_type_id=entry.content_type_id,
+            object_id=entry.object_id,
+            actor_id=entry.actor_id,
+            action=AuditEntry.Action.UPDATE,
+            changes={},
+            seq=entry.seq,
+        )
+
+
 def test_audit_entries_are_append_only():
     user = CaregiverFactory()
     household = _household(user, timezone='UTC')
@@ -814,6 +839,18 @@ def test_audit_entries_are_append_only():
         AuditEntry._base_manager.filter(pk=entry.pk).delete()
     with pytest.raises(RuntimeError, match='append-only'):
         AuditEntry._base_manager.bulk_update([entry], ['action'])
+    with pytest.raises(RuntimeError, match='append-only'):
+        AuditEntry.objects.bulk_create([entry])
+    with pytest.raises(RuntimeError, match='append-only'):
+        AuditEntry.objects.create(
+            content_type=entry.content_type,
+            object_id=entry.object_id,
+            actor_id=entry.actor_id,
+            action=AuditEntry.Action.UPDATE,
+            changes={},
+            seq=entry.seq,
+        )
+    asyncio.run(_reject_async_audit_inserts(entry))
     entry.refresh_from_db()
     assert entry.action == AuditEntry.Action.CREATE
     assert household.history().count() == 1
@@ -905,6 +942,40 @@ def test_deleting_a_user_keeps_audit_history():
     assert not get_user_model().objects.filter(pk=actor_id).exists()
     assert dict(AuditEntry.objects.values_list('pk', 'actor_id')) == audit_actors
     assert set(audit_actors.values()) == {actor_id}
+    entry = AuditEntry.objects.get(pk=next(iter(audit_actors)))
+    assert entry.actor_id == actor_id
+    assert entry.actor is None
+
+
+def test_audit_entry_requires_an_actor_id():
+    user = CaregiverFactory()
+    household = _household(user, timezone='UTC')
+    entry = household.history().get()
+    missing_actor = AuditEntry(
+        content_type=entry.content_type,
+        object_id=entry.object_id,
+        action=AuditEntry.Action.UPDATE,
+        changes={},
+    )
+    with pytest.raises(ValidationError, match='Actor is required'):
+        missing_actor.save()
+    with pytest.raises(IntegrityError):
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    INSERT INTO tracker_auditentry (
+                        id, content_type_id, object_id, actor_id,
+                        action, at, changes, seq
+                    )
+                    VALUES (
+                        gen_random_uuid(), %s, %s, NULL,
+                        %s, NOW(), '{}'::jsonb, nextval('tracker_auditentry_seq')
+                    )
+                    """,
+                    [entry.content_type_id, entry.object_id, 'update'],
+                )
+    assert AuditEntry.objects.filter(pk=entry.pk).exists()
 
 
 @pytest.mark.django_db(transaction=True)
