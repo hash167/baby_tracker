@@ -136,7 +136,17 @@ _OTLP_HEADER_ENV_VARS = (
 _SDK_VERSION_RE = re.compile(r'^[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*$')
 _DJANGO_CONVERTER = re.compile(r'<(?:int|str|slug|uuid|path):([A-Za-z_][A-Za-z0-9_]*)>')
 _DJANGO_BARE = re.compile(r'<([A-Za-z_][A-Za-z0-9_]*)>')
-_SQL_TOKEN = re.compile(r'^[A-Z]+')
+_SQL_TOKEN = re.compile(r'^[A-Z]+$')
+_SCOPE_VERSION = re.compile(r'^[0-9]+\.[0-9]+[0-9A-Za-z.+-]*$')
+_ALLOWED_SCOPE_NAMES = frozenset(
+    {
+        'baby-tracker',
+        'opentelemetry.instrumentation.django',
+        'opentelemetry.instrumentation.psycopg',
+        'opentelemetry.instrumentation.urllib',
+        'opentelemetry.instrumentation.urllib3',
+    }
+)
 _ROUTE_SEGMENT = re.compile(r'^(?:[A-Za-z0-9_.-]+|\{[A-Za-z_][A-Za-z0-9_]*\})$')
 # Space is allowed in span names ("GET /healthz") and checked separately.
 _LEAK_CHARS = frozenset('@?=&\n\r\t<>\'"`%')
@@ -175,11 +185,11 @@ def record_functional_attributes(
     span = trace.get_current_span()
     if not getattr(span, 'is_recording', lambda: False)():
         return
-    if event_type in EVENT_TYPES:
+    if isinstance(event_type, str) and event_type in EVENT_TYPES:
         span.set_attribute('app.event_type', event_type)
-    if outcome in OUTCOMES:
+    if isinstance(outcome, str) and outcome in OUTCOMES:
         span.set_attribute('app.outcome', outcome)
-    if role in ROLES:
+    if isinstance(role, str) and role in ROLES:
         span.set_attribute('app.role', role)
     error_leaf = _allowed_error_leaf(error_class)
     if error_leaf:
@@ -279,7 +289,10 @@ class SanitizingSpanProcessor(SpanProcessor):
             redact_span(span)
         except Exception:
             logger.warning('span redaction failed; dropping span content')
-            _wipe_span(span)
+            try:
+                _wipe_span(span)
+            except Exception:
+                logger.warning('span wipe failed; request continues')
 
     def shutdown(self) -> None:
         return None
@@ -302,18 +315,23 @@ class SanitizingSpanExporter(SpanExporter):
         safe: list[ReadableSpan] = []
         for span in spans:
             try:
-                redact_span(span)
+                clean = build_sanitized_span(span)
             except Exception:
                 logger.warning('span redaction failed; span dropped')
                 continue
-            if _span_still_unsafe(span):
+            if _span_still_unsafe(clean):
                 logger.warning('span failed the privacy check; span dropped')
                 continue
-            safe.append(span)
+            safe.append(clean)
         if not safe:
             return SpanExportResult.SUCCESS
         try:
-            return self._delegate.export(safe)
+            # Collector POSTs use urllib3, which this process instruments.
+            # Suppress that so an export cannot create another span to export.
+            from opentelemetry.instrumentation.utils import suppress_instrumentation
+
+            with suppress_instrumentation():
+                return self._delegate.export(safe)
         except Exception as exc:
             logger.warning('OpenTelemetry export failed: %s', type(exc).__name__)
             return SpanExportResult.FAILURE
@@ -339,7 +357,25 @@ class SanitizingSpanExporter(SpanExporter):
 
 
 def redact_span(span: ReadableSpan) -> None:
-    """Replace span fields with the allowlist. Idempotent."""
+    """Copy a sanitized span onto ``span`` for later processors.
+
+    Export does not depend on this mutation. The exporter builds a new
+    ``ReadableSpan`` from the public span API.
+    """
+    clean = build_sanitized_span(span)
+    span._name = clean.name
+    span._attributes = dict(clean.attributes)
+    span._events = tuple(clean.events)
+    span._links = tuple(clean.links)
+    span._status = clean.status
+    span._resource = clean.resource
+    span._context = clean.context
+    span._parent = clean.parent
+    span._instrumentation_scope = _safe_scope(span.instrumentation_scope)
+
+
+def build_sanitized_span(span: ReadableSpan) -> ReadableSpan:
+    """Return a new span that contains only allowlisted telemetry."""
     original = dict(span.attributes or {})
     scope = _scope_name(span)
     is_db = _is_db_span(original, scope)
@@ -369,22 +405,31 @@ def redact_span(span: ReadableSpan) -> None:
             attributes['error.type'] = error_class
 
     if is_db:
-        span._name = attributes.get('db.operation', 'postgresql')
+        name = attributes.get('db.operation', 'postgresql')
     elif (is_server or is_client_http) and method:
-        span._name = f'{method} {route}' if route else method
+        name = f'{method} {route}' if route else method
     elif not _name_is_safe(span.name):
-        span._name = 'span'
+        name = 'span'
+    else:
+        name = span.name
 
-    span._attributes = attributes
-    span._events = _redact_events(span.events)
-    span._links = _redact_links(span.links)
     code = span.status.status_code if span.status is not None else StatusCode.UNSET
-    span._status = Status(code)
-    span._resource = _resource_from(span.resource)
-    if span.context is not None:
-        span._context = _clean_context(span.context)
-    if span.parent is not None:
-        span._parent = _clean_context(span.parent)
+    context = _clean_context(span.context) if span.context is not None else None
+    parent = _clean_context(span.parent) if span.parent is not None else None
+    return ReadableSpan(
+        name=name,
+        context=context,
+        parent=parent,
+        resource=_resource_from(span.resource),
+        attributes=attributes,
+        events=_redact_events(span.events),
+        links=_redact_links(span.links),
+        kind=span.kind,
+        status=Status(code),
+        start_time=span.start_time,
+        end_time=span.end_time,
+        instrumentation_scope=_safe_scope(span.instrumentation_scope),
+    )
 
 
 def _setup_telemetry() -> None:
@@ -403,12 +448,58 @@ def _setup_telemetry() -> None:
             )
         )
     trace.set_tracer_provider(provider)
+    # set_tracer_provider is a no-op when a provider is already installed,
+    # for example by opentelemetry-instrument. Instrumenting anyway would
+    # export spans that never pass through SanitizingSpanExporter.
+    current = trace.get_tracer_provider()
+    if current is not provider:
+        _stop_foreign_tracing(current)
+        _shutdown_provider(provider)
+        raise RuntimeError('OpenTelemetry tracer provider was already installed')
     _instrument()
 
 
 def _disable_content_capture() -> None:
     for key in _CAPTURE_ENV_VARS:
         os.environ.pop(key, None)
+
+
+def _stop_foreign_tracing(provider) -> None:
+    """Stop export from a provider this process did not install."""
+    _uninstrument()
+    _shutdown_provider(provider)
+
+
+def _uninstrument() -> None:
+    from opentelemetry.instrumentation.django import DjangoInstrumentor
+    from opentelemetry.instrumentation.psycopg import PsycopgInstrumentor
+    from opentelemetry.instrumentation.urllib import URLLibInstrumentor
+    from opentelemetry.instrumentation.urllib3 import URLLib3Instrumentor
+
+    for instrumentor in (
+        DjangoInstrumentor(),
+        PsycopgInstrumentor(),
+        URLLibInstrumentor(),
+        URLLib3Instrumentor(),
+    ):
+        try:
+            instrumentor.uninstrument()
+        except Exception:
+            logger.debug(
+                'could not uninstrument %s',
+                type(instrumentor).__name__,
+                exc_info=True,
+            )
+
+
+def _shutdown_provider(provider) -> None:
+    shutdown = getattr(provider, 'shutdown', None)
+    if not callable(shutdown):
+        return
+    try:
+        shutdown()
+    except Exception:
+        logger.debug('could not shut down tracer provider', exc_info=True)
 
 
 def _instrument() -> None:
@@ -474,6 +565,8 @@ def _django_response_hook(span, request, response) -> None:
         if outcome and span.attributes.get('app.outcome') not in OUTCOMES:
             span.set_attribute('app.outcome', outcome)
         if span.attributes.get('app.role') not in ROLES:
+            # request.user is lazy. Reading it loads the session and user row
+            # even when the view never touched authentication.
             role = _role_from_request(request)
             if role:
                 span.set_attribute('app.role', role)
@@ -522,7 +615,7 @@ def _route_for_request(request) -> str | None:
     else:
         match = getattr(request, 'resolver_match', None)
         route = getattr(match, 'route', None) if match is not None else None
-        if not isinstance(route, str) or not route:
+        if not isinstance(route, str):
             return None
         candidate = _normalize_django_route(route)
     if candidate and candidate in known_django_route_templates():
@@ -531,13 +624,39 @@ def _route_for_request(request) -> str | None:
 
 
 def _role_from_request(request) -> str | None:
-    user = getattr(request, 'user', None)
-    if user is None or not getattr(user, 'is_authenticated', False):
+    """Return a role only if the view already evaluated the user.
+
+    Django 6 stores ``request.user`` as a ``SimpleLazyObject``. Reading an
+    attribute on that object loads the session. This only looks at a user
+    that is already resolved, via ``_cached_user`` or ``_wrapped``.
+    """
+    user = _evaluated_user(request)
+    if user is None:
+        return None
+    if not getattr(user, 'is_authenticated', False):
         return 'anonymous'
     raw = getattr(user, 'role', None)
     if isinstance(raw, str) and raw in ROLES:
         return raw
     return None
+
+
+def _evaluated_user(request):
+    """Return the user only when it has already been loaded."""
+    cached = request.__dict__.get('_cached_user')
+    if cached is not None:
+        return cached
+    user = request.__dict__.get('user')
+    if user is None:
+        return None
+    from django.utils.functional import SimpleLazyObject, empty
+
+    if isinstance(user, SimpleLazyObject):
+        wrapped = user.__dict__.get('_wrapped', empty)
+        if wrapped is empty:
+            return None
+        return wrapped
+    return user
 
 
 def _outcome_for_status(status_code: object) -> str | None:
@@ -677,8 +796,11 @@ def _normalize_django_route(candidate: str) -> str | None:
     only when it is also one of known_django_route_templates().
     """
     text = candidate.strip()
-    if not text or any(char in text for char in '\n\r\x00'):
+    if any(char in text for char in '\n\r\x00'):
         return None
+    # path('', view) is the site root. An empty pattern is the route '/'.
+    if not text:
+        return '/'
     pieces = text.split(' ', 1)
     if len(pieces) == 2 and pieces[0].upper() in HTTP_METHODS:
         text = pieces[1].strip()
@@ -775,6 +897,7 @@ def _load_error_classes() -> frozenset[str]:
         'django.db.utils',
         'django.http',
         'psycopg',
+        'psycopg.errors',
         'urllib.error',
         'http.client',
     ):
@@ -783,6 +906,7 @@ def _load_error_classes() -> frozenset[str]:
             imported = importlib.import_module(module_name)
         except Exception:
             imported = None
+            logger.debug('error class module %s is unavailable', module_name)
         if imported is not None:
             modules.append(imported)
     for module in modules:
@@ -881,6 +1005,24 @@ def _clean_context(context: SpanContext) -> SpanContext:
     )
 
 
+def _safe_scope(scope):
+    """Keep a known instrumentor name and a version. Drop schema and attributes."""
+    if scope is None:
+        return None
+    from opentelemetry.sdk.util.instrumentation import InstrumentationScope
+
+    name = scope.name if scope.name in _ALLOWED_SCOPE_NAMES else 'baby-tracker'
+    version = scope.version
+    if not isinstance(version, str) or not _SCOPE_VERSION.fullmatch(version):
+        version = None
+    return InstrumentationScope(
+        name=name,
+        version=version,
+        schema_url='',
+        attributes={},
+    )
+
+
 def _name_is_safe(name: str) -> bool:
     if name in DB_OPERATIONS or name in HTTP_METHODS or name in {'postgresql', 'span'}:
         return True
@@ -900,6 +1042,9 @@ def _wipe_span(span: ReadableSpan) -> None:
     span._resource = safe_resource()
     if span.context is not None:
         span._context = _clean_context(span.context)
+    if span.parent is not None:
+        span._parent = _clean_context(span.parent)
+    span._instrumentation_scope = _safe_scope(span.instrumentation_scope)
 
 
 def _span_still_unsafe(span: ReadableSpan) -> bool:
@@ -907,10 +1052,14 @@ def _span_still_unsafe(span: ReadableSpan) -> bool:
     try:
         if not _name_is_safe(span.name):
             return True
+        if not _attribute_values_allowed(span.attributes):
+            return True
         values: list[str] = []
         values.extend(_strings(span.attributes))
         for event in span.events:
             if event.name != 'exception':
+                return True
+            if not _event_values_allowed(event.attributes):
                 return True
             values.extend(_strings(event.attributes))
         for link in span.links:
@@ -920,11 +1069,33 @@ def _span_still_unsafe(span: ReadableSpan) -> bool:
                 return True
         if span.status is not None and span.status.description:
             return True
+        for context in (span.context, span.parent):
+            state = getattr(context, 'trace_state', None)
+            if state is not None and len(state) > 0:
+                return True
         if span.resource is not None:
             values.extend(_strings(span.resource.attributes))
             if not set(span.resource.attributes).issubset(_RESOURCE_KEYS):
                 return True
+        scope = span.instrumentation_scope
+        if scope is not None:
+            if scope.name not in _ALLOWED_SCOPE_NAMES:
+                return True
+            if scope.schema_url:
+                return True
+            if scope.attributes:
+                return True
+            if scope.version and not _SCOPE_VERSION.fullmatch(scope.version):
+                return True
+            values.extend(
+                text for text in (scope.name, scope.version, scope.schema_url) if text
+            )
+        route = (span.attributes or {}).get('http.route')
+        known_route = isinstance(route, str) and route in known_django_route_templates()
         for text in values:
+            # A URLconf route may contain "password", as /admin/password_change/.
+            if known_route and text == route:
+                continue
             if any(char.isspace() for char in text):
                 return True
             if any(char in text for char in _LEAK_CHARS):
@@ -935,6 +1106,58 @@ def _span_still_unsafe(span: ReadableSpan) -> bool:
         return not set(span.attributes or {}).issubset(_SPAN_ATTRIBUTE_KEYS)
     except Exception:
         return True
+
+
+def _attribute_values_allowed(attributes) -> bool:
+    """Require retained attribute values to match the export allowlists."""
+    for key, value in dict(attributes or {}).items():
+        if key == 'http.request.method':
+            if not isinstance(value, str) or value not in HTTP_METHODS:
+                return False
+        elif key == 'http.response.status_code':
+            if isinstance(value, bool) or not isinstance(value, int):
+                return False
+            if not 100 <= value <= 599:
+                return False
+        elif key == 'http.route':
+            if (
+                not isinstance(value, str)
+                or value not in known_django_route_templates()
+            ):
+                return False
+        elif key == 'db.system':
+            if value != 'postgresql':
+                return False
+        elif key == 'db.operation':
+            if not isinstance(value, str) or value not in DB_OPERATIONS:
+                return False
+        elif key == 'app.event_type':
+            if not isinstance(value, str) or value not in EVENT_TYPES:
+                return False
+        elif key == 'app.outcome':
+            if not isinstance(value, str) or value not in OUTCOMES:
+                return False
+        elif key == 'app.role':
+            if not isinstance(value, str) or value not in ROLES:
+                return False
+        elif key == 'error.type':
+            if _allowed_error_leaf(value) != value:
+                return False
+        else:
+            return False
+    return True
+
+
+def _event_values_allowed(attributes) -> bool:
+    raw = dict(attributes or {})
+    if set(raw) - {'exception.type', 'exception.escaped'}:
+        return False
+    escaped = raw.get('exception.escaped')
+    if escaped is not None and escaped not in ('True', 'False'):
+        return False
+    if 'exception.type' not in raw:
+        return escaped is not None
+    return _allowed_error_leaf(raw.get('exception.type')) == raw.get('exception.type')
 
 
 def _strings(value) -> list[str]:

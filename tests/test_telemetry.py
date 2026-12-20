@@ -4,9 +4,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
+from django.utils.functional import SimpleLazyObject, empty
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExportResult
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
     InMemorySpanExporter,
 )
@@ -14,11 +15,18 @@ from opentelemetry.trace import SpanContext, SpanKind, Status, StatusCode, Trace
 
 from config.telemetry import (
     SanitizingSpanExporter,
+    SanitizingSpanProcessor,
+    _span_still_unsafe,
+    _wipe_span,
     build_otlp_exporter,
+    known_django_route_templates,
     memory_exporter,
+    record_functional_attributes,
+    redact_span,
     safe_resource,
     setup_telemetry,
 )
+from tests.telemetry_urls import quiet_view
 
 NOTE = 'SyntheticNoteAlpha9f3c'
 BABY = 'SyntheticBabyNameQq7'
@@ -94,6 +102,8 @@ def _span_text(spans) -> str:
         scope = span.instrumentation_scope
         if scope is not None:
             add(scope.name)
+            add(scope.version)
+            add(scope.schema_url)
             add(getattr(scope, 'attributes', None))
         add(span.to_json())
     return '\n'.join(chunks)
@@ -302,6 +312,11 @@ class _OtlpCapture:
     def finish(self) -> bytes:
         if self._gate is not None:
             self._gate.open = False
+        processor = getattr(self, '_processor', None)
+        provider = getattr(self, '_provider', None)
+        if processor is not None and provider is not None:
+            _remove_span_processor(provider, processor)
+            processor.shutdown()
         if self._server is not None:
             self._server.shutdown()
             self._server.server_close()
@@ -334,7 +349,10 @@ def _capture_otlp_export() -> _OtlpCapture:
     exporter = build_otlp_exporter(f'http://127.0.0.1:{port}/v1/traces')
     gate = _GateExporter(SanitizingSpanExporter(exporter))
     capture._gate = gate
-    trace.get_tracer_provider().add_span_processor(SimpleSpanProcessor(gate))
+    processor = SimpleSpanProcessor(gate)
+    capture._processor = processor
+    capture._provider = trace.get_tracer_provider()
+    capture._provider.add_span_processor(processor)
     return capture
 
 
@@ -572,8 +590,24 @@ def test_otlp_payload_omits_secrets_and_vendor_headers(monkeypatch):
     assert event_types == ['RuntimeError']
 
 
-def test_unreachable_collector_does_not_break_requests(client, monkeypatch):
-    monkeypatch.setenv('OTEL_EXPORTER_OTLP_ENDPOINT', 'http://127.0.0.1:9')
+def _remove_span_processor(provider, processor) -> None:
+    """Drop a processor this test added to the live tracer provider."""
+    multi = getattr(provider, '_active_span_processor', None)
+    if multi is None:
+        return
+    lock = getattr(multi, '_lock', None)
+    if lock is None:
+        multi._span_processors = tuple(
+            item for item in multi._span_processors if item is not processor
+        )
+        return
+    with lock:
+        multi._span_processors = tuple(
+            item for item in multi._span_processors if item is not processor
+        )
+
+
+def test_unreachable_collector_does_not_break_requests(client):
     from opentelemetry import trace
     from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
@@ -607,6 +641,8 @@ def test_unreachable_collector_does_not_break_requests(client, monkeypatch):
     finally:
         raising.shutdown()
         processor.shutdown()
+        _remove_span_processor(provider, raising)
+        _remove_span_processor(provider, processor)
 
 
 def test_setup_failure_is_contained(monkeypatch):
@@ -621,6 +657,53 @@ def test_setup_failure_is_contained(monkeypatch):
     assert setup_telemetry() is False
 
 
+def test_setup_fails_closed_when_tracer_provider_already_installed(monkeypatch):
+    from opentelemetry import trace
+    from opentelemetry.instrumentation.django import DjangoInstrumentor
+    from opentelemetry.instrumentation.psycopg import PsycopgInstrumentor
+    from opentelemetry.instrumentation.urllib import URLLibInstrumentor
+    from opentelemetry.instrumentation.urllib3 import URLLib3Instrumentor
+
+    import config.telemetry as telemetry
+
+    class ForeignProvider:
+        def __init__(self):
+            self.shutdown_calls = 0
+
+        def shutdown(self):
+            self.shutdown_calls += 1
+
+    foreign = ForeignProvider()
+    uninstrumented = []
+    live = trace.get_tracer_provider()
+
+    def record(name, fail=False):
+        def uninstrument(self):
+            uninstrumented.append(name)
+            if fail:
+                raise RuntimeError(f'{name} uninstrument failed')
+
+        return uninstrument
+
+    monkeypatch.setattr(DjangoInstrumentor, 'uninstrument', record('django', fail=True))
+    monkeypatch.setattr(PsycopgInstrumentor, 'uninstrument', record('psycopg'))
+    monkeypatch.setattr(URLLibInstrumentor, 'uninstrument', record('urllib'))
+    monkeypatch.setattr(URLLib3Instrumentor, 'uninstrument', record('urllib3'))
+    monkeypatch.setattr(trace, 'set_tracer_provider', lambda provider: None)
+    monkeypatch.setattr(trace, 'get_tracer_provider', lambda: foreign)
+    monkeypatch.setattr(telemetry, '_configured', False)
+
+    def fail_if_instrumented():
+        raise AssertionError('instrumented a foreign tracer provider')
+
+    monkeypatch.setattr(telemetry, '_instrument', fail_if_instrumented)
+    assert telemetry.setup_telemetry() is False
+    assert uninstrumented == ['django', 'psycopg', 'urllib', 'urllib3']
+    assert foreign.shutdown_calls == 1
+    assert live is not foreign
+    assert getattr(live, '_shutdown', False) is False
+
+
 def test_healthz_is_answered_before_tracing(client, exported_spans):
     """Probes return before OpenTelemetry, which would reject a pod-IP Host."""
     response = client.get('/healthz', HTTP_HOST='10.9.8.7')
@@ -629,3 +712,288 @@ def test_healthz_is_answered_before_tracing(client, exported_spans):
     spans = exported_spans.get_finished_spans()
     assert '10.9.8.7' not in _span_text(spans)
     assert not any(span.attributes.get('http.route') == '/healthz' for span in spans)
+
+
+@pytest.mark.django_db
+def test_healthz_telemetry_does_not_query_session_or_user(client):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    with CaptureQueriesContext(connection) as captured:
+        response = client.get('/healthz')
+    assert response.status_code == 200
+    assert captured.captured_queries == []
+
+
+@pytest.mark.django_db
+def test_unread_user_does_not_load_session(client, exported_spans):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    with override_settings(ROOT_URLCONF='tests.telemetry_urls'):
+        with CaptureQueriesContext(connection) as captured:
+            response = client.get('/quiet/')
+    assert response.status_code == 200
+    sql = ' '.join(query['sql'] for query in captured.captured_queries).lower()
+    assert 'django_session' not in sql
+    assert 'auth_user' not in sql
+    user = quiet_view.request.__dict__.get('user')
+    assert isinstance(user, SimpleLazyObject)
+    # HouseholdMiddleware checks authentication on every request, which
+    # resolves the lazy user. Telemetry itself still must not load it.
+    assert user.__dict__.get('_wrapped') is not empty
+    spans = exported_spans.get_finished_spans()
+    quiet = [span for span in spans if span.attributes.get('http.route') == '/quiet/']
+    assert len(quiet) == 1
+    assert quiet[0].attributes.get('app.role') == 'anonymous'
+
+
+@pytest.mark.django_db
+def test_role_is_recorded_after_view_reads_user(client, exported_spans):
+    with override_settings(ROOT_URLCONF='tests.telemetry_urls'):
+        response = client.get('/cached-user/')
+    assert response.status_code == 200
+    spans = exported_spans.get_finished_spans()
+    matched = [
+        span for span in spans if span.attributes.get('http.route') == '/cached-user/'
+    ]
+    assert len(matched) == 1
+    assert matched[0].attributes['app.role'] == 'anonymous'
+
+
+def test_password_change_route_is_exported(exported_spans):
+    from opentelemetry.sdk.trace import ReadableSpan
+    from opentelemetry.trace import SpanKind
+
+    from config.telemetry import SanitizingSpanExporter
+
+    memory = InMemorySpanExporter()
+    exporter = SanitizingSpanExporter(memory)
+    span = ReadableSpan(
+        name='GET /admin/password_change/',
+        attributes={
+            'http.request.method': 'GET',
+            'http.response.status_code': 200,
+            'http.route': '/admin/password_change/',
+        },
+        kind=SpanKind.SERVER,
+        resource=safe_resource(),
+        start_time=1,
+        end_time=2,
+    )
+    exporter.export([span])
+    finished = memory.get_finished_spans()
+    assert len(finished) == 1
+    assert finished[0].name == 'GET /admin/password_change/'
+    assert finished[0].attributes['http.route'] == '/admin/password_change/'
+
+
+def test_unique_violation_error_type_is_kept():
+    import psycopg
+
+    provider = TracerProvider(resource=safe_resource())
+    memory = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(SanitizingSpanExporter(memory)))
+    tracer = provider.get_tracer('telemetry-test')
+    with tracer.start_as_current_span('db') as span:
+        span.record_exception(psycopg.errors.UniqueViolation('duplicate'))
+    finished = memory.get_finished_spans()
+    assert len(finished) == 1
+    assert finished[0].attributes.get('error.type') == 'UniqueViolation'
+    assert finished[0].events[0].attributes.get('exception.type') == 'UniqueViolation'
+    blob = _span_text(finished)
+    assert 'duplicate' not in blob
+    provider.shutdown()
+
+
+def test_export_clears_context_and_parent_tracestate():
+    from opentelemetry.sdk.trace import ReadableSpan
+
+    state = TraceState([('vendor', NOTE)])
+    context = SpanContext(1, 2, False, trace_state=state)
+    parent = SpanContext(1, 3, False, trace_state=state)
+    span = ReadableSpan(
+        name='GET',
+        context=context,
+        parent=parent,
+        resource=safe_resource(),
+        start_time=1,
+        end_time=2,
+    )
+    memory = InMemorySpanExporter()
+    SanitizingSpanExporter(memory).export([span])
+    finished = memory.get_finished_spans()
+    assert len(finished) == 1
+    assert len(finished[0].context.trace_state) == 0
+    assert len(finished[0].parent.trace_state) == 0
+    assert NOTE not in _span_text(finished)
+    # The exporter builds a new span; the input object is left unchanged.
+    assert len(span.context.trace_state) == 1
+
+
+def test_scope_fields_cannot_carry_secrets():
+    from opentelemetry.sdk.trace import ReadableSpan
+    from opentelemetry.sdk.util.instrumentation import InstrumentationScope
+
+    span = ReadableSpan(
+        name='GET',
+        resource=safe_resource(),
+        start_time=1,
+        end_time=2,
+        instrumentation_scope=InstrumentationScope(
+            name=f'opentelemetry.instrumentation.{NOTE}',
+            version='0.66b2',
+            schema_url=f'https://example.test/{NOTE}',
+            attributes={'note': NOTE, 'baby': LOWER_NAME},
+        ),
+    )
+    memory = InMemorySpanExporter()
+    SanitizingSpanExporter(memory).export([span])
+    finished = memory.get_finished_spans()
+    assert len(finished) == 1
+    scope = finished[0].instrumentation_scope
+    assert scope is not None
+    assert scope.name == 'baby-tracker'
+    assert scope.version == '0.66b2'
+    assert not scope.schema_url
+    assert not scope.attributes
+    assert NOTE not in _span_text(finished)
+    assert LOWER_NAME not in _span_text(finished)
+
+
+def test_direct_otlp_export_does_not_trace_the_collector(exported_spans):
+    hits = {'n': 0}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            hits['n'] += 1
+            length = int(self.headers.get('Content-Length', '0') or '0')
+            self.rfile.read(length)
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, fmt, *args):
+            return
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    provider = TracerProvider(resource=safe_resource())
+    memory = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(memory))
+    tracer = provider.get_tracer('telemetry-test')
+    with tracer.start_as_current_span('GET'):
+        pass
+    finished = memory.get_finished_spans()
+    exported_spans.clear()
+    try:
+        exporter = build_otlp_exporter(f'http://127.0.0.1:{port}/v1/traces')
+        result = SanitizingSpanExporter(exporter).export(finished)
+        assert result == SpanExportResult.SUCCESS
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        provider.shutdown()
+    assert hits['n'] == 1
+    assert exported_spans.get_finished_spans() == ()
+
+
+def test_failed_wipe_does_not_escape_span_end(monkeypatch):
+    import config.telemetry as telemetry
+
+    def boom_redact(span):
+        raise RuntimeError('redact failed')
+
+    def boom_wipe(span):
+        raise RuntimeError('wipe failed')
+
+    monkeypatch.setattr(telemetry, 'redact_span', boom_redact)
+    monkeypatch.setattr(telemetry, '_wipe_span', boom_wipe)
+    SanitizingSpanProcessor().on_end(object())
+
+
+def test_empty_urlconf_route_is_the_site_root(client, exported_spans):
+    assert '/' in known_django_route_templates()
+    response = client.get('/')
+    assert response.status_code == 302
+    assert response['Location'] == '/login/'
+    spans = exported_spans.get_finished_spans()
+    home = [span for span in spans if span.attributes.get('http.route') == '/']
+    assert len(home) == 1
+    assert home[0].name == 'GET /'
+
+
+def test_privacy_check_rejects_values_outside_allowlists():
+    from opentelemetry.sdk.trace import ReadableSpan
+
+    base = {
+        'http.request.method': 'GET',
+        'http.response.status_code': 200,
+        'http.route': '/healthz',
+    }
+    for key, value in (
+        ('app.role', BABY.lower()),
+        ('app.event_type', BABY.lower()),
+        ('error.type', BABY.lower()),
+        ('http.route', '/babies/syntheticbabynameqq7/'),
+    ):
+        attributes = dict(base)
+        attributes[key] = value
+        span = ReadableSpan(
+            name='GET /healthz',
+            attributes=attributes,
+            kind=SpanKind.SERVER,
+            resource=safe_resource(),
+        )
+        assert _span_still_unsafe(span)
+
+
+def test_in_place_redaction_replaces_instrumentation_scope():
+    from opentelemetry.sdk.util.instrumentation import InstrumentationScope
+
+    provider = TracerProvider(resource=safe_resource())
+    memory = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(memory))
+    tracer = provider.get_tracer(
+        'synthetic.scope',
+        schema_url='https://example.invalid/SyntheticNoteAlpha9f3c',
+        attributes={'note': NOTE},
+    )
+    with tracer.start_as_current_span('GET /healthz') as span:
+        span.set_attribute('http.request.method', 'GET')
+    finished = memory.get_finished_spans()[0]
+    redact_span(finished)
+    assert finished.instrumentation_scope.name == 'baby-tracker'
+    assert not finished.instrumentation_scope.schema_url
+    assert not finished.instrumentation_scope.attributes
+
+    with tracer.start_as_current_span('GET /healthz'):
+        pass
+    dirty = memory.get_finished_spans()[1]
+    dirty._instrumentation_scope = InstrumentationScope(
+        name='synthetic.scope',
+        schema_url='https://example.invalid/SyntheticNoteAlpha9f3c',
+        attributes={'note': NOTE},
+    )
+    _wipe_span(dirty)
+    assert dirty.instrumentation_scope.name == 'baby-tracker'
+    assert not dirty.instrumentation_scope.schema_url
+    assert not dirty.instrumentation_scope.attributes
+    provider.shutdown()
+
+
+def test_unhashable_functional_attributes_are_ignored(exported_spans):
+    from opentelemetry import trace
+
+    tracer = trace.get_tracer('telemetry-test')
+    with tracer.start_as_current_span('GET /healthz') as span:
+        record_functional_attributes(
+            event_type=['diaper'],
+            outcome={'value': 'success'},
+            role=['parent'],
+        )
+        assert 'app.event_type' not in (span.attributes or {})
+        assert 'app.outcome' not in (span.attributes or {})
+        assert 'app.role' not in (span.attributes or {})
