@@ -61,19 +61,20 @@
   {% if nav_membership %}
     <nav class="tabbar" aria-label="Primary">
       <a href="{% url 'home' %}" {% if request.resolver_match.url_name == 'home' %}aria-current="page"{% endif %}>
-        <span aria-hidden="true">▣</span>Activity
+        <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M4 10.5 12 4l8 6.5V20H4z"/><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" d="M9 20v-6h6v6"/></svg>
+        Activity
       </a>
       <a href="{% url 'timeline' %}" {% if request.resolver_match.url_name == 'timeline' or request.resolver_match.url_name == 'timeline-day' %}aria-current="page"{% endif %}>
-        <span aria-hidden="true">☰</span>History
+        <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.7"/><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" d="M12 8v4.2l2.8 1.6"/></svg>
+        History
       </a>
       <a href="{% url 'trends' %}" {% if request.resolver_match.url_name == 'trends' %}aria-current="page"{% endif %}>
-        <span aria-hidden="true">▦</span>Trends
-      </a>
-      <a href="{% url 'guides' %}" {% if request.resolver_match.url_name == 'guides' %}aria-current="page"{% endif %}>
-        <span aria-hidden="true">?</span>Guides
+        <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" d="M5 19V10M12 19V5M19 19v-7"/></svg>
+        Trends
       </a>
       <a href="{% url 'session-list' %}" {% if request.resolver_match.url_name == 'session-list' or request.resolver_match.url_name == 'portal' %}aria-current="page"{% endif %}>
-        <span aria-hidden="true">☺</span>Account
+        <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" d="M5.5 19c1.2-3.2 3.4-4.8 6.5-4.8s5.3 1.6 6.5 4.8"/></svg>
+        Account
       </a>
     </nav>
     <dialog id="summary-sheet" class="sheet-dialog">

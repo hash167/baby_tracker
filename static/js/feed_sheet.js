@@ -44,12 +44,55 @@
     };
   }
 
+  function paintPart(node, value) {
+    if (!node || node === document.activeElement) return;
+    if (node.tagName === 'INPUT') node.value = String(value);
+    else node.textContent = String(value);
+  }
+
   function paintClock(node, minutesName, secondsName, seconds) {
     var parts = clockParts(seconds);
-    var minutes = node.querySelector('[data-minutes="' + minutesName + '"]');
-    var secs = node.querySelector('[data-seconds="' + secondsName + '"]');
-    if (minutes) minutes.textContent = String(parts.minutes);
-    if (secs) secs.textContent = String(parts.seconds);
+    paintPart(node.querySelector('[data-minutes="' + minutesName + '"]'), parts.minutes);
+    paintPart(node.querySelector('[data-seconds="' + secondsName + '"]'), parts.seconds);
+  }
+
+  function readSide(node, side) {
+    var minutes = node.querySelector('[data-minutes="' + side + '"]');
+    var seconds = node.querySelector('[data-seconds="' + side + '"]');
+    var minuteValue = Number(minutes && (minutes.value !== undefined ? minutes.value : minutes.textContent));
+    var secondValue = Number(seconds && (seconds.value !== undefined ? seconds.value : seconds.textContent));
+    if (!Number.isFinite(minuteValue)) minuteValue = 0;
+    if (!Number.isFinite(secondValue)) secondValue = 0;
+    return Math.max(0, Math.floor(minuteValue) * 60 + Math.floor(secondValue));
+  }
+
+  function sideIsEditing(node, side) {
+    var active = document.activeElement;
+    if (!active || !node.contains(active)) return false;
+    return active.getAttribute('data-minutes') === side || active.getAttribute('data-seconds') === side;
+  }
+
+  function runningExtra(node) {
+    var side = node.getAttribute('data-running-side') || '';
+    var started = Date.parse(node.getAttribute('data-server-now') || '');
+    if (!side || Number.isNaN(started)) return 0;
+    return Math.max(0, Math.round((Date.now() + sheetOffset(node) - started) / 1000));
+  }
+
+  function paintTotal(node, left, right) {
+    var total = clockParts(left + right);
+    paintPart(node.querySelector('[data-total-minutes]'), total.minutes);
+    paintPart(node.querySelector('[data-total-seconds]'), total.seconds);
+  }
+
+  function syncEditedClock(node) {
+    var left = readSide(node, 'left');
+    var right = readSide(node, 'right');
+    var side = node.getAttribute('data-running-side') || '';
+    var extra = runningExtra(node);
+    node.setAttribute('data-left', String(side === 'left' ? Math.max(0, left - extra) : left));
+    node.setAttribute('data-right', String(side === 'right' ? Math.max(0, right - extra) : right));
+    paintTotal(node, left, right);
   }
 
   function sheetOffset(node) {
@@ -66,20 +109,14 @@
     var node = document.getElementById('feed-breast');
     if (!node) return;
     var side = node.getAttribute('data-running-side') || '';
-    var started = Date.parse(node.getAttribute('data-server-now') || '');
-    var extra = 0;
-    if (side && !Number.isNaN(started)) {
-      extra = Math.max(0, Math.round((Date.now() + sheetOffset(node) - started) / 1000));
-    }
-    var left = Number(node.getAttribute('data-left') || 0) + (side === 'left' ? extra : 0);
-    var right = Number(node.getAttribute('data-right') || 0) + (side === 'right' ? extra : 0);
-    paintClock(node, 'left', 'left', left);
-    paintClock(node, 'right', 'right', right);
-    var totalMinutes = node.querySelector('[data-total-minutes]');
-    var totalSeconds = node.querySelector('[data-total-seconds]');
-    var total = clockParts(left + right);
-    if (totalMinutes) totalMinutes.textContent = String(total.minutes);
-    if (totalSeconds) totalSeconds.textContent = String(total.seconds);
+    var extra = runningExtra(node);
+    var leftLive = Number(node.getAttribute('data-left') || 0) + (side === 'left' ? extra : 0);
+    var rightLive = Number(node.getAttribute('data-right') || 0) + (side === 'right' ? extra : 0);
+    var left = sideIsEditing(node, 'left') ? readSide(node, 'left') : leftLive;
+    var right = sideIsEditing(node, 'right') ? readSide(node, 'right') : rightLive;
+    if (!sideIsEditing(node, 'left')) paintClock(node, 'left', 'left', leftLive);
+    if (!sideIsEditing(node, 'right')) paintClock(node, 'right', 'right', rightLive);
+    paintTotal(node, left, right);
   }
 
   function bindTick() {
@@ -152,17 +189,6 @@
       writeStart(node);
       return;
     }
-    var pencil = event.target.closest('[data-edit-minutes]');
-    if (pencil) {
-      var field = node.querySelector(
-        '[data-minute-input="' + pencil.getAttribute('data-edit-minutes') + '"]'
-      );
-      if (field) {
-        field.hidden = false;
-        field.focus();
-      }
-      return;
-    }
     if (event.target.closest('[data-show-amount]')) {
       var amount = node.querySelector('[data-amount-entry]');
       if (amount) amount.hidden = false;
@@ -184,6 +210,29 @@
     if (!form.matches || !form.matches('[data-feed-form]')) return;
     var node = form.closest('.feed-sheet') || form;
     writeStart(node);
+    if (form.id !== 'breast-save') return;
+    var sheet = document.getElementById('feed-breast');
+    if (!sheet || sheet.getAttribute('data-clock-edited') === '1') return;
+    sheet.querySelectorAll('.clock-part').forEach(function (input) {
+      input.disabled = true;
+    });
+  }, true);
+
+  document.addEventListener('focusin', function (event) {
+    var field = event.target;
+    if (!field || !field.classList || !field.classList.contains('clock-part')) return;
+    if (field.select) field.select();
+  });
+
+  document.addEventListener('input', function (event) {
+    var field = event.target;
+    if (!field || !field.classList || !field.classList.contains('clock-part')) return;
+    var node = document.getElementById('feed-breast');
+    if (!node || !node.contains(field)) return;
+    node.setAttribute('data-clock-edited', '1');
+    var flag = node.querySelector('[data-clock-edited]');
+    if (flag) flag.value = '1';
+    syncEditedClock(node);
   });
 
   var dialog = hostDialog();

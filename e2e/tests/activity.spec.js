@@ -73,8 +73,11 @@ test('activity home, quick-add, summary, and tabs', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Trends' })).toBeVisible();
   await page.getByRole('link', { name: 'History' }).click();
   await expect(page.getByRole('heading', { name: 'Last 24 hours' })).toBeVisible();
-  await page.getByRole('link', { name: 'Guides' }).click();
-  await expect(page.getByRole('heading', { name: 'Guides' })).toBeVisible();
+  await expect(page.locator('.tabbar a')).toHaveCount(4);
+  await expect(page.locator('.tabbar')).not.toContainText('Guides');
+  await expect(page.locator('.tabbar svg')).toHaveCount(4);
+  await page.getByRole('link', { name: 'Account' }).click();
+  await expect(page.getByRole('heading', { name: 'Account' })).toBeVisible();
   await page.getByRole('link', { name: 'Activity' }).click();
   await expect(page.locator('#activity')).toBeVisible();
 

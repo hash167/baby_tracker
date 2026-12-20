@@ -50,8 +50,8 @@ test('save keeps sleep, breast, and pump timers running', async ({ page }) => {
   await expect(seconds).toBeVisible();
   await expect(breast.locator('[data-clock="left"]')).toContainText('S');
   await expect(breast.locator('#feed-total')).toContainText('S');
-  const first = Number(await seconds.innerText());
-  await expect.poll(async () => Number(await seconds.innerText()), {
+  const first = Number(await seconds.inputValue());
+  await expect.poll(async () => Number(await seconds.inputValue()), {
     timeout: 4000,
   }).not.toBe(first);
   await breast.locator('#breast-notes').fill('still feeding');

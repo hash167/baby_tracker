@@ -49,6 +49,7 @@ def test_invite_is_single_use_and_expiry_is_enforced(client):
         },
     )
     assert response.status_code == 302
+    assert response['Location'] == '/'
     assert (
         get_user_model().objects.filter(email='new-caregiver@example.com').count() == 1
     )

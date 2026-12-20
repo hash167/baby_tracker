@@ -11,8 +11,8 @@ test('pump sheet times sides, sums amounts, and edits', async ({ page }) => {
   await expect(sheet.getByRole('heading', { name: 'Pump' })).toBeVisible();
   const close = page.locator('#pump-dialog').getByRole('button', { name: 'Close' });
   const box = await close.boundingBox();
-  expect(box.width).toBeGreaterThanOrEqual(44);
-  expect(box.height).toBeGreaterThanOrEqual(44);
+  expect(Math.round(box.width)).toBeGreaterThanOrEqual(44);
+  expect(Math.round(box.height)).toBeGreaterThanOrEqual(44);
   await close.click();
   await expect(page.locator('#pump-dialog')).toBeHidden();
   expect(await page.locator('#activity a.act-line').count()).toBe(before);

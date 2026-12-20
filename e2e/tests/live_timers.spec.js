@@ -78,12 +78,12 @@ test('sleep, breast, and pump timers follow the wall clock', async ({ page }) =>
   await breast.getByRole('button', { name: 'Start Left' }).click();
   await expect(breast.getByRole('button', { name: 'Pause' })).toBeVisible();
   const breastSeconds = breast.locator('[data-seconds="left"]');
-  const breastBefore = Number(await breastSeconds.innerText());
+  const breastBefore = Number(await breastSeconds.inputValue());
   const breastShift = await breastSeconds.evaluate((node, before) => {
     window.__advanceTime(5000);
     document.dispatchEvent(new Event('visibilitychange'));
     window.dispatchEvent(new Event('pageshow'));
-    const after = Number(node.textContent);
+    const after = Number(node.value);
     return (after - before + 60) % 60;
   }, breastBefore);
   expect(breastShift).toBeGreaterThanOrEqual(3);

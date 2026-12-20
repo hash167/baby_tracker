@@ -222,6 +222,34 @@ def _minutes_to_seconds(raw, field):
     return int(round(minutes * 60))
 
 
+def _posted_side_seconds(request, side):
+    """Minutes plus optional seconds from the breastfeed clock."""
+    minutes_raw = request.POST.get(f'{side}_minutes')
+    seconds_key = f'{side}_seconds'
+    if request.POST.get('clock_edited') != '1':
+        return None
+    if seconds_key not in request.POST:
+        return _minutes_to_seconds(minutes_raw, f'{side}_minutes')
+    minutes_text = (minutes_raw or '').strip()
+    seconds_text = (request.POST.get(seconds_key) or '').strip()
+    if minutes_text == '' and seconds_text == '':
+        return None
+    minutes = (
+        0.0 if minutes_text == '' else _clock_number(minutes_text, f'{side}_minutes')
+    )
+    seconds = 0.0 if seconds_text == '' else _clock_number(seconds_text, seconds_key)
+    if minutes < 0 or seconds < 0:
+        raise ValidationError({f'{side}_minutes': 'Enter a time that is not negative.'})
+    return int(round(minutes * 60 + seconds))
+
+
+def _clock_number(text, field):
+    try:
+        return float(text)
+    except ValueError as exc:
+        raise ValidationError({field: 'Enter a number.'}) from exc
+
+
 def _activity_context(request):
     baby = _baby(request)
     board = activity_board(baby) if baby is not None else None
@@ -380,7 +408,7 @@ def accept_invite(request, token):
                     outcome='success',
                     role=membership.role,
                 )
-                return redirect('timeline')
+                return redirect('home')
     elif request.method == 'POST':
         record_functional_attributes(event_type='invite', outcome='failure')
     return render(
@@ -1626,12 +1654,8 @@ def feed_sheet(request):
                 actor=request.user,
                 baby=baby,
                 occurred_at=_parse_when(request),
-                left_seconds=_minutes_to_seconds(
-                    request.POST.get('left_minutes'), 'left_minutes'
-                ),
-                right_seconds=_minutes_to_seconds(
-                    request.POST.get('right_minutes'), 'right_minutes'
-                ),
+                left_seconds=_posted_side_seconds(request, 'left'),
+                right_seconds=_posted_side_seconds(request, 'right'),
                 notes=request.POST.get('notes') or '',
                 idempotency_key=key,
                 event_id=raw_id or None,
@@ -2289,7 +2313,7 @@ def manifest(request):
     payload = {
         'name': 'Baby Tracker',
         'short_name': 'Baby',
-        'start_url': '/timeline/',
+        'start_url': '/',
         'scope': '/',
         'display': 'standalone',
         'background_color': '#f6f1e7',
@@ -2326,13 +2350,13 @@ const SHELL = [
   '/static/icons/icon-192.png',
 ];
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open('shell-v13').then((cache) => cache.addAll(SHELL)));
+  event.waitUntil(caches.open('shell-v14').then((cache) => cache.addAll(SHELL)));
   self.skipWaiting();
 });
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((key) => key !== 'shell-v13').map((key) => caches.delete(key)))
+      Promise.all(keys.filter((key) => key !== 'shell-v14').map((key) => caches.delete(key)))
     ).then(() => self.clients.claim())
   );
 });

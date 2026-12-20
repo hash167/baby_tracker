@@ -18,14 +18,12 @@
         <p class="side-name">Left</p>
         <p class="side-count">
           <span class="side-clock" data-clock="left">
-            <span data-minutes="left">{{ left_minutes }}</span>
+            <input class="clock-part" name="left_minutes" form="breast-save" inputmode="numeric" autocomplete="off" aria-label="Left minutes" data-minutes="left" value="{{ left_minutes }}">
             <span class="unit">M</span>
-            <span data-seconds="left">{{ left_remainder }}</span>
+            <input class="clock-part clock-seconds" name="left_seconds" form="breast-save" inputmode="numeric" autocomplete="off" aria-label="Left seconds" data-seconds="left" value="{{ left_remainder }}">
             <span class="unit">S</span>
           </span>
-          <button type="button" class="pencil" data-edit-minutes="left" aria-label="Edit left minutes">✎</button>
         </p>
-        <input class="minute-entry" name="left_minutes" form="breast-save" inputmode="numeric" {% if not show_timer %}{% else %}hidden{% endif %} data-minute-input="left" value="{% if not show_timer %}{{ left_minutes }}{% endif %}">
         {% if show_timer %}
           {% if running_side == 'left' %}
             <form method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#feed-sheet-host" hx-swap="innerHTML" data-idempotent>
@@ -55,14 +53,12 @@
         <p class="side-name">Right</p>
         <p class="side-count">
           <span class="side-clock" data-clock="right">
-            <span data-minutes="right">{{ right_minutes }}</span>
+            <input class="clock-part" name="right_minutes" form="breast-save" inputmode="numeric" autocomplete="off" aria-label="Right minutes" data-minutes="right" value="{{ right_minutes }}">
             <span class="unit">M</span>
-            <span data-seconds="right">{{ right_remainder }}</span>
+            <input class="clock-part clock-seconds" name="right_seconds" form="breast-save" inputmode="numeric" autocomplete="off" aria-label="Right seconds" data-seconds="right" value="{{ right_remainder }}">
             <span class="unit">S</span>
           </span>
-          <button type="button" class="pencil" data-edit-minutes="right" aria-label="Edit right minutes">✎</button>
         </p>
-        <input class="minute-entry" name="right_minutes" form="breast-save" inputmode="numeric" {% if not show_timer %}{% else %}hidden{% endif %} data-minute-input="right" value="{% if not show_timer %}{{ right_minutes }}{% endif %}">
         {% if show_timer %}
           {% if running_side == 'right' %}
             <form method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#feed-sheet-host" hx-swap="innerHTML" data-idempotent>
@@ -95,6 +91,7 @@
       <input type="hidden" name="action" value="save">
       <input type="hidden" name="version" value="{{ event.version|default:'' }}">
       <input type="hidden" name="event_id" value="{{ event.pk|default:'' }}">
+  <input type="hidden" name="clock_edited" value="" data-clock-edited>
       <input type="hidden" name="occurred_at" id="feed-start-value" value="{{ start.local_value }}">
       <button type="button" class="sleep-row" data-toggle-picker="start" aria-expanded="false">
         <span>Start Time</span>

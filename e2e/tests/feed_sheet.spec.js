@@ -126,6 +126,54 @@ test('feed menu, breast timer, bottle amount, and solids', async ({ page }) => {
   expect(await overflows(page)).toEqual([]);
 });
 
+test('breastfeed minutes and seconds edit in place and save', async ({ page }) => {
+  await login(page, 'synth_parent');
+  const manifest = await page.request.get('/manifest.webmanifest');
+  expect(manifest.ok()).toBeTruthy();
+  expect((await manifest.json()).start_url).toBe('/');
+
+  await page.locator('#feed-card .feed-launch').click();
+  await page.getByRole('button', { name: 'Breastfeed' }).click();
+  const breast = page.locator('#feed-breast');
+  await expect(breast.getByRole('heading', { name: 'Breastfeed' })).toBeVisible();
+  await expect(breast.locator('[data-edit-minutes], .minute-entry, .pencil')).toHaveCount(0);
+  const pause = breast.getByRole('button', { name: 'Pause' });
+  if (await pause.count()) {
+    await pause.click();
+    await expect(breast.getByRole('button', { name: 'Start Left' })).toBeVisible();
+  }
+
+  const leftMinutes = breast.getByLabel('Left minutes');
+  const leftSeconds = breast.getByLabel('Left seconds');
+  await leftMinutes.click();
+  await expect(leftMinutes).toBeFocused();
+  await leftMinutes.fill('2');
+  await leftSeconds.fill('15');
+  await breast.getByLabel('Right minutes').fill('1');
+  await breast.getByLabel('Right seconds').fill('5');
+  await expect(breast.locator('#feed-total')).toContainText('3');
+  await expect(breast.locator('[data-total-seconds]')).toHaveText('20');
+  await breast.locator('#breast-notes').fill('inline clock');
+  await breast.getByRole('button', { name: 'Save' }).click();
+  await expect(page.locator('#log-toast')).toContainText('Saved Breastfeed');
+  await expect(page.locator('#feed-dialog')).toBeHidden();
+
+  await page.locator('#feed-card a.act-line', { hasText: '3m 20s' }).first().click();
+  await expect(breast.getByRole('heading', { name: 'Breastfeed' })).toBeVisible();
+  await expect(breast.getByLabel('Left minutes')).toHaveValue('2');
+  await expect(breast.getByLabel('Left seconds')).toHaveValue('15');
+  await expect(breast.getByLabel('Right minutes')).toHaveValue('1');
+  await expect(breast.getByLabel('Right seconds')).toHaveValue('5');
+  await breast.getByLabel('Left seconds').fill('40');
+  await expect(breast.locator('[data-total-seconds]')).toHaveText('45');
+  await breast.getByRole('button', { name: 'Save' }).click();
+  await expect(page.locator('#log-toast')).toContainText('Saved Breastfeed');
+
+  await page.locator('#feed-card a.act-line', { hasText: '3m 45s' }).first().click();
+  await expect(breast.getByLabel('Left seconds')).toHaveValue('40');
+  await expect(breast.getByLabel('Right seconds')).toHaveValue('5');
+});
+
 test('a saved sleep opens the sheet so an end time can be added', async ({ page }) => {
   await login(page, 'synth_parent');
   await page.getByRole('button', { name: 'Add sleep' }).click();
