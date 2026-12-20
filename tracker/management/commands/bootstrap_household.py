@@ -179,4 +179,8 @@ def _admin_membership(user, household):
     if not user.is_active:
         user.is_active = True
         user.save(update_fields=['is_active'])
+    control, _created = AccountControl.objects.get_or_create(user=user)
+    if control.disabled_by_membership:
+        control.disabled_by_membership = False
+        control.save(update_fields=['disabled_by_membership'])
     return membership

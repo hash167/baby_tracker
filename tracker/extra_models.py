@@ -87,6 +87,7 @@ class AccountControl(models.Model):
         related_name='account_control',
     )
     generation = models.PositiveIntegerField(default=1)
+    disabled_by_membership = models.BooleanField(default=False)
 
     def __str__(self):
         return f'AccountControl {self.user_id}'

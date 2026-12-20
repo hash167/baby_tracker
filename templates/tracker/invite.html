@@ -11,6 +11,7 @@
   {% if signed_in %}
     <form method="post" action="{% url 'logout' %}">
       {% csrf_token %}
+      <input type="hidden" name="next" value="/invite/accept/">
       <button type="submit">Sign out</button>
     </form>
   {% elif ask_for_token %}
@@ -39,9 +40,20 @@
 </section>
 <script>
   (function () {
+    var key = 'pending_invite_token';
+    var hash = window.location.hash
+      ? decodeURIComponent(window.location.hash.slice(1))
+      : '';
+    if (hash) sessionStorage.setItem(key, hash);
     var field = document.getElementById('invite-token');
-    if (!field || !window.location.hash) return;
-    field.value = decodeURIComponent(window.location.hash.slice(1));
+    if (!field) return;
+    var token = hash || sessionStorage.getItem(key) || '';
+    if (token) field.value = token;
+    if (field.form) {
+      field.form.addEventListener('submit', function () {
+        sessionStorage.removeItem(key);
+      });
+    }
   })();
 </script>
 {% endblock %}

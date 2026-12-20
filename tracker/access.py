@@ -430,10 +430,19 @@ def update_membership(*, actor, membership, role, is_active: bool):
 
 def _sync_user_active(user) -> None:
     has_active = Membership.objects.filter(user=user, is_active=True).exists()
-    if user.is_active == has_active:
+    control, _created = AccountControl.objects.get_or_create(user=user)
+    if not has_active:
+        if user.is_active:
+            user.is_active = False
+            user.save(update_fields=['is_active'])
+            control.disabled_by_membership = True
+            control.save(update_fields=['disabled_by_membership'])
         return
-    user.is_active = has_active
-    user.save(update_fields=['is_active'])
+    if not user.is_active and control.disabled_by_membership:
+        user.is_active = True
+        user.save(update_fields=['is_active'])
+        control.disabled_by_membership = False
+        control.save(update_fields=['disabled_by_membership'])
 
 
 def sign_out_everywhere(*, actor, membership):
