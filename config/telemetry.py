@@ -436,6 +436,11 @@ def _setup_telemetry() -> None:
             )
         )
     trace.set_tracer_provider(provider)
+    # set_tracer_provider is a no-op when a provider is already installed,
+    # for example by opentelemetry-instrument. Instrumenting anyway would
+    # export spans that never pass through SanitizingSpanExporter.
+    if trace.get_tracer_provider() is not provider:
+        raise RuntimeError('OpenTelemetry tracer provider was already installed')
     _instrument()
 
 
@@ -551,21 +556,39 @@ def _route_for_request(request) -> str | None:
 
 
 def _role_from_request(request) -> str | None:
-    """Return a role only if the view already evaluated ``request.user``.
+    """Return a role only if the view already evaluated the user.
 
-    ``_cached_user`` is set by Django after that evaluation. Touching
-    ``request.user`` here would query the session on requests that never
-    needed it, including ``/healthz``.
+    Django 6 stores ``request.user`` as a ``SimpleLazyObject``. Reading an
+    attribute on that object loads the session. This only looks at a user
+    that is already resolved, via ``_cached_user`` or ``_wrapped``.
     """
-    if not hasattr(request, '_cached_user'):
+    user = _evaluated_user(request)
+    if user is None:
         return None
-    user = request._cached_user
-    if user is None or not getattr(user, 'is_authenticated', False):
+    if not getattr(user, 'is_authenticated', False):
         return 'anonymous'
     raw = getattr(user, 'role', None)
     if isinstance(raw, str) and raw in ROLES:
         return raw
     return None
+
+
+def _evaluated_user(request):
+    """Return the user only when it has already been loaded."""
+    cached = request.__dict__.get('_cached_user')
+    if cached is not None:
+        return cached
+    user = request.__dict__.get('user')
+    if user is None:
+        return None
+    from django.utils.functional import SimpleLazyObject, empty
+
+    if isinstance(user, SimpleLazyObject):
+        wrapped = user.__dict__.get('_wrapped', empty)
+        if wrapped is empty:
+            return None
+        return wrapped
+    return user
 
 
 def _outcome_for_status(status_code: object) -> str | None:
@@ -810,7 +833,7 @@ def _load_error_classes() -> frozenset[str]:
         try:
             modules.append(importlib.import_module(module_name))
         except Exception:
-            continue
+            logger.debug('error class module %s is unavailable', module_name)
     for module in modules:
         for value in vars(module).values():
             if not isinstance(value, type):

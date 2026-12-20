@@ -9,6 +9,7 @@ from config.telemetry import record_functional_attributes
 
 def quiet_view(request):
     # Intentionally does not read request.user.
+    quiet_view.request = request
     return HttpResponse('ok')
 
 

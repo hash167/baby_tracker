@@ -4,6 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
+from django.utils.functional import SimpleLazyObject, empty
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExportResult
@@ -19,12 +20,13 @@ from config.telemetry import (
     safe_resource,
     setup_telemetry,
 )
+from tests.telemetry_urls import quiet_view
 
 NOTE = 'SyntheticNoteAlpha9f3c'
 BABY = 'SyntheticBabyNameQq7'
 CAREGIVER = 'SyntheticCaregiverWw2'
 EMAIL = 'parent.synthetic@example.com'
-TOKEN = 'synthetic-bearer-token'
+TOKEN = 'synthetic-bearer-token'  # nosec B105
 COOKIE = 'synthetic-cookie-value'
 IMPORT_ROW = 'SyntheticImportCsvRow77'
 # Lowercase on purpose: a letter-only path segment is still a name or note.
@@ -304,6 +306,11 @@ class _OtlpCapture:
     def finish(self) -> bytes:
         if self._gate is not None:
             self._gate.open = False
+        processor = getattr(self, '_processor', None)
+        provider = getattr(self, '_provider', None)
+        if processor is not None and provider is not None:
+            _remove_span_processor(provider, processor)
+            processor.shutdown()
         if self._server is not None:
             self._server.shutdown()
             self._server.server_close()
@@ -336,7 +343,10 @@ def _capture_otlp_export() -> _OtlpCapture:
     exporter = build_otlp_exporter(f'http://127.0.0.1:{port}/v1/traces')
     gate = _GateExporter(SanitizingSpanExporter(exporter))
     capture._gate = gate
-    trace.get_tracer_provider().add_span_processor(SimpleSpanProcessor(gate))
+    processor = SimpleSpanProcessor(gate)
+    capture._processor = processor
+    capture._provider = trace.get_tracer_provider()
+    capture._provider.add_span_processor(processor)
     return capture
 
 
@@ -391,7 +401,7 @@ def test_outbound_http_omits_lowercase_names_and_notes(exported_spans):
             },
             method='POST',
         )
-        with urllib.request.urlopen(request, timeout=2) as response:
+        with urllib.request.urlopen(request, timeout=2) as response:  # nosec B310
             assert response.status == 204
     finally:
         server.shutdown()
@@ -574,8 +584,24 @@ def test_otlp_payload_omits_secrets_and_vendor_headers(monkeypatch):
     assert event_types == ['RuntimeError']
 
 
-def test_unreachable_collector_does_not_break_requests(client, monkeypatch):
-    monkeypatch.setenv('OTEL_EXPORTER_OTLP_ENDPOINT', 'http://127.0.0.1:9')
+def _remove_span_processor(provider, processor) -> None:
+    """Drop a processor this test added to the live tracer provider."""
+    multi = getattr(provider, '_active_span_processor', None)
+    if multi is None:
+        return
+    lock = getattr(multi, '_lock', None)
+    if lock is None:
+        multi._span_processors = tuple(
+            item for item in multi._span_processors if item is not processor
+        )
+        return
+    with lock:
+        multi._span_processors = tuple(
+            item for item in multi._span_processors if item is not processor
+        )
+
+
+def test_unreachable_collector_does_not_break_requests(client):
     from opentelemetry import trace
     from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
@@ -609,6 +635,8 @@ def test_unreachable_collector_does_not_break_requests(client, monkeypatch):
     finally:
         raising.shutdown()
         processor.shutdown()
+        _remove_span_processor(provider, raising)
+        _remove_span_processor(provider, processor)
 
 
 def test_setup_failure_is_contained(monkeypatch):
@@ -621,6 +649,21 @@ def test_setup_failure_is_contained(monkeypatch):
 
     monkeypatch.setattr(telemetry, '_setup_telemetry', explode)
     assert setup_telemetry() is False
+
+
+def test_setup_fails_closed_when_tracer_provider_already_installed(monkeypatch):
+    import config.telemetry as telemetry
+
+    monkeypatch.setattr(telemetry, '_configured', False)
+    called = {'instrument': False}
+
+    def mark_instrumented():
+        called['instrument'] = True
+
+    monkeypatch.setattr(telemetry, '_instrument', mark_instrumented)
+    # Django setup already installed the process tracer provider.
+    assert telemetry.setup_telemetry() is False
+    assert called['instrument'] is False
 
 
 def test_healthz_span_is_a_fixed_route(client, exported_spans):
@@ -658,6 +701,9 @@ def test_unread_user_does_not_load_session(client, exported_spans):
     sql = ' '.join(query['sql'] for query in captured.captured_queries).lower()
     assert 'django_session' not in sql
     assert 'auth_user' not in sql
+    user = quiet_view.request.__dict__.get('user')
+    assert isinstance(user, SimpleLazyObject)
+    assert user.__dict__.get('_wrapped') is empty
     spans = exported_spans.get_finished_spans()
     quiet = [span for span in spans if span.attributes.get('http.route') == '/quiet/']
     assert len(quiet) == 1
