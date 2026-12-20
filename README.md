@@ -72,6 +72,8 @@ uv run python manage.py runserver
 
 `migrate` applies Django's built-in tables and the tracker tables for households, baby profiles, shared events, and audit history.
 
+Audit rows cannot be updated or deleted. `TRUNCATE tracker_auditentry` is also rejected unless the current transaction opts in with [`allow_audit_truncate()`](tracker/db.py). Django `flush` and other full database resets must run inside that helper. The setting is transaction-local, and `UPDATE` / `DELETE` stay blocked even then.
+
 `psycopg` loads the system `libpq` shared library (there is no usable `psycopg-binary` wheel for Python 3.15 yet):
 
 - **Debian/Ubuntu:** `sudo apt-get install -y libpq5`

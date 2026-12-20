@@ -14,6 +14,7 @@ from django.db.utils import DatabaseError, IntegrityError
 from django.test.utils import CaptureQueriesContext
 
 from tests.factories import CaregiverFactory
+from tracker.db import allow_audit_truncate
 from tracker.exceptions import DeletedRecord, RecordNotDeleted, VersionConflict
 from tracker.models import AuditEntry, BabyProfile, Event, Household
 
@@ -609,6 +610,64 @@ def test_events_on_uses_utc_storage_and_local_day_bounds():
     assert household.local_date(crossed_event.occurred_at) == date(2026, 6, 15)
 
 
+def test_event_cannot_move_to_another_household():
+    user = CaregiverFactory()
+    household = _household(user, timezone='UTC')
+    other_household = _household(user, timezone='UTC', name='Other synthetic household')
+    baby = _baby(user, household)
+    sibling = _baby(user, household, name='Synthetic sibling')
+    outsider = _baby(user, other_household, name='Synthetic outsider')
+    event = _event(user, baby, datetime(2026, 6, 15, 15, tzinfo=UTC))
+
+    event.baby = outsider
+    with pytest.raises(ValidationError, match='different household'):
+        event.save(actor=user)
+    event.refresh_from_db()
+    assert event.baby_id == baby.pk
+    assert event.household_id == household.pk
+    assert event.version == 1
+
+    event.baby = outsider
+    event.household = other_household
+    with pytest.raises(ValidationError, match='Household cannot be changed'):
+        event.save(actor=user)
+    event.refresh_from_db()
+    assert event.baby_id == baby.pk
+    assert event.household_id == household.pk
+    assert event.version == 1
+    assert event.history().filter(action=AuditEntry.Action.UPDATE).count() == 0
+
+    event.baby = sibling
+    event.save(actor=user)
+    event.refresh_from_db()
+    assert event.baby_id == sibling.pk
+    assert event.household_id == household.pk
+    assert event.version == 2
+
+
+def test_database_rejects_moving_an_event_to_another_household():
+    user = CaregiverFactory()
+    household = _household(user, timezone='UTC')
+    other_household = _household(user, timezone='UTC', name='Other synthetic household')
+    baby = _baby(user, household)
+    outsider = _baby(user, other_household, name='Synthetic outsider')
+    event = _event(user, baby, datetime(2026, 6, 15, 15, tzinfo=UTC))
+    with pytest.raises(IntegrityError):
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    UPDATE tracker_event
+                    SET baby_id = %s, household_id = %s
+                    WHERE id = %s
+                    """,
+                    [outsider.pk, other_household.pk, event.pk],
+                )
+    event.refresh_from_db()
+    assert event.baby_id == baby.pk
+    assert event.household_id == household.pk
+
+
 def test_baby_household_cannot_change_after_create():
     user = CaregiverFactory()
     household = _household(user, timezone='UTC')
@@ -754,6 +813,27 @@ def test_audit_entries_are_append_only():
             with connection.cursor() as cursor:
                 cursor.execute('TRUNCATE tracker_auditentry')
     assert AuditEntry.objects.filter(pk=entry.pk).exists()
+
+    with allow_audit_truncate():
+        with pytest.raises(DatabaseError):
+            with transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        'UPDATE tracker_auditentry SET action = %s WHERE id = %s',
+                        ['update', entry.pk],
+                    )
+        with pytest.raises(DatabaseError):
+            with transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        'DELETE FROM tracker_auditentry WHERE id = %s',
+                        [entry.pk],
+                    )
+        with connection.cursor() as cursor:
+            # The surrounding test transaction can leave pending FK checks.
+            cursor.execute('SET CONSTRAINTS ALL IMMEDIATE')
+            cursor.execute('TRUNCATE tracker_auditentry')
+        assert not AuditEntry.objects.filter(pk=entry.pk).exists()
 
 
 def test_audit_history_follows_the_sequence_when_timestamps_match():

@@ -33,7 +33,7 @@ from tracker.exceptions import DeletedRecord, RecordNotDeleted, VersionConflict
 
 # Columns a caller cannot change through save(). delete()/restore() own
 # deleted_at. recorded_at is set by the server on insert and then frozen.
-# BabyProfile.household is frozen after insert; see BabyProfile.clean.
+# BabyProfile.household and Event.household are frozen after insert.
 _FROZEN_ON_UPDATE = frozenset(
     {
         'id',
@@ -580,12 +580,34 @@ class Event(AuditableModel):
         )
         if baby_household_id is None:
             raise ValidationError({'baby': 'Baby does not exist.'})
+        household_field = self._meta.get_field('household')
         household_id = self.household_id
         if household_id:
-            household_id = self._meta.get_field('household').to_python(household_id)
-        baby_household_id = self._meta.get_field('household').to_python(
-            baby_household_id
-        )
+            household_id = household_field.to_python(household_id)
+        baby_household_id = household_field.to_python(baby_household_id)
+        if not self._state.adding:
+            stored_household_id = (
+                Event.all_objects.filter(pk=self.pk)
+                .values_list('household_id', flat=True)
+                .first()
+            )
+            if stored_household_id is not None:
+                stored_household_id = household_field.to_python(stored_household_id)
+                if household_id and household_id != stored_household_id:
+                    raise ValidationError(
+                        {
+                            'household': (
+                                'Household cannot be changed after the event '
+                                'is created.'
+                            )
+                        }
+                    )
+                if baby_household_id != stored_household_id:
+                    raise ValidationError(
+                        {'baby': 'Baby belongs to a different household.'}
+                    )
+                self.household_id = stored_household_id
+                return
         if household_id and household_id != baby_household_id:
             raise ValidationError(
                 {'household': 'Baby belongs to a different household.'}
@@ -626,12 +648,46 @@ class Event(AuditableModel):
         if self._state.adding:
             baby_changed = True
         else:
-            current_baby_id = (
+            stored = (
                 Event.all_objects.filter(pk=self.pk)
-                .values_list('baby_id', flat=True)
+                .values('baby_id', 'household_id')
                 .first()
             )
-            baby_changed = current_baby_id != self.baby_id
+            household_field = self._meta.get_field('household')
+            stored_household_id = (
+                None
+                if stored is None
+                else household_field.to_python(stored['household_id'])
+            )
+            household_id = (
+                None
+                if not self.household_id
+                else household_field.to_python(self.household_id)
+            )
+            if (
+                stored_household_id is not None
+                and household_id is not None
+                and household_id != stored_household_id
+            ):
+                raise ValidationError(
+                    {
+                        'household': (
+                            'Household cannot be changed after the event is created.'
+                        )
+                    }
+                )
+            current_baby_id = None if stored is None else stored['baby_id']
+            baby_id = self._meta.get_field('baby').to_python(self.baby_id)
+            baby_changed = current_baby_id != baby_id
+            if (
+                baby_changed
+                and stored_household_id is not None
+                and household_field.to_python(baby['household_id'])
+                != stored_household_id
+            ):
+                raise ValidationError(
+                    {'baby': 'Baby belongs to a different household.'}
+                )
         if not baby_changed:
             return
         if baby['deleted_at'] is not None:
