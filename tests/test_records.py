@@ -287,6 +287,56 @@ def test_direct_writes_that_skip_audit_are_rejected():
     assert household.version == 1
 
 
+def test_failed_insert_can_be_retried():
+    user = CaregiverFactory()
+    household = Household(name='Synthetic household', timezone='UTC')
+    calls = {'count': 0}
+    real_record = AuditEntry.record
+
+    def fail_once(*args, **kwargs):
+        calls['count'] += 1
+        if calls['count'] == 1:
+            raise RuntimeError('audit write failed')
+        return real_record(*args, **kwargs)
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(AuditEntry, 'record', fail_once)
+    try:
+        with pytest.raises(RuntimeError, match='audit write failed'):
+            household.save(actor=user)
+        assert household._state.adding is True
+        assert not Household.all_objects.filter(name='Synthetic household').exists()
+        household.save(actor=user)
+    finally:
+        monkeypatch.undo()
+
+    household.refresh_from_db()
+    assert household._state.adding is False
+    assert Household.objects.filter(pk=household.pk).count() == 1
+    assert household.history().filter(action=AuditEntry.Action.CREATE).count() == 1
+
+
+def test_delete_and_restore_ignore_an_unsaved_baby_reassignment():
+    user = CaregiverFactory()
+    household = _household(user, timezone='UTC')
+    baby = _baby(user, household)
+    other = _baby(user, household, name='Synthetic other baby')
+    event = _event(user, baby, datetime(2026, 6, 15, 15, tzinfo=UTC))
+    other.delete(actor=user)
+
+    event.baby = other
+    event.delete(actor=user)
+    stored = Event.all_objects.get(pk=event.pk)
+    assert stored.deleted_at is not None
+    assert stored.baby_id == baby.pk
+
+    event.baby_id = other.pk
+    event.restore(actor=user)
+    stored = Event.objects.get(pk=event.pk)
+    assert stored.deleted_at is None
+    assert stored.baby_id == baby.pk
+
+
 def test_failed_audit_rolls_back_the_update():
     user = CaregiverFactory()
     household = _household(user, timezone='UTC')

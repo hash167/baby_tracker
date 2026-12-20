@@ -273,7 +273,7 @@ class AuditableModel(models.Model):
     def _prepare_for_write(self):
         return None
 
-    def _lock_parents_for_write(self):
+    def _lock_parents_for_write(self, persisted_baby_id=None):
         return None
 
     def _insert(self, actor):
@@ -286,10 +286,12 @@ class AuditableModel(models.Model):
         self.updated_at = now
         self._prepare_for_write()
         self.full_clean()
+        inserted = False
         try:
             with transaction.atomic():
                 self._lock_parents_for_write()
                 super().save(force_insert=True)
+                inserted = True
                 AuditEntry.record(
                     self,
                     actor=actor,
@@ -298,7 +300,18 @@ class AuditableModel(models.Model):
                 )
                 self.refresh_from_db()
         except IntegrityError as exc:
+            if inserted:
+                self._mark_unsaved()
             _raise_integrity(exc)
+        except Exception:
+            if inserted:
+                self._mark_unsaved()
+            raise
+
+    def _mark_unsaved(self):
+        # The INSERT rolled back, so a retry must take the insert path again.
+        self._state.adding = True
+        self._state.db = None
 
     def _update(self, actor, expected_version):
         model_label = type(self)._meta.label
@@ -347,7 +360,10 @@ class AuditableModel(models.Model):
                 assignments = build_assignments(current, expected_version, actor)
                 if assignments is None:
                     return
-                self._lock_parents_for_write()
+                if action == AuditEntry.Action.UPDATE:
+                    self._lock_parents_for_write(
+                        persisted_baby_id=getattr(current, 'baby_id', None)
+                    )
                 before = snapshot(current)
                 for attname, value in assignments.items():
                     setattr(current, attname, value)
@@ -490,7 +506,7 @@ class BabyProfile(AuditableModel):
                 }
             )
 
-    def _lock_parents_for_write(self):
+    def _lock_parents_for_write(self, persisted_baby_id=None):
         if not self._state.adding or not self.household_id:
             return
         locked = _share_lock(Household, self.household_id)
@@ -599,17 +615,11 @@ class Event(AuditableModel):
         if household_deleted:
             raise ValidationError({'household': 'Household is deleted.'})
 
-    def _lock_parents_for_write(self):
+    def _lock_parents_for_write(self, persisted_baby_id=None):
         if not self.baby_id:
             return
-        if not self._state.adding:
-            current_baby_id = (
-                Event.all_objects.filter(pk=self.pk)
-                .values_list('baby_id', flat=True)
-                .first()
-            )
-            if current_baby_id == self.baby_id:
-                return
+        if not self._state.adding and self.baby_id == persisted_baby_id:
+            return
         baby_household_id = (
             BabyProfile.all_objects.filter(pk=self.baby_id)
             .values_list('household_id', flat=True)
