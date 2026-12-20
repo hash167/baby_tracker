@@ -584,6 +584,26 @@ class Event(AuditableModel):
             )
         self.household_id = baby_household_id
 
+    def validate_constraints(self, exclude=None):
+        super().validate_constraints(exclude=exclude)
+        if not self.source_activity_id or not self.household_id:
+            return
+        reserved = Event.all_objects.filter(
+            household_id=self.household_id,
+            source_system=self.source_system,
+            source_activity_id=self.source_activity_id,
+        )
+        if self.pk:
+            reserved = reserved.exclude(pk=self.pk)
+        if reserved.exists():
+            raise ValidationError(
+                {
+                    'source_activity_id': (
+                        'This import reference is already used in the household.'
+                    )
+                }
+            )
+
     def clean(self):
         super().clean()
         if not self.baby_id:

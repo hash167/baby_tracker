@@ -104,8 +104,18 @@ def test_partial_indexes_and_version_checks_exist():
             [Event._meta.db_table],
         )
         event_triggers = {row[0] for row in cursor.fetchall()}
+        cursor.execute(
+            """
+            SELECT tgname
+            FROM pg_trigger
+            WHERE tgrelid = 'tracker_auditentry'::regclass
+              AND NOT tgisinternal
+            """
+        )
+        audit_triggers = {row[0] for row in cursor.fetchall()}
     assert 'baby_household_frozen' in triggers
     assert 'event_household_matches_baby' in event_triggers
+    assert 'auditentry_append_only' in audit_triggers
 
 
 def test_default_managers_hide_deleted_rows():

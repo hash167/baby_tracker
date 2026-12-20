@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 from django.core.exceptions import ValidationError
 from django.db import connection, transaction
-from django.db.utils import IntegrityError
+from django.db.utils import DatabaseError, IntegrityError
 from django.test.utils import CaptureQueriesContext
 
 from tests.factories import CaregiverFactory
@@ -418,10 +418,16 @@ def test_soft_deleted_import_reference_stays_reserved():
     event.delete(actor=user)
     duplicate = Event(
         baby=baby,
+        household_id=baby.household_id,
         occurred_at=datetime(2026, 6, 15, 16, tzinfo=UTC),
+        recorded_at=datetime(2026, 6, 15, 16, tzinfo=UTC),
         source_system='synthetic-source',
         source_activity_id='activity-kept',
+        created_by=user,
+        updated_by=user,
     )
+    with pytest.raises(ValidationError, match='import reference'):
+        duplicate.full_clean()
     with pytest.raises(ValidationError):
         duplicate.save(actor=user)
     assert Event.all_objects.filter(source_activity_id='activity-kept').count() == 1
@@ -700,6 +706,23 @@ def test_audit_entries_are_append_only():
     assert household.history().count() == 1
     assert AuditEntry._base_manager is AuditEntry.objects
 
+    with pytest.raises(DatabaseError):
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    'UPDATE tracker_auditentry SET action = %s WHERE id = %s',
+                    ['update', entry.pk],
+                )
+    with pytest.raises(DatabaseError):
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    'DELETE FROM tracker_auditentry WHERE id = %s',
+                    [entry.pk],
+                )
+    entry.refresh_from_db()
+    assert entry.action == AuditEntry.Action.CREATE
+
 
 def test_audit_history_follows_the_sequence_when_timestamps_match():
     user = CaregiverFactory()
@@ -717,19 +740,19 @@ def test_audit_history_follows_the_sequence_when_timestamps_match():
     ]
     assert [entry.seq for entry in entries] == sorted(entry.seq for entry in entries)
     same_time = entries[0].at
-    with connection.cursor() as cursor:
-        cursor.execute(
-            'UPDATE tracker_auditentry SET at = %s WHERE object_id = %s',
-            [same_time, str(household.pk)],
-        )
+    tied_entry = AuditEntry(
+        content_type=entries[0].content_type,
+        object_id=entries[0].object_id,
+        actor=user,
+        action=AuditEntry.Action.UPDATE,
+        at=same_time,
+        changes={},
+    )
+    tied_entry.save()
     tied = list(household.history())
-    assert [entry.action for entry in tied] == [
-        AuditEntry.Action.CREATE,
-        AuditEntry.Action.UPDATE,
-        AuditEntry.Action.DELETE,
-        AuditEntry.Action.RESTORE,
-    ]
-    assert [entry.seq for entry in tied] == [entry.seq for entry in entries]
+    assert tied[-1].pk == tied_entry.pk
+    assert tied[-1].seq > entries[-1].seq
+    assert [entry.seq for entry in tied] == sorted(entry.seq for entry in tied)
 
 
 def test_database_rejects_event_household_that_does_not_match_baby():
