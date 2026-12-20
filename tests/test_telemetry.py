@@ -652,18 +652,50 @@ def test_setup_failure_is_contained(monkeypatch):
 
 
 def test_setup_fails_closed_when_tracer_provider_already_installed(monkeypatch):
+    from opentelemetry import trace
+    from opentelemetry.instrumentation.django import DjangoInstrumentor
+    from opentelemetry.instrumentation.psycopg import PsycopgInstrumentor
+    from opentelemetry.instrumentation.urllib import URLLibInstrumentor
+    from opentelemetry.instrumentation.urllib3 import URLLib3Instrumentor
+
     import config.telemetry as telemetry
 
+    class ForeignProvider:
+        def __init__(self):
+            self.shutdown_calls = 0
+
+        def shutdown(self):
+            self.shutdown_calls += 1
+
+    foreign = ForeignProvider()
+    uninstrumented = []
+    live = trace.get_tracer_provider()
+
+    def record(name, fail=False):
+        def uninstrument(self):
+            uninstrumented.append(name)
+            if fail:
+                raise RuntimeError(f'{name} uninstrument failed')
+
+        return uninstrument
+
+    monkeypatch.setattr(DjangoInstrumentor, 'uninstrument', record('django', fail=True))
+    monkeypatch.setattr(PsycopgInstrumentor, 'uninstrument', record('psycopg'))
+    monkeypatch.setattr(URLLibInstrumentor, 'uninstrument', record('urllib'))
+    monkeypatch.setattr(URLLib3Instrumentor, 'uninstrument', record('urllib3'))
+    monkeypatch.setattr(trace, 'set_tracer_provider', lambda provider: None)
+    monkeypatch.setattr(trace, 'get_tracer_provider', lambda: foreign)
     monkeypatch.setattr(telemetry, '_configured', False)
-    called = {'instrument': False}
 
-    def mark_instrumented():
-        called['instrument'] = True
+    def fail_if_instrumented():
+        raise AssertionError('instrumented a foreign tracer provider')
 
-    monkeypatch.setattr(telemetry, '_instrument', mark_instrumented)
-    # Django setup already installed the process tracer provider.
+    monkeypatch.setattr(telemetry, '_instrument', fail_if_instrumented)
     assert telemetry.setup_telemetry() is False
-    assert called['instrument'] is False
+    assert uninstrumented == ['django', 'psycopg', 'urllib', 'urllib3']
+    assert foreign.shutdown_calls == 1
+    assert live is not foreign
+    assert getattr(live, '_shutdown', False) is False
 
 
 def test_healthz_span_is_a_fixed_route(client, exported_spans):

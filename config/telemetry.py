@@ -439,7 +439,10 @@ def _setup_telemetry() -> None:
     # set_tracer_provider is a no-op when a provider is already installed,
     # for example by opentelemetry-instrument. Instrumenting anyway would
     # export spans that never pass through SanitizingSpanExporter.
-    if trace.get_tracer_provider() is not provider:
+    current = trace.get_tracer_provider()
+    if current is not provider:
+        _stop_foreign_tracing(current)
+        _shutdown_provider(provider)
         raise RuntimeError('OpenTelemetry tracer provider was already installed')
     _instrument()
 
@@ -447,6 +450,44 @@ def _setup_telemetry() -> None:
 def _disable_content_capture() -> None:
     for key in _CAPTURE_ENV_VARS:
         os.environ.pop(key, None)
+
+
+def _stop_foreign_tracing(provider) -> None:
+    """Stop export from a provider this process did not install."""
+    _uninstrument()
+    _shutdown_provider(provider)
+
+
+def _uninstrument() -> None:
+    from opentelemetry.instrumentation.django import DjangoInstrumentor
+    from opentelemetry.instrumentation.psycopg import PsycopgInstrumentor
+    from opentelemetry.instrumentation.urllib import URLLibInstrumentor
+    from opentelemetry.instrumentation.urllib3 import URLLib3Instrumentor
+
+    for instrumentor in (
+        DjangoInstrumentor(),
+        PsycopgInstrumentor(),
+        URLLibInstrumentor(),
+        URLLib3Instrumentor(),
+    ):
+        try:
+            instrumentor.uninstrument()
+        except Exception:
+            logger.debug(
+                'could not uninstrument %s',
+                type(instrumentor).__name__,
+                exc_info=True,
+            )
+
+
+def _shutdown_provider(provider) -> None:
+    shutdown = getattr(provider, 'shutdown', None)
+    if not callable(shutdown):
+        return
+    try:
+        shutdown()
+    except Exception:
+        logger.debug('could not shut down tracer provider', exc_info=True)
 
 
 def _instrument() -> None:
