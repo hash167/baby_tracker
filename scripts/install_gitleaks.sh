@@ -29,13 +29,8 @@ case "${os}-${arch}" in
     ;;
 esac
 
-if command -v gitleaks >/dev/null 2>&1; then
-  current="$(gitleaks version 2>/dev/null || true)"
-  if [ "$current" = "$VERSION" ]; then
-    exit 0
-  fi
-fi
-
+# Always install the pinned release. A gitleaks already on PATH is not trusted
+# just because it prints the expected version.
 dest="${GITLEAKS_INSTALL_DIR:-${HOME}/.local/bin}"
 mkdir -p "$dest"
 tmp="$(mktemp -d)"

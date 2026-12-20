@@ -166,7 +166,7 @@ The lint, pytest, migrations, and Playwright names are the required status check
 
 ## Security scanning
 
-[`.github/dependabot.yml`](.github/dependabot.yml) asks Dependabot to update the uv lockfile, the Dockerfile, `docker-compose.yml`, and GitHub Actions weekly. [`.pre-commit-config.yaml`](.pre-commit-config.yaml) runs gitleaks on staged changes and blocks CSV exports outside `tests/fixtures/` plus database dumps (`.sql`, `.dump`, `.sqlite`, `.db`, and the compressed forms listed in [`scripts/forbid_data_files.py`](scripts/forbid_data_files.py)).
+[`.github/dependabot.yml`](.github/dependabot.yml) asks Dependabot to update the uv lockfile, the Dockerfile, `docker-compose.yml`, and GitHub Actions weekly. [`.pre-commit-config.yaml`](.pre-commit-config.yaml) runs the checksum-pinned gitleaks binary on staged changes and blocks CSV exports outside `tests/fixtures/` plus database dumps (`.sql`, `.dump`, `.backup`, `.sqlite`, `.db`, and the compressed forms listed in [`scripts/forbid_data_files.py`](scripts/forbid_data_files.py)). The pre-commit hook does not need Go. `scan_secrets.sh` is the full history and working-tree scan.
 
 ```bash
 ./scripts/audit_dependencies.sh
@@ -178,4 +178,4 @@ uvx pre-commit==4.7.0 install
 uvx pre-commit==4.7.0 run --all-files
 ```
 
-`scan_secrets.sh` installs gitleaks 8.30.1 after checking the published checksum, then scans every commit in the clone and the tracked plus non-ignored working-tree files. Gitignored paths such as `.env`, `.venv`, and `e2e/node_modules` are not part of that working-tree scan. Its summary prints the rule, path, and commit. It does not print secret values. Pinned versions: pip-audit 2.10.1, Bandit 1.9.4, gitleaks 8.30.1, pre-commit 4.7.0.
+`scan_secrets.sh` installs gitleaks 8.30.1 after checking the published checksum, then scans every commit in the clone and the tracked plus non-ignored working-tree files. A gitleaks already on `PATH` is not trusted unless that install step has verified the release checksum. Gitignored paths such as `.env`, `.venv`, and `e2e/node_modules` are not part of that working-tree scan. Its summary prints the rule, path, and commit. It does not print secret values. Pinned versions: pip-audit 2.10.1, Bandit 1.9.4, gitleaks 8.30.1, pre-commit 4.7.0.

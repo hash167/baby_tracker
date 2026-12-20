@@ -37,6 +37,13 @@ media/
 *.sql.bz2
 *.sql.xz
 *.dump
+*.dump.gz
+*.dump.bz2
+*.dump.xz
+*.backup
+*.backup.gz
+*.backup.bz2
+*.backup.xz
 *.pgdump
 *.pgsql
 *.psql

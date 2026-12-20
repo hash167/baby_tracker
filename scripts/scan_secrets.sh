@@ -9,11 +9,13 @@ root="$(cd "${here}/.." && pwd)"
 if [ "${1:-}" != "" ]; then
   root="$(cd "$1" && pwd)"
 fi
-export PATH="${HOME}/.local/bin:${PATH}"
-
-if ! command -v gitleaks >/dev/null 2>&1 || [ "$(gitleaks version 2>/dev/null || true)" != "8.30.1" ]; then
-  "${here}/install_gitleaks.sh"
-  export PATH="${HOME}/.local/bin:${PATH}"
+# Install the checksum-pinned binary and invoke that path. Do not trust a
+# gitleaks that merely happens to be on PATH.
+"${here}/install_gitleaks.sh" >/dev/null
+gitleaks_bin="${GITLEAKS_INSTALL_DIR:-${HOME}/.local/bin}/gitleaks"
+if [ ! -x "$gitleaks_bin" ]; then
+  echo "pinned gitleaks was not installed at ${gitleaks_bin}" >&2
+  exit 2
 fi
 
 hist="$(mktemp)"
@@ -49,7 +51,7 @@ PY
 set +e
 # No --log-opts: gitleaks' default is `git log -p --full-history --all`,
 # which walks every commit in the clone. A custom log opt replaces that.
-gitleaks detect \
+"$gitleaks_bin" detect \
   --source "$root" \
   --redact \
   --report-format json \
@@ -57,7 +59,7 @@ gitleaks detect \
   --exit-code 1 \
   >/dev/null 2>&1
 hist_status=$?
-gitleaks detect \
+"$gitleaks_bin" detect \
   --source "$scan_dir" \
   --no-git \
   --redact \

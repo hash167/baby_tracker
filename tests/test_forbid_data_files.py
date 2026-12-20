@@ -33,6 +33,8 @@ import forbid_data_files  # noqa: E402
         ('tests/fixtures/backup.sql', 'database dump'),
         ('backups/baby.sql.gz', 'database dump'),
         ('db/app.dump', 'database dump'),
+        ('db/app.backup', 'database dump'),
+        ('db/app.backup.gz', 'database dump'),
         ('db/app.sqlite3', 'database dump'),
         ('local/app.db', 'database dump'),
     ],
