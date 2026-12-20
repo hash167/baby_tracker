@@ -578,6 +578,42 @@ def test_soft_deleted_parent_is_rejected_for_new_rows_and_parent_changes():
     assert event.baby_id == baby.pk
 
 
+def test_audit_entries_are_append_only():
+    user = CaregiverFactory()
+    household = _household(user, timezone='UTC')
+    entry = household.history().get()
+    entry.action = AuditEntry.Action.UPDATE
+    with pytest.raises(RuntimeError, match='append-only'):
+        entry.save()
+    with pytest.raises(RuntimeError, match='append-only'):
+        entry.delete()
+    with pytest.raises(RuntimeError, match='append-only'):
+        AuditEntry.objects.filter(pk=entry.pk).update(action=AuditEntry.Action.DELETE)
+    with pytest.raises(RuntimeError, match='append-only'):
+        AuditEntry.objects.filter(pk=entry.pk).delete()
+    entry.refresh_from_db()
+    assert entry.action == AuditEntry.Action.CREATE
+    assert household.history().count() == 1
+
+
+def test_database_rejects_event_household_that_does_not_match_baby():
+    user = CaregiverFactory()
+    household = _household(user, timezone='UTC')
+    other = _household(user, timezone='UTC', name='Other synthetic household')
+    baby = _baby(user, household)
+    event = _event(user, baby, datetime(2026, 6, 15, 15, tzinfo=UTC))
+    table = Event._meta.db_table
+    with pytest.raises(IntegrityError):
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f'UPDATE {table} SET household_id = %s WHERE id = %s',
+                    [other.pk, event.pk],
+                )
+    event.refresh_from_db()
+    assert event.household_id == household.pk
+
+
 def test_existing_rows_stay_editable_after_parent_soft_delete():
     user = CaregiverFactory()
     household = _household(user, timezone='UTC')

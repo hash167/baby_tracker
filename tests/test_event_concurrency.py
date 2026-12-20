@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from django.core.exceptions import ValidationError
 from django.db import connection, connections, transaction
 from django.db.utils import OperationalError
 
@@ -75,6 +77,53 @@ def test_second_transaction_cannot_write_a_locked_stale_version():
         assert occurred_at == datetime(2026, 6, 15, 15, 5, tzinfo=UTC)
     finally:
         other.close()
+
+
+def test_baby_insert_loses_to_a_concurrent_household_delete():
+    actor = CaregiverFactory()
+    household = Household(name='Synthetic household', timezone='UTC')
+    household.save(actor=actor)
+    locked = threading.Event()
+    attempting = threading.Event()
+    outcome = {}
+
+    def hold_and_delete():
+        try:
+            with transaction.atomic():
+                Household.all_objects.select_for_update().get(pk=household.pk)
+                locked.set()
+                assert attempting.wait(timeout=10)
+                time.sleep(0.2)
+                row = Household.all_objects.get(pk=household.pk)
+                row.delete(actor=actor)
+        finally:
+            connections.close_all()
+
+    def insert_baby():
+        try:
+            assert locked.wait(timeout=10)
+            baby = BabyProfile(household_id=household.pk, name='Synthetic baby')
+            attempting.set()
+            try:
+                baby.save(actor=actor)
+                outcome['result'] = 'saved'
+            except ValidationError:
+                outcome['result'] = 'rejected'
+        finally:
+            connections.close_all()
+
+    holder = threading.Thread(target=hold_and_delete)
+    inserter = threading.Thread(target=insert_baby)
+    holder.start()
+    inserter.start()
+    holder.join(timeout=30)
+    inserter.join(timeout=30)
+
+    assert not holder.is_alive()
+    assert not inserter.is_alive()
+    assert outcome['result'] == 'rejected'
+    assert BabyProfile.all_objects.filter(household_id=household.pk).count() == 0
+    assert Household.all_objects.get(pk=household.pk).deleted_at is not None
 
 
 def test_two_concurrent_updates_let_one_writer_win():

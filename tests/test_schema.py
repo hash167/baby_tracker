@@ -94,7 +94,18 @@ def test_partial_indexes_and_version_checks_exist():
             [BabyProfile._meta.db_table],
         )
         triggers = {row[0] for row in cursor.fetchall()}
+        cursor.execute(
+            """
+            SELECT tgname
+            FROM pg_trigger
+            WHERE tgrelid = %s::regclass
+              AND NOT tgisinternal
+            """,
+            [Event._meta.db_table],
+        )
+        event_triggers = {row[0] for row in cursor.fetchall()}
     assert 'baby_household_frozen' in triggers
+    assert 'event_household_matches_baby' in event_triggers
 
 
 def test_default_managers_hide_deleted_rows():

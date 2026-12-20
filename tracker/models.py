@@ -52,6 +52,23 @@ def _require_actor(actor):
         raise TypeError('actor must be a saved user')
 
 
+def _unique_violation(exc: IntegrityError) -> bool:
+    """True only for PostgreSQL unique_violation (SQLSTATE 23505)."""
+    cause = exc.__cause__
+    sqlstate = getattr(cause, 'sqlstate', None)
+    if sqlstate is None:
+        sqlstate = getattr(getattr(cause, 'diag', None), 'sqlstate', None)
+    return sqlstate == '23505'
+
+
+def _raise_integrity(exc: IntegrityError):
+    if _unique_violation(exc):
+        raise ValidationError(
+            {'__all__': 'This record conflicts with an existing one.'}
+        ) from exc
+    raise
+
+
 def validate_aware_datetime(value):
     if value is None:
         return
@@ -216,6 +233,9 @@ class AuditableModel(models.Model):
     def _prepare_for_write(self):
         return None
 
+    def _lock_parents_for_write(self):
+        return None
+
     def _insert(self, actor):
         now = dj_timezone.now()
         self.created_by = actor
@@ -228,6 +248,7 @@ class AuditableModel(models.Model):
         self.full_clean()
         try:
             with transaction.atomic():
+                self._lock_parents_for_write()
                 super().save(force_insert=True)
                 AuditEntry.record(
                     self,
@@ -237,9 +258,7 @@ class AuditableModel(models.Model):
                 )
                 self.refresh_from_db()
         except IntegrityError as exc:
-            raise ValidationError(
-                {'__all__': 'This record conflicts with an existing one.'}
-            ) from exc
+            _raise_integrity(exc)
 
     def _update(self, actor, expected_version):
         model_label = type(self)._meta.label
@@ -288,6 +307,7 @@ class AuditableModel(models.Model):
                 assignments = build_assignments(current, expected_version, actor)
                 if assignments is None:
                     return
+                self._lock_parents_for_write()
                 before = snapshot(current)
                 for attname, value in assignments.items():
                     setattr(current, attname, value)
@@ -323,9 +343,7 @@ class AuditableModel(models.Model):
                 )
                 self.refresh_from_db()
         except IntegrityError as exc:
-            raise ValidationError(
-                {'__all__': 'This record conflicts with an existing one.'}
-            ) from exc
+            _raise_integrity(exc)
 
     def _lock_current(self, expected_version):
         model = type(self)
@@ -428,6 +446,19 @@ class BabyProfile(AuditableModel):
                 }
             )
 
+    def _lock_parents_for_write(self):
+        if not self._state.adding or not self.household_id:
+            return
+        household = (
+            Household.all_objects.select_for_update()
+            .filter(pk=self.household_id)
+            .first()
+        )
+        if household is None:
+            raise ValidationError({'household': 'Household does not exist.'})
+        if household.deleted_at is not None:
+            raise ValidationError({'household': 'Household is deleted.'})
+
 
 class Event(AuditableModel):
     """Shared timeline event. Instants are UTC. `recorded_at` is server-set."""
@@ -526,6 +557,44 @@ class Event(AuditableModel):
         if household_deleted:
             raise ValidationError({'household': 'Household is deleted.'})
 
+    def _lock_parents_for_write(self):
+        if not self.baby_id:
+            return
+        baby_household_id = (
+            BabyProfile.all_objects.filter(pk=self.baby_id)
+            .values_list('household_id', flat=True)
+            .first()
+        )
+        if baby_household_id is None:
+            raise ValidationError({'baby': 'Baby does not exist.'})
+        # Lock the household before the baby so this order matches household
+        # deletes and cannot deadlock with a baby delete.
+        household = (
+            Household.all_objects.select_for_update()
+            .filter(pk=baby_household_id)
+            .first()
+        )
+        baby = (
+            BabyProfile.all_objects.select_for_update().filter(pk=self.baby_id).first()
+        )
+        if baby is None or baby.household_id != baby_household_id:
+            raise ValidationError({'baby': 'Baby does not exist.'})
+        if self._state.adding:
+            baby_changed = True
+        else:
+            current_baby_id = (
+                Event.all_objects.filter(pk=self.pk)
+                .values_list('baby_id', flat=True)
+                .first()
+            )
+            baby_changed = current_baby_id != self.baby_id
+        if not baby_changed:
+            return
+        if baby.deleted_at is not None:
+            raise ValidationError({'baby': 'Baby is deleted.'})
+        if household is None or household.deleted_at is not None:
+            raise ValidationError({'household': 'Household is deleted.'})
+
 
 class AuditEntryQuerySet(models.QuerySet):
     def for_record(self, record):
@@ -533,6 +602,12 @@ class AuditEntryQuerySet(models.QuerySet):
             content_type=ContentType.objects.get_for_model(type(record)),
             object_id=str(record.pk),
         ).order_by('at', 'pk')
+
+    def update(self, **kwargs):
+        raise RuntimeError('Audit entries are append-only.')
+
+    def delete(self):
+        raise RuntimeError('Audit entries are append-only.')
 
 
 class AuditEntry(models.Model):
@@ -562,6 +637,14 @@ class AuditEntry(models.Model):
     changes = models.JSONField()
 
     objects = AuditEntryQuerySet.as_manager()
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise RuntimeError('Audit entries are append-only.')
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise RuntimeError('Audit entries are append-only.')
 
     class Meta:
         indexes = [
