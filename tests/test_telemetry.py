@@ -629,5 +629,117 @@ def test_healthz_span_is_a_fixed_route(client, exported_spans):
     assert len(health) == 1
     assert health[0].name == 'GET /healthz'
     assert health[0].attributes['http.response.status_code'] == 200
-    assert health[0].attributes['app.role'] == 'anonymous'
+    assert 'app.role' not in health[0].attributes
     assert health[0].attributes['app.outcome'] == 'success'
+
+
+@pytest.mark.django_db
+def test_healthz_telemetry_does_not_query_session_or_user(client):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    with CaptureQueriesContext(connection) as captured:
+        response = client.get('/healthz')
+    assert response.status_code == 200
+    assert captured.captured_queries == []
+
+
+@pytest.mark.django_db
+def test_unread_user_does_not_load_session(client, exported_spans):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    with override_settings(ROOT_URLCONF='tests.telemetry_urls'):
+        with CaptureQueriesContext(connection) as captured:
+            response = client.get('/quiet/')
+    assert response.status_code == 200
+    sql = ' '.join(query['sql'] for query in captured.captured_queries).lower()
+    assert 'django_session' not in sql
+    assert 'auth_user' not in sql
+    spans = exported_spans.get_finished_spans()
+    quiet = [span for span in spans if span.attributes.get('http.route') == '/quiet/']
+    assert len(quiet) == 1
+    assert 'app.role' not in quiet[0].attributes
+
+
+@pytest.mark.django_db
+def test_role_is_recorded_after_view_reads_user(client, exported_spans):
+    with override_settings(ROOT_URLCONF='tests.telemetry_urls'):
+        response = client.get('/cached-user/')
+    assert response.status_code == 200
+    spans = exported_spans.get_finished_spans()
+    matched = [
+        span for span in spans if span.attributes.get('http.route') == '/cached-user/'
+    ]
+    assert len(matched) == 1
+    assert matched[0].attributes['app.role'] == 'anonymous'
+
+
+def test_password_change_route_is_exported(exported_spans):
+    from opentelemetry.sdk.trace import ReadableSpan
+    from opentelemetry.trace import SpanKind
+
+    from config.telemetry import SanitizingSpanExporter
+
+    memory = InMemorySpanExporter()
+    exporter = SanitizingSpanExporter(memory)
+    span = ReadableSpan(
+        name='GET /admin/password_change/',
+        attributes={
+            'http.request.method': 'GET',
+            'http.response.status_code': 200,
+            'http.route': '/admin/password_change/',
+        },
+        kind=SpanKind.SERVER,
+        resource=safe_resource(),
+        start_time=1,
+        end_time=2,
+    )
+    exporter.export([span])
+    finished = memory.get_finished_spans()
+    assert len(finished) == 1
+    assert finished[0].name == 'GET /admin/password_change/'
+    assert finished[0].attributes['http.route'] == '/admin/password_change/'
+
+
+def test_unique_violation_error_type_is_kept():
+    import psycopg
+
+    provider = TracerProvider(resource=safe_resource())
+    memory = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(SanitizingSpanExporter(memory)))
+    tracer = provider.get_tracer('telemetry-test')
+    with tracer.start_as_current_span('db') as span:
+        span.record_exception(psycopg.errors.UniqueViolation('duplicate'))
+    finished = memory.get_finished_spans()
+    assert len(finished) == 1
+    assert finished[0].attributes.get('error.type') == 'UniqueViolation'
+    assert finished[0].events[0].attributes.get('exception.type') == 'UniqueViolation'
+    blob = _span_text(finished)
+    assert 'duplicate' not in blob
+    provider.shutdown()
+
+
+def test_export_clears_context_and_parent_tracestate():
+    from opentelemetry.sdk.trace import ReadableSpan
+
+    state = TraceState([('vendor', NOTE)])
+    context = SpanContext(1, 2, False, trace_state=state)
+    parent = SpanContext(1, 3, False, trace_state=state)
+    span = ReadableSpan(
+        name='GET',
+        context=context,
+        parent=parent,
+        resource=safe_resource(),
+        start_time=1,
+        end_time=2,
+    )
+    memory = InMemorySpanExporter()
+    SanitizingSpanExporter(memory).export([span])
+    finished = memory.get_finished_spans()
+    assert len(finished) == 1
+    assert len(finished[0].context.trace_state) == 0
+    assert len(finished[0].parent.trace_state) == 0
+    assert NOTE not in _span_text(finished)
+    # The exporter builds a new span; the input object is left unchanged.
+    assert len(span.context.trace_state) == 1

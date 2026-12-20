@@ -294,14 +294,14 @@ class SanitizingSpanExporter(SpanExporter):
         safe: list[ReadableSpan] = []
         for span in spans:
             try:
-                redact_span(span)
+                clean = build_sanitized_span(span)
             except Exception:
                 logger.warning('span redaction failed; span dropped')
                 continue
-            if _span_still_unsafe(span):
+            if _span_still_unsafe(clean):
                 logger.warning('span failed the privacy check; span dropped')
                 continue
-            safe.append(span)
+            safe.append(clean)
         if not safe:
             return SpanExportResult.SUCCESS
         try:
@@ -331,7 +331,24 @@ class SanitizingSpanExporter(SpanExporter):
 
 
 def redact_span(span: ReadableSpan) -> None:
-    """Replace span fields with the allowlist. Idempotent."""
+    """Copy a sanitized span onto ``span`` for later processors.
+
+    Export does not depend on this mutation. The exporter builds a new
+    ``ReadableSpan`` from the public span API.
+    """
+    clean = build_sanitized_span(span)
+    span._name = clean.name
+    span._attributes = dict(clean.attributes)
+    span._events = tuple(clean.events)
+    span._links = tuple(clean.links)
+    span._status = clean.status
+    span._resource = clean.resource
+    span._context = clean.context
+    span._parent = clean.parent
+
+
+def build_sanitized_span(span: ReadableSpan) -> ReadableSpan:
+    """Return a new span that contains only allowlisted telemetry."""
     original = dict(span.attributes or {})
     scope = _scope_name(span)
     is_db = _is_db_span(original, scope)
@@ -361,22 +378,31 @@ def redact_span(span: ReadableSpan) -> None:
             attributes['error.type'] = error_class
 
     if is_db:
-        span._name = attributes.get('db.operation', 'postgresql')
+        name = attributes.get('db.operation', 'postgresql')
     elif (is_server or is_client_http) and method:
-        span._name = f'{method} {route}' if route else method
+        name = f'{method} {route}' if route else method
     elif not _name_is_safe(span.name):
-        span._name = 'span'
+        name = 'span'
+    else:
+        name = span.name
 
-    span._attributes = attributes
-    span._events = _redact_events(span.events)
-    span._links = _redact_links(span.links)
     code = span.status.status_code if span.status is not None else StatusCode.UNSET
-    span._status = Status(code)
-    span._resource = _resource_from(span.resource)
-    if span.context is not None:
-        span._context = _clean_context(span.context)
-    if span.parent is not None:
-        span._parent = _clean_context(span.parent)
+    context = _clean_context(span.context) if span.context is not None else None
+    parent = _clean_context(span.parent) if span.parent is not None else None
+    return ReadableSpan(
+        name=name,
+        context=context,
+        parent=parent,
+        resource=_resource_from(span.resource),
+        attributes=attributes,
+        events=_redact_events(span.events),
+        links=_redact_links(span.links),
+        kind=span.kind,
+        status=Status(code),
+        start_time=span.start_time,
+        end_time=span.end_time,
+        instrumentation_scope=span.instrumentation_scope,
+    )
 
 
 def _setup_telemetry() -> None:
@@ -454,6 +480,8 @@ def _django_response_hook(span, request, response) -> None:
         if outcome and span.attributes.get('app.outcome') not in OUTCOMES:
             span.set_attribute('app.outcome', outcome)
         if span.attributes.get('app.role') not in ROLES:
+            # request.user is lazy. Reading it loads the session and user row
+            # even when the view never touched authentication.
             role = _role_from_request(request)
             if role:
                 span.set_attribute('app.role', role)
@@ -508,7 +536,15 @@ def _route_for_request(request) -> str | None:
 
 
 def _role_from_request(request) -> str | None:
-    user = getattr(request, 'user', None)
+    """Return a role only if the view already evaluated ``request.user``.
+
+    ``_cached_user`` is set by Django after that evaluation. Touching
+    ``request.user`` here would query the session on requests that never
+    needed it, including ``/healthz``.
+    """
+    if not hasattr(request, '_cached_user'):
+        return None
+    user = request._cached_user
     if user is None or not getattr(user, 'is_authenticated', False):
         return 'anonymous'
     raw = getattr(user, 'role', None)
@@ -752,6 +788,7 @@ def _load_error_classes() -> frozenset[str]:
         'django.db.utils',
         'django.http',
         'psycopg',
+        'psycopg.errors',
         'urllib.error',
         'http.client',
     ):
@@ -873,6 +910,8 @@ def _wipe_span(span: ReadableSpan) -> None:
     span._resource = safe_resource()
     if span.context is not None:
         span._context = _clean_context(span.context)
+    if span.parent is not None:
+        span._parent = _clean_context(span.parent)
 
 
 def _span_still_unsafe(span: ReadableSpan) -> bool:
@@ -893,11 +932,20 @@ def _span_still_unsafe(span: ReadableSpan) -> bool:
                 return True
         if span.status is not None and span.status.description:
             return True
+        for context in (span.context, span.parent):
+            state = getattr(context, 'trace_state', None)
+            if state is not None and len(state) > 0:
+                return True
         if span.resource is not None:
             values.extend(_strings(span.resource.attributes))
             if not set(span.resource.attributes).issubset(_RESOURCE_KEYS):
                 return True
+        route = (span.attributes or {}).get('http.route')
+        known_route = isinstance(route, str) and route in known_django_route_templates()
         for text in values:
+            # A URLconf route may contain "password", as /admin/password_change/.
+            if known_route and text == route:
+                continue
             if any(char.isspace() for char in text):
                 return True
             if any(char in text for char in _LEAK_CHARS):

@@ -7,6 +7,18 @@ from django.urls import path
 from config.telemetry import record_functional_attributes
 
 
+def quiet_view(request):
+    # Intentionally does not read request.user.
+    return HttpResponse('ok')
+
+
+def cached_user_view(request):
+    # Evaluating request.user is what makes the role available to telemetry.
+    # Attribute access evaluates the lazy user and sets request._cached_user.
+    _ = request.user.is_authenticated
+    return HttpResponse('ok')
+
+
 def sensitive_event(request, event_id):
     # The id is part of the route. It must not be copied onto the span.
     del event_id
@@ -45,4 +57,6 @@ def sensitive_event(request, event_id):
 
 urlpatterns = [
     path('events/<int:event_id>/', sensitive_event),
+    path('quiet/', quiet_view),
+    path('cached-user/', cached_user_view),
 ]
