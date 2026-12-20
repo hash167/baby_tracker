@@ -89,7 +89,8 @@ def login_view(request):
         identifier = (request.POST.get('username') or '').strip()
         password = request.POST.get('password') or ''
         ip = client_ip(request)
-        subject = login_subject(identifier)
+        account = user_for_login(identifier)
+        subject = login_subject(identifier, account)
         with transaction.atomic():
             blocked = lock_login_attempt(subject, ip)
             if blocked:

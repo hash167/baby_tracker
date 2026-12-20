@@ -51,12 +51,13 @@ def client_ip(request) -> str:
 
 
 def subject_hash(value: str) -> str:
-    normalized = (value or '').strip().lower().encode()
-    return hashlib.sha256(normalized).hexdigest()
+    return hashlib.sha256((value or '').encode()).hexdigest()
 
 
-def _pair_digest(username: str, ip: str) -> str:
-    return subject_hash(f'user:{(username or "").strip().lower()}|ip:{ip}')
+def _pair_digest(subject: str, ip: str) -> str:
+    # Keep the subject case. Unresolved identifiers must not fold together,
+    # and user:{pk} must not collide with an id: key.
+    return subject_hash(f'{subject or ""}|ip:{(ip or "").strip().lower()}')
 
 
 def _ip_digest(ip: str) -> str:
@@ -145,12 +146,13 @@ def clear_login_failures(username: str, ip: str) -> None:
     LoginThrottle.objects.filter(subject_hash=_pair_digest(username, ip)).delete()
 
 
-def login_subject(identifier: str) -> str:
-    """Throttle key. Prefer the account username when the identifier matches."""
-    user = user_for_login(identifier)
+def login_subject(identifier: str, user=None) -> str:
+    """Throttle key. One bucket per resolved account; unresolved ids keep case."""
+    if user is None:
+        user = user_for_login(identifier)
     if user is not None:
-        return user.username.strip().lower()
-    return (identifier or '').strip().lower()
+        return f'user:{user.pk}'
+    return f'id:{(identifier or "").strip()}'
 
 
 def user_for_login(identifier: str):
@@ -271,7 +273,9 @@ def create_invitation(*, actor, household, email, role, now=None):
     except ValidationError as exc:
         raise ValidationError({'email': 'Enter a valid email address.'}) from exc
     user_model = get_user_model()
-    if user_model.objects.filter(email__iexact=email).exists():
+    if user_model.objects.filter(
+        Q(email__iexact=email) | Q(username__iexact=email)
+    ).exists():
         raise ValidationError({'email': 'An account with this email already exists.'})
     now = now or timezone.now()
     close_expired_invitations(actor=actor, household=household, now=now)
@@ -341,7 +345,9 @@ def username_for_email(email: str) -> str:
     )
     candidate = base
     suffix = 1
-    while user_model.objects.filter(username=candidate).exists():
+    while user_model.objects.filter(
+        Q(username=candidate) | Q(email__iexact=candidate)
+    ).exists():
         suffix += 1
         candidate = f'{base}-{suffix}'
     return candidate

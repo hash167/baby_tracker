@@ -91,6 +91,13 @@ def _admin_user(values):
         email_owners = email_owners.exclude(pk=existing.pk)
     if email_owners.exists():
         raise CommandError('That bootstrap username matches another account email.')
+    username_owners = user_model.objects.filter(
+        username__iexact=values['BOOTSTRAP_ADMIN_EMAIL']
+    )
+    if existing is not None:
+        username_owners = username_owners.exclude(pk=existing.pk)
+    if username_owners.exists():
+        raise CommandError('That bootstrap email matches another account username.')
     if existing is not None:
         email_matches = (
             existing.email.lower() == values['BOOTSTRAP_ADMIN_EMAIL'].lower()

@@ -19,7 +19,7 @@ from tests.helpers import add_member, login, make_household
 from tests.test_bootstrap import _set_env
 from tracker.access import create_invitation, record_login_failure
 from tracker.days import zone_or_utc
-from tracker.extra_models import Invitation, Role
+from tracker.extra_models import AccountControl, Invitation, Membership, Role
 from tracker.models import Household
 
 pytestmark = pytest.mark.django_db
@@ -38,16 +38,24 @@ def test_bootstrap_rejects_a_mismatched_existing_admin(monkeypatch):
     assert Household.objects.count() == 0
 
 
-def test_username_case_variants_share_one_lockout():
+def test_username_case_variants_do_not_share_one_lockout():
     household, _baby, actor = make_household()
-    user, _membership = add_member(
-        household, Role.PARENT, actor=actor, username='SynthCase'
-    )
+    user = CaregiverFactory(username='SynthCase', email='synth-case@example.com')
+    other = CaregiverFactory(username='synthcase', email='synth-case-lower@example.com')
+    for member in (user, other):
+        membership = Membership(
+            household=household,
+            user=member,
+            role=Role.PARENT,
+            is_active=True,
+        )
+        membership.save(actor=actor)
+        AccountControl.objects.get_or_create(user=member)
     client = Client(REMOTE_ADDR='203.0.113.80')
-    for variant in ('SynthCase', 'synthcase', 'SYNTHCASE', 'SynthCase', 'synthcase'):
+    for _attempt in range(5):
         response = client.post(
             '/login/',
-            {'username': variant, 'password': 'wrong-synthetic'},  # nosec B105
+            {'username': user.username, 'password': 'wrong-synthetic'},  # nosec B105
         )
         assert response.status_code == 400
     locked = client.post(
@@ -57,9 +65,9 @@ def test_username_case_variants_share_one_lockout():
     assert locked.status_code == 429
     other_case = Client(REMOTE_ADDR='203.0.113.80').post(
         '/login/',
-        {'username': 'SYNTHCASE', 'password': SYNTHETIC_PASSWORD},
+        {'username': other.username, 'password': SYNTHETIC_PASSWORD},
     )
-    assert other_case.status_code == 429
+    assert other_case.status_code == 302
 
 
 def test_successful_login_does_not_use_an_ip_wide_throttle():
