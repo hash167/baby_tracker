@@ -119,6 +119,28 @@ def test_partial_indexes_and_version_checks_exist():
     assert 'auditentry_append_only' in audit_triggers
     assert 'auditentry_append_only_truncate' in audit_triggers
 
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT prosecdef
+            FROM pg_proc
+            WHERE proname = 'tracker_truncate_auditentry'
+            """
+        )
+        row = cursor.fetchone()
+        cursor.execute(
+            """
+            SELECT COUNT(*)
+            FROM pg_constraint
+            WHERE conrelid = 'tracker_auditentry'::regclass
+              AND contype = 'f'
+              AND pg_get_constraintdef(oid) LIKE '%actor_id%'
+            """
+        )
+        actor_fks = cursor.fetchone()[0]
+    assert row is not None and row[0] is True
+    assert actor_fks == 0
+
 
 def test_default_managers_hide_deleted_rows():
     # Touch the database so the model registry is fully loaded under pytest-django.

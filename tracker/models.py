@@ -53,6 +53,23 @@ def _require_actor(actor):
         raise TypeError('actor must be a saved user')
 
 
+def set_null_actor(collector, field, sub_objs, using):
+    """Clear created_by/updated_by when a user is deleted.
+
+    Django's SET_NULL path calls queryset.update(), which auditable managers
+    reject. Use the base UPDATE so account removal does not rewrite history.
+    """
+    if isinstance(sub_objs, models.QuerySet):
+        pk_filter = {'pk__in': sub_objs.values('pk')}
+    else:
+        pk_filter = {'pk__in': [obj.pk for obj in sub_objs]}
+    queryset = models.QuerySet(model=field.model, using=using).filter(**pk_filter)
+    models.QuerySet.update(queryset, **{field.attname: None})
+
+
+set_null_actor.lazy_sub_objs = True
+
+
 def _unique_violation(exc: IntegrityError) -> bool:
     """True only for PostgreSQL unique_violation (SQLSTATE 23505)."""
     cause = exc.__cause__
@@ -192,13 +209,17 @@ class AuditableModel(models.Model):
     deleted_at = models.DateTimeField(null=True, blank=True, editable=False)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
-        on_delete=models.PROTECT,
+        on_delete=set_null_actor,
+        null=True,
+        blank=True,
         related_name='+',
         editable=False,
     )
     updated_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
-        on_delete=models.PROTECT,
+        on_delete=set_null_actor,
+        null=True,
+        blank=True,
         related_name='+',
         editable=False,
     )
@@ -790,10 +811,15 @@ class AuditEntry(models.Model):
     content_type = models.ForeignKey(ContentType, on_delete=models.PROTECT)
     object_id = models.CharField(max_length=36)
     content_object = GenericForeignKey('content_type', 'object_id')
+    # No database FK: deleting a user must not UPDATE or block on this
+    # append-only table. actor_id stays as the original user id.
     actor = models.ForeignKey(
         settings.AUTH_USER_MODEL,
-        on_delete=models.PROTECT,
-        related_name='audit_entries',
+        on_delete=models.DO_NOTHING,
+        db_constraint=False,
+        null=True,
+        blank=True,
+        related_name='+',
     )
     action = models.CharField(max_length=16, choices=Action.choices)
     at = models.DateTimeField(default=dj_timezone.now)
@@ -802,9 +828,16 @@ class AuditEntry(models.Model):
 
     objects = AuditEntryManager()
 
+    def clean(self):
+        super().clean()
+        if self._state.adding and self.actor_id is None:
+            raise ValidationError({'actor': 'Actor is required.'})
+
     def save(self, *args, **kwargs):
         if not self._state.adding:
             raise RuntimeError('Audit entries are append-only.')
+        if self.actor_id is None:
+            raise ValidationError({'actor': 'Actor is required.'})
         if self.seq is None:
             with connection.cursor() as cursor:
                 cursor.execute("SELECT nextval('tracker_auditentry_seq')")
@@ -836,6 +869,7 @@ class AuditEntry(models.Model):
     @classmethod
     def record(cls, record, *, actor, action, changes):
         # Insert the payload. Do not log `changes`.
+        _require_actor(actor)
         return cls.objects.create(
             content_type=ContentType.objects.get_for_model(type(record)),
             object_id=str(record.pk),

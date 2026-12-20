@@ -72,7 +72,7 @@ uv run python manage.py runserver
 
 `migrate` applies Django's built-in tables and the tracker tables for households, baby profiles, shared events, and audit history.
 
-Audit rows cannot be updated or deleted. `TRUNCATE tracker_auditentry` is also rejected unless the current transaction opts in with [`allow_audit_truncate()`](tracker/db.py). Django `flush` and other full database resets must run inside that helper. The helper restores the previous setting when it exits, and `UPDATE` / `DELETE` stay blocked even then.
+Audit rows cannot be updated or deleted. Direct `TRUNCATE tracker_auditentry` is always rejected. Django `flush` uses `SECURITY DEFINER` maintenance functions so the reset can clear audit history; those functions are not executable by `PUBLIC`. `UPDATE` / `DELETE` stay blocked. Deleting a user sets `created_by` and `updated_by` to null and leaves each audit row's original `actor_id` in place.
 
 `psycopg` loads the system `libpq` shared library (there is no usable `psycopg-binary` wheel for Python 3.15 yet):
 

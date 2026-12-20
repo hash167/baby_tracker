@@ -8,13 +8,15 @@ import logging
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
+from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
+from django.core.management import call_command
 from django.db import connection, transaction
 from django.db.utils import DatabaseError, IntegrityError
 from django.test.utils import CaptureQueriesContext
 
 from tests.factories import CaregiverFactory
-from tracker.db import allow_audit_truncate
+from tracker.db import truncate_audit_history
 from tracker.exceptions import DeletedRecord, RecordNotDeleted, VersionConflict
 from tracker.models import AuditEntry, BabyProfile, Event, Household
 
@@ -840,42 +842,79 @@ def test_audit_entries_are_append_only():
                 cursor.execute('TRUNCATE tracker_auditentry')
     assert AuditEntry.objects.filter(pk=entry.pk).exists()
 
-    with allow_audit_truncate():
-        with pytest.raises(DatabaseError):
-            with transaction.atomic():
-                with connection.cursor() as cursor:
-                    cursor.execute(
-                        'UPDATE tracker_auditentry SET action = %s WHERE id = %s',
-                        ['update', entry.pk],
-                    )
-        with pytest.raises(DatabaseError):
-            with transaction.atomic():
-                with connection.cursor() as cursor:
-                    cursor.execute(
-                        'DELETE FROM tracker_auditentry WHERE id = %s',
-                        [entry.pk],
-                    )
-        with connection.cursor() as cursor:
-            # The surrounding test transaction can leave pending FK checks.
-            cursor.execute('SET CONSTRAINTS ALL IMMEDIATE')
-            cursor.execute('TRUNCATE tracker_auditentry')
-        assert not AuditEntry.objects.filter(pk=entry.pk).exists()
+    with connection.cursor() as cursor:
+        cursor.execute("SET baby_tracker.allow_audit_truncate = 'on'")
+    with pytest.raises(DatabaseError):
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute('TRUNCATE tracker_auditentry')
+    assert AuditEntry.objects.filter(pk=entry.pk).exists()
+
+    with pytest.raises(DatabaseError):
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    'UPDATE tracker_auditentry SET action = %s WHERE id = %s',
+                    ['update', entry.pk],
+                )
+    with pytest.raises(DatabaseError):
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    'DELETE FROM tracker_auditentry WHERE id = %s',
+                    [entry.pk],
+                )
+
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT has_function_privilege(
+                'public',
+                'tracker_truncate_auditentry()',
+                'execute'
+            )
+            """
+        )
+        assert cursor.fetchone()[0] is False
+        cursor.execute('SET CONSTRAINTS ALL IMMEDIATE')
+    truncate_audit_history()
+    assert not AuditEntry.objects.filter(pk=entry.pk).exists()
 
 
-def test_allow_audit_truncate_does_not_leak_past_the_helper():
+def test_deleting_a_user_keeps_audit_history():
     user = CaregiverFactory()
     household = _household(user, timezone='UTC')
-    entry = household.history().get()
-    with transaction.atomic():
-        with allow_audit_truncate():
-            with connection.cursor() as cursor:
-                cursor.execute('SET CONSTRAINTS ALL IMMEDIATE')
-                cursor.execute('TRUNCATE tracker_auditentry')
-        assert not AuditEntry.objects.filter(pk=entry.pk).exists()
-        with pytest.raises(DatabaseError):
-            with transaction.atomic():
-                with connection.cursor() as cursor:
-                    cursor.execute('TRUNCATE tracker_auditentry')
+    baby = _baby(user, household)
+    event = _event(user, baby, datetime(2026, 6, 15, 15, tzinfo=UTC))
+    household.name = 'Synthetic household edited'
+    household.save(actor=user)
+    actor_id = user.pk
+    audit_actors = dict(AuditEntry.objects.values_list('pk', 'actor_id'))
+
+    user.delete()
+
+    household.refresh_from_db()
+    baby.refresh_from_db()
+    event.refresh_from_db()
+    assert household.created_by_id is None
+    assert household.updated_by_id is None
+    assert baby.created_by_id is None
+    assert baby.updated_by_id is None
+    assert event.created_by_id is None
+    assert event.updated_by_id is None
+    assert not get_user_model().objects.filter(pk=actor_id).exists()
+    assert dict(AuditEntry.objects.values_list('pk', 'actor_id')) == audit_actors
+    assert set(audit_actors.values()) == {actor_id}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_manage_py_flush_clears_audit_history():
+    user = CaregiverFactory()
+    _household(user, timezone='UTC')
+    assert AuditEntry.objects.exists()
+    call_command('flush', verbosity=0, interactive=False)
+    assert AuditEntry.objects.count() == 0
+    assert Household.all_objects.count() == 0
 
 
 def test_audit_history_follows_the_sequence_when_timestamps_match():
