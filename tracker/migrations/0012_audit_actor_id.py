@@ -1,11 +1,15 @@
 """Store audit actor_id as a required plain id, not a foreign key."""
 
-from django.db import migrations, models
+from django.conf import settings
+from django.db import migrations
+
+import tracker.models
 
 
 class Migration(migrations.Migration):
     dependencies = [
         ('tracker', '0011_actor_set_null_handler'),
+        migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
@@ -40,7 +44,7 @@ class Migration(migrations.Migration):
                 migrations.AddField(
                     model_name='auditentry',
                     name='actor_id',
-                    field=models.IntegerField(db_index=True),
+                    field=tracker.models._audit_actor_id_field(),
                 ),
             ],
         ),
