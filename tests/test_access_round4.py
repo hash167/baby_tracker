@@ -149,7 +149,7 @@ def test_invite_token_is_not_a_url_path():
     page = guest.get('/invite/accept/')
     assert b'invite-token' in page.content
     assert b'location.hash' in page.content
-    assert b'replaceState' in page.content
+    assert b'replaceState' not in page.content
     opened = guest.post('/invite/accept/', {'token': token})
     assert b'fragment@example.com' in opened.content
     assert token.encode() not in opened.request['PATH_INFO'].encode()

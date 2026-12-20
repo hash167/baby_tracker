@@ -27,7 +27,6 @@ from tracker.access import (
     bind_session,
     clear_login_failures,
     client_ip,
-    close_expired_invitations,
     create_invitation,
     drop_tracked_session,
     invitation_from_token,
@@ -285,7 +284,6 @@ def portal(request):
     if not can_admin(request.membership):
         return HttpResponseForbidden('You cannot do that.')
     error = ''
-    close_expired_invitations(actor=request.user, household=request.household)
     if request.method == 'POST' and request.POST.get('form') == 'dismiss-invite':
         pending = dict(request.session.get('pending_invite_links') or {})
         invitation_id = request.POST.get('invitation_id') or ''
@@ -413,7 +411,6 @@ def _pending_invite_links(request):
 
 def _portal_context(request, *, error=''):
     now = timezone.now()
-    close_expired_invitations(actor=request.user, household=request.household)
     return {
         'members': (
             Membership.objects.filter(household=request.household)

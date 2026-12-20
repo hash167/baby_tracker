@@ -42,7 +42,6 @@
     var field = document.getElementById('invite-token');
     if (!field || !window.location.hash) return;
     field.value = decodeURIComponent(window.location.hash.slice(1));
-    history.replaceState(null, '', window.location.pathname);
   })();
 </script>
 {% endblock %}

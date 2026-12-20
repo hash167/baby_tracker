@@ -75,6 +75,7 @@ def _bootstrap_complete() -> bool:
         household=household,
         role=Role.ADMIN,
         is_active=True,
+        user__is_active=True,
     ).exists()
 
 
@@ -83,6 +84,13 @@ def _admin_user(values):
     existing = user_model.objects.filter(
         username=values['BOOTSTRAP_ADMIN_USERNAME']
     ).first()
+    email_owners = user_model.objects.filter(
+        email__iexact=values['BOOTSTRAP_ADMIN_USERNAME']
+    )
+    if existing is not None:
+        email_owners = email_owners.exclude(pk=existing.pk)
+    if email_owners.exists():
+        raise CommandError('That bootstrap username matches another account email.')
     if existing is not None:
         email_matches = (
             existing.email.lower() == values['BOOTSTRAP_ADMIN_EMAIL'].lower()
@@ -157,9 +165,11 @@ def _admin_membership(user, household):
             is_active=True,
         )
         membership.save(actor=user)
-        return membership
-    if membership.role != Role.ADMIN or not membership.is_active:
+    elif membership.role != Role.ADMIN or not membership.is_active:
         membership.role = Role.ADMIN
         membership.is_active = True
         membership.save(actor=user, expected_version=membership.version)
+    if not user.is_active:
+        user.is_active = True
+        user.save(update_fields=['is_active'])
     return membership

@@ -94,9 +94,10 @@ def test_close_expired_invitations_runs_when_the_portal_lists_invites():
         role=Role.CAREGIVER,
         now=timezone.now() - timedelta(hours=80),
     )
-    client.get('/portal/')
+    page = client.get('/portal/')
     invitation.refresh_from_db()
-    assert invitation.revoked_at is not None
+    assert invitation.revoked_at is None
+    assert b'portal-expired@example.com' not in page.content
     fresh, _fresh_token = create_invitation(
         actor=admin,
         household=household,

@@ -159,12 +159,17 @@ def user_for_login(identifier: str):
         return None
     user_model = get_user_model()
     by_username = user_model.objects.filter(username=identifier).first()
-    if by_username is not None:
-        return by_username
     matches = list(user_model.objects.filter(email__iexact=identifier)[:2])
-    if len(matches) != 1:
+    if len(matches) > 1:
         return None
-    return matches[0]
+    by_email = matches[0] if matches else None
+    if (
+        by_username is not None
+        and by_email is not None
+        and by_username.pk != by_email.pk
+    ):
+        return None
+    return by_username or by_email
 
 
 def active_admin_count(household) -> int:
@@ -304,14 +309,16 @@ def invitation_from_token(token: str):
     return Invitation.all_objects.filter(pk=raw_pk, deleted_at__isnull=True).first()
 
 
+@transaction.atomic
 def close_expired_invitations(*, actor, household=None, now=None) -> int:
     """Mark expired open invites revoked.
 
     The open-email unique index cannot use now(), so expired rows stay in
-    that index until application code closes them.
+    that index until a write path closes them. Rows are locked so concurrent
+    writes do not overwrite invitation state.
     """
     now = now or timezone.now()
-    expired = Invitation.objects.filter(
+    expired = Invitation.objects.select_for_update().filter(
         accepted_at__isnull=True,
         revoked_at__isnull=True,
         expires_at__lte=now,
