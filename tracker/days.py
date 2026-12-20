@@ -9,21 +9,40 @@ from __future__ import annotations
 
 import math
 from datetime import date, datetime, timedelta, timezone
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from functools import lru_cache
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
 from django.core.exceptions import ValidationError
+
+_IANA_ERROR = 'Enter a valid IANA time zone name (example: America/Los_Angeles).'
+
+
+@lru_cache(maxsize=1)
+def _available_timezones() -> frozenset[str]:
+    return frozenset(available_timezones())
+
+
+def _is_iana_timezone(value: str) -> bool:
+    """True only for names in the IANA database.
+
+    `ZoneInfo` also raises `ValueError` or `OSError` for paths and non-zone
+    files (`/etc/localtime`, `../x`, `zone.tab`). Those are not valid names.
+    """
+    if value not in _available_timezones():
+        return False
+    try:
+        ZoneInfo(value)
+    except ZoneInfoNotFoundError, ValueError, OSError:
+        return False
+    return True
 
 
 def validate_iana_timezone(value: str) -> None:
     """Reject abbreviations and unknown names. `UTC` and `America/Los_Angeles` pass."""
     if not isinstance(value, str) or not value or value.strip() != value:
         raise ValidationError('Enter an IANA time zone name.')
-    try:
-        ZoneInfo(value)
-    except ZoneInfoNotFoundError as exc:
-        raise ValidationError(
-            'Enter a valid IANA time zone name (example: America/Los_Angeles).'
-        ) from exc
+    if not _is_iana_timezone(value):
+        raise ValidationError(_IANA_ERROR)
 
 
 def _zone(zone: str | ZoneInfo) -> ZoneInfo:
@@ -31,10 +50,8 @@ def _zone(zone: str | ZoneInfo) -> ZoneInfo:
         return zone
     if not isinstance(zone, str):
         raise TypeError('zone must be an IANA time zone name')
-    try:
-        ZoneInfo(zone)
-    except ZoneInfoNotFoundError as exc:
-        raise ValueError(f'Unknown IANA time zone: {zone}') from exc
+    if not _is_iana_timezone(zone):
+        raise ValueError(f'Unknown IANA time zone: {zone}')
     return ZoneInfo(zone)
 
 

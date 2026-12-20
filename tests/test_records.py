@@ -61,7 +61,14 @@ def _event(actor, baby, occurred_at, **kwargs):
 
 def test_household_rejects_unknown_timezone_and_stores_nothing():
     user = CaregiverFactory()
-    for zone in ('PST', 'Not/AZone', 'America/Los_Angeles '):
+    for zone in (
+        'PST',
+        'Not/AZone',
+        'America/Los_Angeles ',
+        '/etc/localtime',
+        '../x',
+        'zone.tab',
+    ):
         household = Household(name='Synthetic household', timezone=zone)
         with pytest.raises(ValidationError):
             household.save(actor=user)
@@ -200,9 +207,14 @@ def test_recorded_at_is_server_set_and_frozen():
     editor = CaregiverFactory()
     baby = _baby(user, _household(user, timezone='UTC'))
     occurred = datetime(2026, 6, 15, 15, tzinfo=UTC)
-    event = Event(baby=baby, occurred_at=occurred)
+    supplied = datetime(2020, 1, 1, tzinfo=UTC)
+    before = datetime.now(UTC)
+    event = Event(baby=baby, occurred_at=occurred, recorded_at=supplied)
     event.save(actor=user)
+    after = datetime.now(UTC)
     assert event.recorded_at is not None
+    assert event.recorded_at != supplied
+    assert before <= event.recorded_at <= after
     assert event.recorded_at.utcoffset() == timedelta(0)
     recorded = event.recorded_at
 
@@ -468,3 +480,118 @@ def test_events_on_uses_utc_storage_and_local_day_bounds():
     assert crossed_event.occurred_at == crossed
     household.refresh_from_db()
     assert household.local_date(crossed_event.occurred_at) == date(2026, 6, 15)
+
+
+def test_baby_household_cannot_change_after_create():
+    user = CaregiverFactory()
+    household = _household(user, timezone='UTC')
+    other = _household(user, timezone='UTC', name='Other synthetic household')
+    baby = _baby(user, household)
+    event = _event(user, baby, datetime(2026, 6, 15, 15, tzinfo=UTC))
+
+    baby.household = other
+    with pytest.raises(ValidationError, match='Household cannot be changed'):
+        baby.save(actor=user)
+
+    baby.refresh_from_db()
+    event.refresh_from_db()
+    assert baby.household_id == household.pk
+    assert baby.version == 1
+    assert event.household_id == household.pk
+    assert baby.history().filter(action=AuditEntry.Action.UPDATE).count() == 0
+
+
+def test_database_rejects_changing_baby_household():
+    user = CaregiverFactory()
+    household = _household(user, timezone='UTC')
+    other = _household(user, timezone='UTC', name='Other synthetic household')
+    baby = _baby(user, household)
+    table = BabyProfile._meta.db_table
+    with pytest.raises(IntegrityError):
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f'UPDATE {table} SET household_id = %s WHERE id = %s',
+                    [other.pk, baby.pk],
+                )
+    baby.refresh_from_db()
+    assert baby.household_id == household.pk
+
+
+def test_soft_deleted_parent_is_rejected_for_new_rows_and_parent_changes():
+    user = CaregiverFactory()
+    household = _household(user, timezone='UTC')
+    baby = _baby(user, household)
+    other_baby = _baby(user, household, name='Synthetic other baby')
+    event = _event(user, baby, datetime(2026, 6, 15, 15, tzinfo=UTC))
+
+    household.delete(actor=user)
+    blocked_baby = BabyProfile(household=household, name='Synthetic blocked')
+    with pytest.raises(ValidationError, match='Household is deleted'):
+        blocked_baby.save(actor=user)
+    assert BabyProfile.all_objects.filter(name='Synthetic blocked').count() == 0
+
+    # The household delete does not hide the existing baby. New events still
+    # need an active household.
+    blocked_event = Event(
+        baby=baby,
+        occurred_at=datetime(2026, 6, 15, 16, tzinfo=UTC),
+    )
+    with pytest.raises(ValidationError, match='Household is deleted'):
+        blocked_event.save(actor=user)
+
+    household.restore(actor=user)
+    baby.delete(actor=user)
+    blocked_under_baby = Event(
+        baby=baby,
+        occurred_at=datetime(2026, 6, 15, 17, tzinfo=UTC),
+    )
+    with pytest.raises(ValidationError, match='Baby is deleted'):
+        blocked_under_baby.save(actor=user)
+
+    event.baby = baby
+    # baby_id did not change, so the existing event stays editable.
+    event.occurred_at = datetime(2026, 6, 15, 18, tzinfo=UTC)
+    event.save(actor=user)
+    event.refresh_from_db()
+    assert event.occurred_at == datetime(2026, 6, 15, 18, tzinfo=UTC)
+
+    event.baby = other_baby
+    event.save(actor=user)
+    event.refresh_from_db()
+    assert event.baby_id == other_baby.pk
+
+    other_baby.delete(actor=user)
+    event.baby = other_baby
+    # Already pointing at other_baby, which is now deleted. Editing still works.
+    event.occurred_at = datetime(2026, 6, 15, 19, tzinfo=UTC)
+    event.save(actor=user)
+
+    baby.restore(actor=user)
+    event.baby = baby
+    event.save(actor=user)
+    other_baby_again = other_baby
+    event.baby = other_baby_again
+    with pytest.raises(ValidationError, match='Baby is deleted'):
+        event.save(actor=user)
+    event.refresh_from_db()
+    assert event.baby_id == baby.pk
+
+
+def test_existing_rows_stay_editable_after_parent_soft_delete():
+    user = CaregiverFactory()
+    household = _household(user, timezone='UTC')
+    baby = _baby(user, household)
+    event = _event(user, baby, datetime(2026, 6, 15, 15, tzinfo=UTC))
+
+    household.delete(actor=user)
+    baby.name = 'Synthetic baby edited'
+    baby.save(actor=user)
+    event.occurred_at = datetime(2026, 6, 15, 16, tzinfo=UTC)
+    event.save(actor=user)
+    event.delete(actor=user)
+
+    baby.refresh_from_db()
+    assert baby.name == 'Synthetic baby edited'
+    assert not Event.objects.filter(pk=event.pk).exists()
+    assert Event.all_objects.filter(pk=event.pk, deleted_at__isnull=False).exists()

@@ -9,8 +9,9 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
+from django.core.exceptions import ValidationError
 
-from tracker.days import local_date, local_day_bounds
+from tracker.days import local_date, local_day_bounds, validate_iana_timezone
 
 LA = 'America/Los_Angeles'
 UTC = timezone.utc
@@ -100,3 +101,19 @@ def test_naive_instant_and_unknown_zone_are_rejected():
         local_day_bounds(date(2026, 1, 15), 'PST')
     with pytest.raises(TypeError):
         local_day_bounds(datetime(2026, 1, 15, tzinfo=UTC), LA)
+
+
+@pytest.mark.parametrize(
+    'zone',
+    ['/etc/localtime', '../x', 'zone.tab', 'PST', 'Not/AZone'],
+)
+def test_timezone_validator_rejects_paths_and_unknown_names(zone):
+    with pytest.raises(ValidationError):
+        validate_iana_timezone(zone)
+    with pytest.raises(ValueError, match='IANA'):
+        local_day_bounds(date(2026, 1, 15), zone)
+
+
+def test_timezone_validator_accepts_iana_names():
+    validate_iana_timezone('UTC')
+    validate_iana_timezone('America/Los_Angeles')

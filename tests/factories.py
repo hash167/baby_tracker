@@ -83,5 +83,4 @@ class EventFactory(_ActorFactory):
         model = Event
 
     occurred_at = factory.LazyFunction(_utc_now)
-    recorded_at = factory.LazyAttribute(lambda obj: obj.occurred_at)
     baby = factory.SubFactory(BabyFactory)

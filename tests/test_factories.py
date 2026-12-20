@@ -40,7 +40,8 @@ def test_household_baby_and_event_use_fake_names():
     assert '@' not in event.baby.household.name
     ZoneInfo(event.baby.household.timezone)
     assert event.occurred_at.utcoffset() == timedelta(0)
-    assert event.recorded_at == event.occurred_at
+    assert event.recorded_at is not None
+    assert event.recorded_at.utcoffset() == timedelta(0)
     assert event.created_by.email.endswith('@example.com')
     assert event.household_id == event.baby.household_id
 

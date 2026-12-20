@@ -6,7 +6,7 @@ import pytest
 from django.db import connection
 
 from tests.factories import CaregiverFactory
-from tracker.models import AuditEntry, Event, Household
+from tracker.models import AuditEntry, BabyProfile, Event, Household
 
 pytestmark = pytest.mark.django_db
 
@@ -82,6 +82,19 @@ def test_partial_indexes_and_version_checks_exist():
         'event_version_gte_1',
         'event_source_system_set',
     }
+
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT tgname
+            FROM pg_trigger
+            WHERE tgrelid = %s::regclass
+              AND NOT tgisinternal
+            """,
+            [BabyProfile._meta.db_table],
+        )
+        triggers = {row[0] for row in cursor.fetchall()}
+    assert 'baby_household_frozen' in triggers
 
 
 def test_default_managers_hide_deleted_rows():

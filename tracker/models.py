@@ -31,7 +31,8 @@ from tracker.days import local_date, local_day_bounds, validate_iana_timezone
 from tracker.exceptions import DeletedRecord, RecordNotDeleted, VersionConflict
 
 # Columns a caller cannot change through save(). delete()/restore() own
-# deleted_at. recorded_at is set once, when the event is created.
+# deleted_at. recorded_at is set by the server on insert and then frozen.
+# BabyProfile.household is frozen after insert; see BabyProfile.clean.
 _FROZEN_ON_UPDATE = frozenset(
     {
         'id',
@@ -385,6 +386,8 @@ class Household(AuditableModel):
 class BabyProfile(AuditableModel):
     """A baby in a household. A household can have more than one."""
 
+    # Frozen after insert. ForeignKey.validate uses _base_manager (all_objects),
+    # so a soft-deleted household still resolves and the baby stays editable.
     household = models.ForeignKey(
         Household,
         on_delete=models.PROTECT,
@@ -398,10 +401,39 @@ class BabyProfile(AuditableModel):
     def __str__(self):
         return self.name
 
+    def clean(self):
+        super().clean()
+        if self.household_id is None:
+            return
+        if self._state.adding:
+            household = (
+                Household.all_objects.filter(pk=self.household_id)
+                .only('deleted_at')
+                .first()
+            )
+            if household is not None and household.deleted_at is not None:
+                raise ValidationError({'household': 'Household is deleted.'})
+            return
+        stored_household_id = (
+            BabyProfile.all_objects.filter(pk=self.pk)
+            .values_list('household_id', flat=True)
+            .first()
+        )
+        if stored_household_id is not None and self.household_id != stored_household_id:
+            raise ValidationError(
+                {
+                    'household': (
+                        'Household cannot be changed after the baby is created.'
+                    )
+                }
+            )
+
 
 class Event(AuditableModel):
     """Shared timeline event. Instants are UTC. `recorded_at` is server-set."""
 
+    # ForeignKey.validate uses _base_manager (all_objects), so a soft-deleted
+    # parent still resolves and an existing row stays editable.
     household = models.ForeignKey(
         Household,
         on_delete=models.PROTECT,
@@ -444,7 +476,9 @@ class Event(AuditableModel):
         return f'Event {self.pk}'
 
     def _prepare_for_write(self):
-        if self.recorded_at is None and self._state.adding:
+        if self._state.adding:
+            # Caller-supplied values are ignored. Imports that need their own
+            # clock should store it separately from this audit timestamp.
             self.recorded_at = dj_timezone.now()
         if not self.baby_id:
             return
@@ -460,6 +494,37 @@ class Event(AuditableModel):
                 {'household': 'Baby belongs to a different household.'}
             )
         self.household_id = baby_household_id
+
+    def clean(self):
+        super().clean()
+        if not self.baby_id:
+            return
+        baby = (
+            BabyProfile.all_objects.filter(pk=self.baby_id)
+            .values('household_id', 'deleted_at')
+            .first()
+        )
+        if baby is None:
+            return
+        if self._state.adding:
+            baby_changed = True
+        else:
+            current_baby_id = (
+                Event.all_objects.filter(pk=self.pk)
+                .values_list('baby_id', flat=True)
+                .first()
+            )
+            baby_changed = current_baby_id != self.baby_id
+        if not baby_changed:
+            return
+        if baby['deleted_at'] is not None:
+            raise ValidationError({'baby': 'Baby is deleted.'})
+        household_deleted = Household.all_objects.filter(
+            pk=baby['household_id'],
+            deleted_at__isnull=False,
+        ).exists()
+        if household_deleted:
+            raise ValidationError({'household': 'Household is deleted.'})
 
 
 class AuditEntryQuerySet(models.QuerySet):
