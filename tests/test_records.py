@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import date, datetime, timedelta, timezone
@@ -252,6 +253,39 @@ def test_direct_writes_that_skip_audit_are_rejected():
     assert household.name == 'Synthetic household'
     assert household.version == 1
 
+    async def rejected_async_writes():
+        queryset = Household.objects.filter(pk=household.pk)
+        with pytest.raises(RuntimeError):
+            await queryset.aupdate(name='Other')
+        with pytest.raises(RuntimeError):
+            await queryset.adelete()
+        with pytest.raises(RuntimeError):
+            await Household.objects.abulk_create(
+                [
+                    Household(
+                        name='Other',
+                        timezone='UTC',
+                        created_by=user,
+                        updated_by=user,
+                    )
+                ]
+            )
+        with pytest.raises(RuntimeError):
+            await Household.objects.abulk_update([household], ['name'])
+        audit = AuditEntry.objects.filter(object_id=str(household.pk))
+        with pytest.raises(RuntimeError, match='append-only'):
+            await audit.aupdate(action=AuditEntry.Action.DELETE)
+        with pytest.raises(RuntimeError, match='append-only'):
+            await audit.adelete()
+        with pytest.raises(RuntimeError, match='append-only'):
+            await AuditEntry.objects.abulk_update([audit_entry], ['action'])
+
+    audit_entry = household.history().get()
+    asyncio.run(rejected_async_writes())
+    household.refresh_from_db()
+    assert household.name == 'Synthetic household'
+    assert household.version == 1
+
 
 def test_failed_audit_rolls_back_the_update():
     user = CaregiverFactory()
@@ -354,13 +388,12 @@ def test_database_rejects_a_duplicate_import_reference():
         source_system='synthetic-source',
         source_activity_id='activity-db',
     )
-    table = Event._meta.db_table
     with pytest.raises(IntegrityError):
         with transaction.atomic():
             with connection.cursor() as cursor:
                 cursor.execute(
-                    f"""
-                    INSERT INTO {table} (
+                    """
+                    INSERT INTO tracker_event (
                         id, version, created_at, updated_at, deleted_at,
                         created_by_id, updated_by_id, household_id, baby_id,
                         occurred_at, recorded_at, source_system, source_activity_id
@@ -369,7 +402,7 @@ def test_database_rejects_a_duplicate_import_reference():
                            deleted_at, created_by_id, updated_by_id,
                            household_id, baby_id, occurred_at, recorded_at,
                            source_system, source_activity_id
-                    FROM {table}
+                    FROM tracker_event
                     WHERE id = %s
                     """,
                     [event.pk],
@@ -380,12 +413,11 @@ def test_database_rejects_a_duplicate_import_reference():
 def test_version_check_constraint_rejects_zero():
     user = CaregiverFactory()
     household = _household(user, timezone='UTC')
-    table = Household._meta.db_table
     with pytest.raises(IntegrityError):
         with transaction.atomic():
             with connection.cursor() as cursor:
                 cursor.execute(
-                    f'UPDATE {table} SET version = 0 WHERE id = %s',
+                    'UPDATE tracker_household SET version = 0 WHERE id = %s',
                     [household.pk],
                 )
     assert Household.objects.get(pk=household.pk).version == 1
@@ -408,6 +440,20 @@ def test_update_sql_locks_the_row_and_predicates_on_version():
     assert any('FOR UPDATE' in sql for sql in selects)
     assert len(updates) == 1
     assert updates[0].lower().count('version') >= 2
+    assert not any('FOR SHARE' in query['sql'] for query in captured.captured_queries)
+
+
+def test_event_insert_share_locks_parents_and_routine_update_does_not():
+    user = CaregiverFactory()
+    baby = _baby(user, _household(user, timezone='UTC'))
+    with CaptureQueriesContext(connection) as captured:
+        event = _event(user, baby, datetime(2026, 6, 15, 15, tzinfo=UTC))
+    assert any('FOR SHARE' in query['sql'] for query in captured.captured_queries)
+
+    event.occurred_at = datetime(2026, 6, 15, 16, tzinfo=UTC)
+    with CaptureQueriesContext(connection) as captured:
+        event.save(actor=user)
+    assert not any('FOR SHARE' in query['sql'] for query in captured.captured_queries)
 
 
 def test_audit_payload_is_queryable_in_the_database_and_not_logged(caplog):
@@ -418,13 +464,12 @@ def test_audit_payload_is_queryable_in_the_database_and_not_logged(caplog):
     assert stored.changes['name']['before'] is None
     assert stored.changes['name']['after'] == MARKER
 
-    table = AuditEntry._meta.db_table
     with connection.cursor() as cursor:
         cursor.execute(
-            f"""
-            SELECT changes #>> '{{name,after}}',
+            """
+            SELECT changes #>> '{name,after}',
                    jsonb_typeof(changes)
-            FROM {table}
+            FROM tracker_auditentry
             WHERE object_id = %s AND action = 'create'
             """,
             [str(household.pk)],
@@ -506,12 +551,11 @@ def test_database_rejects_changing_baby_household():
     household = _household(user, timezone='UTC')
     other = _household(user, timezone='UTC', name='Other synthetic household')
     baby = _baby(user, household)
-    table = BabyProfile._meta.db_table
     with pytest.raises(IntegrityError):
         with transaction.atomic():
             with connection.cursor() as cursor:
                 cursor.execute(
-                    f'UPDATE {table} SET household_id = %s WHERE id = %s',
+                    'UPDATE tracker_babyprofile SET household_id = %s WHERE id = %s',
                     [other.pk, baby.pk],
                 )
     baby.refresh_from_db()
@@ -591,9 +635,51 @@ def test_audit_entries_are_append_only():
         AuditEntry.objects.filter(pk=entry.pk).update(action=AuditEntry.Action.DELETE)
     with pytest.raises(RuntimeError, match='append-only'):
         AuditEntry.objects.filter(pk=entry.pk).delete()
+    with pytest.raises(RuntimeError, match='append-only'):
+        AuditEntry.objects.bulk_update([entry], ['action'])
+    with pytest.raises(RuntimeError, match='append-only'):
+        AuditEntry._base_manager.filter(pk=entry.pk).update(
+            action=AuditEntry.Action.DELETE
+        )
+    with pytest.raises(RuntimeError, match='append-only'):
+        AuditEntry._base_manager.filter(pk=entry.pk).delete()
+    with pytest.raises(RuntimeError, match='append-only'):
+        AuditEntry._base_manager.bulk_update([entry], ['action'])
     entry.refresh_from_db()
     assert entry.action == AuditEntry.Action.CREATE
     assert household.history().count() == 1
+    assert AuditEntry._base_manager is AuditEntry.objects
+
+
+def test_audit_history_follows_the_sequence_when_timestamps_match():
+    user = CaregiverFactory()
+    household = _household(user, timezone='UTC')
+    household.name = 'Synthetic household edited'
+    household.save(actor=user)
+    household.delete(actor=user)
+    household.restore(actor=user)
+    entries = list(household.history())
+    assert [entry.action for entry in entries] == [
+        AuditEntry.Action.CREATE,
+        AuditEntry.Action.UPDATE,
+        AuditEntry.Action.DELETE,
+        AuditEntry.Action.RESTORE,
+    ]
+    assert [entry.seq for entry in entries] == sorted(entry.seq for entry in entries)
+    same_time = entries[0].at
+    with connection.cursor() as cursor:
+        cursor.execute(
+            'UPDATE tracker_auditentry SET at = %s WHERE object_id = %s',
+            [same_time, str(household.pk)],
+        )
+    tied = list(household.history())
+    assert [entry.action for entry in tied] == [
+        AuditEntry.Action.CREATE,
+        AuditEntry.Action.UPDATE,
+        AuditEntry.Action.DELETE,
+        AuditEntry.Action.RESTORE,
+    ]
+    assert [entry.seq for entry in tied] == [entry.seq for entry in entries]
 
 
 def test_database_rejects_event_household_that_does_not_match_baby():
@@ -602,12 +688,11 @@ def test_database_rejects_event_household_that_does_not_match_baby():
     other = _household(user, timezone='UTC', name='Other synthetic household')
     baby = _baby(user, household)
     event = _event(user, baby, datetime(2026, 6, 15, 15, tzinfo=UTC))
-    table = Event._meta.db_table
     with pytest.raises(IntegrityError):
         with transaction.atomic():
             with connection.cursor() as cursor:
                 cursor.execute(
-                    f'UPDATE {table} SET household_id = %s WHERE id = %s',
+                    'UPDATE tracker_event SET household_id = %s WHERE id = %s',
                     [other.pk, event.pk],
                 )
     event.refresh_from_db()

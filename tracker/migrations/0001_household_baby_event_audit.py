@@ -3,7 +3,6 @@
 import uuid
 
 import django.db.models.deletion
-import django.db.models.manager
 import django.utils.timezone
 from django.conf import settings
 from django.db import migrations, models
@@ -71,9 +70,13 @@ class Migration(migrations.Migration):
                 ),
             ],
             managers=[
-                ('objects', django.db.models.manager.Manager()),
-                ('all_objects', django.db.models.manager.Manager()),
+                ('objects', tracker.models.ActiveManager()),
+                ('all_objects', tracker.models.AuditableManager()),
             ],
+            options={
+                'base_manager_name': 'all_objects',
+                'default_manager_name': 'objects',
+            },
         ),
         migrations.CreateModel(
             name='Household',
@@ -133,9 +136,13 @@ class Migration(migrations.Migration):
                 ),
             ],
             managers=[
-                ('objects', django.db.models.manager.Manager()),
-                ('all_objects', django.db.models.manager.Manager()),
+                ('objects', tracker.models.ActiveManager()),
+                ('all_objects', tracker.models.AuditableManager()),
             ],
+            options={
+                'base_manager_name': 'all_objects',
+                'default_manager_name': 'objects',
+            },
         ),
         migrations.CreateModel(
             name='Event',
@@ -222,9 +229,13 @@ class Migration(migrations.Migration):
                 ),
             ],
             managers=[
-                ('objects', django.db.models.manager.Manager()),
-                ('all_objects', django.db.models.manager.Manager()),
+                ('objects', tracker.models.ActiveManager()),
+                ('all_objects', tracker.models.AuditableManager()),
             ],
+            options={
+                'base_manager_name': 'all_objects',
+                'default_manager_name': 'objects',
+            },
         ),
         migrations.AddField(
             model_name='babyprofile',
@@ -278,7 +289,12 @@ class Migration(migrations.Migration):
                     ),
                 ),
             ],
+            managers=[
+                ('objects', tracker.models.AuditEntryManager()),
+            ],
             options={
+                'base_manager_name': 'objects',
+                'default_manager_name': 'objects',
                 'indexes': [
                     models.Index(
                         fields=['content_type', 'object_id', 'at'],

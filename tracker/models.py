@@ -22,9 +22,10 @@ from django.conf import settings
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
-from django.db import models, transaction
+from django.db import connection, models, transaction
 from django.db.utils import IntegrityError
 from django.utils import timezone as dj_timezone
+from psycopg import sql
 
 from tracker.audit import diff_snapshots, snapshot
 from tracker.days import local_date, local_day_bounds, validate_iana_timezone
@@ -104,16 +105,55 @@ class AuditableQuerySet(models.QuerySet):
             'bulk_update() skips audit history. Save each record with an actor.'
         )
 
+    async def aupdate(self, **kwargs):
+        raise RuntimeError(
+            'Direct update() skips the version check and audit history. '
+            'Use save(actor=...), delete(actor=...), or restore(actor=...).'
+        )
+
+    async def adelete(self):
+        raise RuntimeError(
+            'Direct delete() skips audit history. Use delete(actor=...) on the record.'
+        )
+
+    async def abulk_create(self, objs, **kwargs):
+        raise RuntimeError(
+            'bulk_create() skips audit history. Save each record with an actor.'
+        )
+
+    async def abulk_update(self, objs, fields, **kwargs):
+        raise RuntimeError(
+            'bulk_update() skips audit history. Save each record with an actor.'
+        )
+
 
 class AuditableManager(models.Manager.from_queryset(AuditableQuerySet)):
     """Every row, including soft-deleted ones."""
+
+    use_in_migrations = True
 
 
 class ActiveManager(AuditableManager):
     """Default manager: rows with `deleted_at` unset."""
 
+    use_in_migrations = True
+
     def get_queryset(self):
         return super().get_queryset().filter(deleted_at__isnull=True)
+
+
+def _share_lock(model, pk):
+    """Take a PostgreSQL FOR SHARE lock and return deleted_at.
+
+    FOR SHARE lets concurrent writers share the parent row and still blocks a
+    concurrent soft delete, which takes FOR UPDATE / FOR NO KEY UPDATE.
+    """
+    query = sql.SQL('SELECT deleted_at FROM {} WHERE id = %s FOR SHARE').format(
+        sql.Identifier(model._meta.db_table)
+    )
+    with connection.cursor() as cursor:
+        cursor.execute(query, [pk])
+        return cursor.fetchone()
 
 
 def _mutable_fields(model):
@@ -380,6 +420,8 @@ class Household(AuditableModel):
     )
 
     class Meta:
+        default_manager_name = 'objects'
+        base_manager_name = 'all_objects'
         constraints = [_version_check('household_version_gte_1')]
 
     def __str__(self):
@@ -414,6 +456,8 @@ class BabyProfile(AuditableModel):
     name = models.CharField(max_length=200)
 
     class Meta:
+        default_manager_name = 'objects'
+        base_manager_name = 'all_objects'
         constraints = [_version_check('baby_version_gte_1')]
 
     def __str__(self):
@@ -449,14 +493,10 @@ class BabyProfile(AuditableModel):
     def _lock_parents_for_write(self):
         if not self._state.adding or not self.household_id:
             return
-        household = (
-            Household.all_objects.select_for_update()
-            .filter(pk=self.household_id)
-            .first()
-        )
-        if household is None:
+        locked = _share_lock(Household, self.household_id)
+        if locked is None:
             raise ValidationError({'household': 'Household does not exist.'})
-        if household.deleted_at is not None:
+        if locked[0] is not None:
             raise ValidationError({'household': 'Household is deleted.'})
 
 
@@ -481,6 +521,8 @@ class Event(AuditableModel):
     source_activity_id = models.CharField(max_length=128, blank=True, default='')
 
     class Meta:
+        default_manager_name = 'objects'
+        base_manager_name = 'all_objects'
         constraints = [
             _version_check('event_version_gte_1'),
             models.UniqueConstraint(
@@ -560,6 +602,14 @@ class Event(AuditableModel):
     def _lock_parents_for_write(self):
         if not self.baby_id:
             return
+        if not self._state.adding:
+            current_baby_id = (
+                Event.all_objects.filter(pk=self.pk)
+                .values_list('baby_id', flat=True)
+                .first()
+            )
+            if current_baby_id == self.baby_id:
+                return
         baby_household_id = (
             BabyProfile.all_objects.filter(pk=self.baby_id)
             .values_list('household_id', flat=True)
@@ -567,32 +617,22 @@ class Event(AuditableModel):
         )
         if baby_household_id is None:
             raise ValidationError({'baby': 'Baby does not exist.'})
-        # Lock the household before the baby so this order matches household
-        # deletes and cannot deadlock with a baby delete.
-        household = (
-            Household.all_objects.select_for_update()
-            .filter(pk=baby_household_id)
+        # Shared locks let concurrent event writes proceed together and still
+        # block a parent soft delete. Lock the household before the baby.
+        household = _share_lock(Household, baby_household_id)
+        baby = _share_lock(BabyProfile, self.baby_id)
+        if baby is None:
+            raise ValidationError({'baby': 'Baby does not exist.'})
+        locked_household_id = (
+            BabyProfile.all_objects.filter(pk=self.baby_id)
+            .values_list('household_id', flat=True)
             .first()
         )
-        baby = (
-            BabyProfile.all_objects.select_for_update().filter(pk=self.baby_id).first()
-        )
-        if baby is None or baby.household_id != baby_household_id:
+        if locked_household_id != baby_household_id:
             raise ValidationError({'baby': 'Baby does not exist.'})
-        if self._state.adding:
-            baby_changed = True
-        else:
-            current_baby_id = (
-                Event.all_objects.filter(pk=self.pk)
-                .values_list('baby_id', flat=True)
-                .first()
-            )
-            baby_changed = current_baby_id != self.baby_id
-        if not baby_changed:
-            return
-        if baby.deleted_at is not None:
+        if baby[0] is not None:
             raise ValidationError({'baby': 'Baby is deleted.'})
-        if household is None or household.deleted_at is not None:
+        if household is None or household[0] is not None:
             raise ValidationError({'household': 'Household is deleted.'})
 
 
@@ -601,13 +641,29 @@ class AuditEntryQuerySet(models.QuerySet):
         return self.filter(
             content_type=ContentType.objects.get_for_model(type(record)),
             object_id=str(record.pk),
-        ).order_by('at', 'pk')
+        ).order_by('seq')
 
     def update(self, **kwargs):
         raise RuntimeError('Audit entries are append-only.')
 
     def delete(self):
         raise RuntimeError('Audit entries are append-only.')
+
+    def bulk_update(self, objs, fields, **kwargs):
+        raise RuntimeError('Audit entries are append-only.')
+
+    async def aupdate(self, **kwargs):
+        raise RuntimeError('Audit entries are append-only.')
+
+    async def adelete(self):
+        raise RuntimeError('Audit entries are append-only.')
+
+    async def abulk_update(self, objs, fields, **kwargs):
+        raise RuntimeError('Audit entries are append-only.')
+
+
+class AuditEntryManager(models.Manager.from_queryset(AuditEntryQuerySet)):
+    use_in_migrations = True
 
 
 class AuditEntry(models.Model):
@@ -635,22 +691,29 @@ class AuditEntry(models.Model):
     action = models.CharField(max_length=16, choices=Action.choices)
     at = models.DateTimeField(default=dj_timezone.now)
     changes = models.JSONField()
+    seq = models.BigIntegerField(unique=True, editable=False)
 
-    objects = AuditEntryQuerySet.as_manager()
+    objects = AuditEntryManager()
 
     def save(self, *args, **kwargs):
         if not self._state.adding:
             raise RuntimeError('Audit entries are append-only.')
+        if self.seq is None:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT nextval('tracker_auditentry_seq')")
+                self.seq = cursor.fetchone()[0]
         return super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):
         raise RuntimeError('Audit entries are append-only.')
 
     class Meta:
+        default_manager_name = 'objects'
+        base_manager_name = 'objects'
         indexes = [
             models.Index(
-                fields=['content_type', 'object_id', 'at'],
-                name='audit_record_at_idx',
+                fields=['content_type', 'object_id', 'seq'],
+                name='audit_record_seq_idx',
             ),
         ]
 
