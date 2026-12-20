@@ -32,7 +32,7 @@ def _is_iana_timezone(value: str) -> bool:
         return False
     try:
         ZoneInfo(value)
-    except ZoneInfoNotFoundError, ValueError, OSError:
+    except (ZoneInfoNotFoundError, ValueError, OSError):  # fmt: skip
         return False
     return True
 
