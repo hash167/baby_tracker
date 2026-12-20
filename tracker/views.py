@@ -100,8 +100,11 @@ def login_view(request):
             else:
                 membership = membership_for_login(user)
                 if membership is None:
-                    error = 'This account is deactivated.'
-                    status = 403
+                    # Same response as a bad password, so a correct password
+                    # does not reveal that the account is deactivated.
+                    record_login_failure(subject, ip)
+                    error = 'Those credentials were not accepted.'
+                    status = 400
                 else:
                     login(request, user)
                     bind_session(request, user, membership)

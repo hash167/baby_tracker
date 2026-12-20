@@ -196,7 +196,9 @@ def test_deactivation_and_role_change_revoke_sessions():
         '/login/',
         {'username': parent.username, 'password': SYNTHETIC_PASSWORD},
     )
-    assert blocked.status_code == 403
+    assert blocked.status_code == 400
+    assert b'Those credentials were not accepted.' in blocked.content
+    assert b'deactivated' not in blocked.content.lower()
 
     with pytest.raises(Exception, match='at least one active admin'):
         update_membership(

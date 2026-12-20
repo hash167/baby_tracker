@@ -63,25 +63,39 @@ def lockout_status(username: str, ip: str, *, now=None):
     )
 
 
+def _lock_throttle_row(digest: str, *, now):
+    """Return the locked throttle row, recreating it if a login cleared it."""
+    for _attempt in range(5):
+        try:
+            with transaction.atomic():
+                LoginThrottle.objects.create(
+                    subject_hash=digest,
+                    failures=0,
+                    window_started=now,
+                )
+        except IntegrityError:
+            pass
+        try:
+            return LoginThrottle.objects.select_for_update().get(subject_hash=digest)
+        except LoginThrottle.DoesNotExist:
+            continue
+    raise LoginThrottle.DoesNotExist(digest)
+
+
 def _bump(digest: str, *, now, limit: int) -> None:
     window = timedelta(seconds=settings.LOGIN_WINDOW_SECONDS)
-    try:
-        with transaction.atomic():
-            LoginThrottle.objects.create(
-                subject_hash=digest,
-                failures=0,
-                window_started=now,
-            )
-    except IntegrityError:
-        pass
-    row = LoginThrottle.objects.select_for_update().get(subject_hash=digest)
+    row = _lock_throttle_row(digest, now=now)
     if row.window_started < now - window:
-        row.failures = 0
+        # Assign the reset count directly. F('failures') + 1 would increment
+        # the old database value and ignore an in-memory zero.
+        row.failures = 1
         row.window_started = now
         row.locked_until = None
-    row.failures = F('failures') + 1
-    row.save(update_fields=['failures', 'window_started', 'locked_until'])
-    row.refresh_from_db()
+        row.save(update_fields=['failures', 'window_started', 'locked_until'])
+    else:
+        row.failures = F('failures') + 1
+        row.save(update_fields=['failures'])
+        row.refresh_from_db()
     if row.failures >= limit:
         row.locked_until = now + timedelta(seconds=settings.LOGIN_LOCKOUT_SECONDS)
         row.save(update_fields=['locked_until'])

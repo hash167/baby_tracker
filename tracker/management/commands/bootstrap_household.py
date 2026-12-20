@@ -1,14 +1,17 @@
 """Create the first household from environment variables.
 
 The first run requires every value and does not invent a password.
-A later run exits 0 when a household or that admin already exists.
-It does not change an existing password or any other stored row.
+A later run exits 0 when the household is already complete.
+It does not change an existing password. A partial first run is repaired.
 """
 
 import os
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandError
+from django.db import transaction
 
 from tracker.extra_models import AccountControl, Membership, Role
 from tracker.models import BabyProfile, Household
@@ -27,15 +30,10 @@ class Command(BaseCommand):
     help = 'Create the first admin, household, and baby from the environment.'
 
     def handle(self, *args, **options):
-        user_model = get_user_model()
-        if Household.objects.exists():
+        if _bootstrap_complete():
             self.stdout.write(
                 'Household already exists. The password was left unchanged.'
             )
-            return
-        username = os.environ.get('BOOTSTRAP_ADMIN_USERNAME', '')
-        if username and user_model.objects.filter(username=username).exists():
-            self.stdout.write('Admin already exists. The password was left unchanged.')
             return
         missing = [name for name in REQUIRED if not os.environ.get(name)]
         if missing:
@@ -47,21 +45,79 @@ class Command(BaseCommand):
                 'Replace placeholder bootstrap values before the first run: '
                 + ', '.join(placeholders)
             )
-        user = user_model.objects.create_user(
-            username=values['BOOTSTRAP_ADMIN_USERNAME'],
-            email=values['BOOTSTRAP_ADMIN_EMAIL'],
-            password=values['BOOTSTRAP_ADMIN_PASSWORD'],
-        )
-        household = Household(
-            name=values['BOOTSTRAP_HOUSEHOLD_NAME'],
-            timezone=values['BOOTSTRAP_TIMEZONE'],
-        )
-        household.save(actor=user)
-        baby = BabyProfile(
-            household=household,
-            name=values['BOOTSTRAP_BABY_NAME'],
-        )
-        baby.save(actor=user)
+        with transaction.atomic():
+            user = _admin_user(values)
+            household = _household(user, values)
+            _baby(user, household, values)
+            _admin_membership(user, household)
+            AccountControl.objects.get_or_create(user=user)
+        self.stdout.write('household created')
+
+
+def _bootstrap_complete() -> bool:
+    household = Household.objects.order_by('created_at', 'id').first()
+    if household is None:
+        return False
+    if not BabyProfile.objects.filter(household=household).exists():
+        return False
+    return Membership.objects.filter(
+        household=household,
+        role=Role.ADMIN,
+        is_active=True,
+    ).exists()
+
+
+def _admin_user(values):
+    user_model = get_user_model()
+    existing = user_model.objects.filter(
+        username=values['BOOTSTRAP_ADMIN_USERNAME']
+    ).first()
+    if existing is not None:
+        return existing
+    pending = user_model(
+        username=values['BOOTSTRAP_ADMIN_USERNAME'],
+        email=values['BOOTSTRAP_ADMIN_EMAIL'],
+    )
+    try:
+        validate_password(values['BOOTSTRAP_ADMIN_PASSWORD'], user=pending)
+    except ValidationError as exc:
+        raise CommandError(' '.join(exc.messages)) from exc
+    return user_model.objects.create_user(
+        username=values['BOOTSTRAP_ADMIN_USERNAME'],
+        email=values['BOOTSTRAP_ADMIN_EMAIL'],
+        password=values['BOOTSTRAP_ADMIN_PASSWORD'],
+    )
+
+
+def _household(user, values):
+    household = Household.objects.order_by('created_at', 'id').first()
+    if household is not None:
+        return household
+    household = Household(
+        name=values['BOOTSTRAP_HOUSEHOLD_NAME'],
+        timezone=values['BOOTSTRAP_TIMEZONE'],
+    )
+    household.save(actor=user)
+    return household
+
+
+def _baby(user, household, values):
+    baby = (
+        BabyProfile.objects.filter(household=household).order_by('created_at').first()
+    )
+    if baby is not None:
+        return baby
+    baby = BabyProfile(
+        household=household,
+        name=values['BOOTSTRAP_BABY_NAME'],
+    )
+    baby.save(actor=user)
+    return baby
+
+
+def _admin_membership(user, household):
+    membership = Membership.objects.filter(household=household, user=user).first()
+    if membership is None:
         membership = Membership(
             household=household,
             user=user,
@@ -69,5 +125,9 @@ class Command(BaseCommand):
             is_active=True,
         )
         membership.save(actor=user)
-        AccountControl.objects.get_or_create(user=user)
-        self.stdout.write('household created')
+        return membership
+    if membership.role != Role.ADMIN or not membership.is_active:
+        membership.role = Role.ADMIN
+        membership.is_active = True
+        membership.save(actor=user, expected_version=membership.version)
+    return membership

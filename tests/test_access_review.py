@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from datetime import timedelta
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -14,8 +15,10 @@ from django.utils import timezone
 from tests.factories import SYNTHETIC_PASSWORD, CaregiverFactory, EventFactory
 from tests.helpers import add_member, login, make_household
 from tracker.access import (
+    _bump,
     _pair_digest,
     create_invitation,
+    lockout_status,
     record_login_failure,
     update_membership,
 )
@@ -360,3 +363,63 @@ def test_concurrent_invites_for_one_email_create_one_account():
     assert (
         get_user_model().objects.filter(email='race-caregiver@example.com').count() == 1
     )
+
+
+def test_expired_throttle_window_resets_the_failure_count():
+    username = 'synth_window_reset'
+    ip = '203.0.113.50'
+    started = timezone.now()
+    for _attempt in range(5):
+        record_login_failure(username, ip, now=started)
+    assert lockout_status(username, ip, now=started) is True
+    later = started + timedelta(seconds=901)
+    assert lockout_status(username, ip, now=later) is False
+    record_login_failure(username, ip, now=later)
+    row = LoginThrottle.objects.get(subject_hash=_pair_digest(username, ip))
+    assert row.failures == 1
+    assert row.locked_until is None
+    assert lockout_status(username, ip, now=later) is False
+
+
+def test_throttle_bump_recreates_a_row_cleared_by_a_successful_login(monkeypatch):
+    digest = _pair_digest('synth_cleared', '203.0.113.60')
+    LoginThrottle.objects.create(subject_hash=digest, failures=2)
+    original = LoginThrottle.objects.select_for_update
+    calls = {'count': 0}
+
+    def flaky_select_for_update(*args, **kwargs):
+        queryset = original(*args, **kwargs)
+        calls['count'] += 1
+        if calls['count'] == 1:
+            LoginThrottle.objects.filter(subject_hash=digest).delete()
+        return queryset
+
+    monkeypatch.setattr(
+        LoginThrottle.objects,
+        'select_for_update',
+        flaky_select_for_update,
+    )
+    _bump(digest, now=timezone.now(), limit=5)
+    row = LoginThrottle.objects.get(subject_hash=digest)
+    assert row.failures == 1
+
+
+def test_deactivated_login_matches_a_bad_password(client):
+    household, _baby, admin = make_household()
+    user, membership = add_member(
+        household, Role.PARENT, actor=admin, username='synth_hidden_deactivated'
+    )
+    membership.is_active = False
+    membership.save(actor=admin, expected_version=membership.version)
+    bad = client.post(
+        '/login/',
+        {'username': user.username, 'password': 'wrong-synthetic'},  # nosec B105
+    )
+    deactivated = Client().post(
+        '/login/',
+        {'username': user.username, 'password': SYNTHETIC_PASSWORD},
+    )
+    assert bad.status_code == deactivated.status_code == 400
+    assert b'Those credentials were not accepted.' in bad.content
+    assert b'Those credentials were not accepted.' in deactivated.content
+    assert b'deactivated' not in deactivated.content.lower()
