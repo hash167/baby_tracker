@@ -16,7 +16,8 @@ from django.contrib.auth import get_user_model
 
 from tracker.models import BabyProfile, Event, Household
 
-SYNTHETIC_PASSWORD = 'synthetic-not-a-real-password'
+# Fixed synthetic value for tests. Not a credential.
+SYNTHETIC_PASSWORD = 'synthetic-not-a-real-password'  # nosec B105
 
 
 class CaregiverFactory(factory.django.DjangoModelFactory):

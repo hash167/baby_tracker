@@ -1,5 +1,7 @@
-# Required status checks: CI / lint, CI / pytest, CI / migrations, CI / playwright.
-# Branch protection is a repository setting and is not configured here.
+# Jobs: lint, pytest, migrations, playwright, dependency-audit, bandit,
+# deploy-check, secrets, and ci-required. ci-required succeeds only when the
+# other eight jobs succeed, so branch protection can require that one check.
+# Branch protection itself is a repository setting and is not configured here.
 # Credentials match docker-compose.yml. They are local/dev values, not production secrets.
 name: CI
 
@@ -178,3 +180,105 @@ jobs:
             e2e/playwright-report/
           retention-days: 7
           if-no-files-found: ignore
+
+  dependency-audit:
+    name: dependency-audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install Python
+        run: uv python install
+      - name: Audit locked dependencies
+        run: ./scripts/audit_dependencies.sh
+
+  bandit:
+    name: bandit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install Python
+        run: uv python install
+      - name: Bandit
+        run: ./scripts/bandit.sh
+
+  deploy-check:
+    name: deploy-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install libpq
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpq5
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install Python and dependencies
+        run: |
+          uv python install
+          uv sync --frozen
+      - name: Django check --deploy
+        run: ./scripts/deploy_check.sh
+
+  secrets:
+    name: secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install Python
+        run: uv python install
+      - name: Scan working tree and full git history
+        run: ./scripts/scan_secrets.sh
+      - name: Block CSV exports and database dumps
+        run: python3 scripts/forbid_data_files.py --all
+      - name: Pre-commit hooks
+        run: uvx pre-commit==4.7.0 run --all-files
+
+  ci-required:
+    name: ci-required
+    if: always()
+    needs:
+      - lint
+      - pytest
+      - migrations
+      - playwright
+      - dependency-audit
+      - bandit
+      - deploy-check
+      - secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every CI job
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          needs = json.loads(os.environ['NEEDS'])
+          failed = {
+              name: job.get('result')
+              for name, job in needs.items()
+              if job.get('result') != 'success'
+          }
+          if failed:
+              print(failed)
+              sys.exit(1)
+          print('all required jobs succeeded')
+          PY
