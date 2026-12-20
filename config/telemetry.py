@@ -128,7 +128,17 @@ _OTLP_HEADER_ENV_VARS = (
 _SDK_VERSION_RE = re.compile(r'^[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*$')
 _DJANGO_CONVERTER = re.compile(r'<(?:int|str|slug|uuid|path):([A-Za-z_][A-Za-z0-9_]*)>')
 _DJANGO_BARE = re.compile(r'<([A-Za-z_][A-Za-z0-9_]*)>')
-_SQL_TOKEN = re.compile(r'^[A-Z]+')
+_SQL_TOKEN = re.compile(r'^[A-Z]+$')
+_SCOPE_VERSION = re.compile(r'^[0-9]+\.[0-9]+[0-9A-Za-z.+-]*$')
+_ALLOWED_SCOPE_NAMES = frozenset(
+    {
+        'baby-tracker',
+        'opentelemetry.instrumentation.django',
+        'opentelemetry.instrumentation.psycopg',
+        'opentelemetry.instrumentation.urllib',
+        'opentelemetry.instrumentation.urllib3',
+    }
+)
 _ROUTE_SEGMENT = re.compile(r'^(?:[A-Za-z0-9_.-]+|\{[A-Za-z_][A-Za-z0-9_]*\})$')
 # Space is allowed in span names ("GET /healthz") and checked separately.
 _LEAK_CHARS = frozenset('@?=&\n\r\t<>\'"`%')
@@ -305,7 +315,12 @@ class SanitizingSpanExporter(SpanExporter):
         if not safe:
             return SpanExportResult.SUCCESS
         try:
-            return self._delegate.export(safe)
+            # Collector POSTs use urllib3, which this process instruments.
+            # Suppress that so an export cannot create another span to export.
+            from opentelemetry.instrumentation.utils import suppress_instrumentation
+
+            with suppress_instrumentation():
+                return self._delegate.export(safe)
         except Exception as exc:
             logger.warning('OpenTelemetry export failed: %s', type(exc).__name__)
             return SpanExportResult.FAILURE
@@ -401,7 +416,7 @@ def build_sanitized_span(span: ReadableSpan) -> ReadableSpan:
         status=Status(code),
         start_time=span.start_time,
         end_time=span.end_time,
-        instrumentation_scope=span.instrumentation_scope,
+        instrumentation_scope=_safe_scope(span.instrumentation_scope),
     )
 
 
@@ -891,6 +906,24 @@ def _clean_context(context: SpanContext) -> SpanContext:
     )
 
 
+def _safe_scope(scope):
+    """Keep a known instrumentor name and a version. Drop schema and attributes."""
+    if scope is None:
+        return None
+    from opentelemetry.sdk.util.instrumentation import InstrumentationScope
+
+    name = scope.name if scope.name in _ALLOWED_SCOPE_NAMES else 'baby-tracker'
+    version = scope.version
+    if not isinstance(version, str) or not _SCOPE_VERSION.fullmatch(version):
+        version = None
+    return InstrumentationScope(
+        name=name,
+        version=version,
+        schema_url='',
+        attributes={},
+    )
+
+
 def _name_is_safe(name: str) -> bool:
     if name in DB_OPERATIONS or name in HTTP_METHODS or name in {'postgresql', 'span'}:
         return True
@@ -940,6 +973,19 @@ def _span_still_unsafe(span: ReadableSpan) -> bool:
             values.extend(_strings(span.resource.attributes))
             if not set(span.resource.attributes).issubset(_RESOURCE_KEYS):
                 return True
+        scope = span.instrumentation_scope
+        if scope is not None:
+            if scope.name not in _ALLOWED_SCOPE_NAMES:
+                return True
+            if scope.schema_url:
+                return True
+            if scope.attributes:
+                return True
+            if scope.version and not _SCOPE_VERSION.fullmatch(scope.version):
+                return True
+            values.extend(
+                text for text in (scope.name, scope.version, scope.schema_url) if text
+            )
         route = (span.attributes or {}).get('http.route')
         known_route = isinstance(route, str) and route in known_django_route_templates()
         for text in values:

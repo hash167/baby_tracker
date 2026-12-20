@@ -6,7 +6,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExportResult
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
     InMemorySpanExporter,
 )
@@ -94,6 +94,8 @@ def _span_text(spans) -> str:
         scope = span.instrumentation_scope
         if scope is not None:
             add(scope.name)
+            add(scope.version)
+            add(scope.schema_url)
             add(getattr(scope, 'attributes', None))
         add(span.to_json())
     return '\n'.join(chunks)
@@ -743,3 +745,72 @@ def test_export_clears_context_and_parent_tracestate():
     assert NOTE not in _span_text(finished)
     # The exporter builds a new span; the input object is left unchanged.
     assert len(span.context.trace_state) == 1
+
+
+def test_scope_fields_cannot_carry_secrets():
+    from opentelemetry.sdk.trace import ReadableSpan
+    from opentelemetry.sdk.util.instrumentation import InstrumentationScope
+
+    span = ReadableSpan(
+        name='GET',
+        resource=safe_resource(),
+        start_time=1,
+        end_time=2,
+        instrumentation_scope=InstrumentationScope(
+            name=f'opentelemetry.instrumentation.{NOTE}',
+            version='0.66b2',
+            schema_url=f'https://example.test/{NOTE}',
+            attributes={'note': NOTE, 'baby': LOWER_NAME},
+        ),
+    )
+    memory = InMemorySpanExporter()
+    SanitizingSpanExporter(memory).export([span])
+    finished = memory.get_finished_spans()
+    assert len(finished) == 1
+    scope = finished[0].instrumentation_scope
+    assert scope is not None
+    assert scope.name == 'baby-tracker'
+    assert scope.version == '0.66b2'
+    assert not scope.schema_url
+    assert not scope.attributes
+    assert NOTE not in _span_text(finished)
+    assert LOWER_NAME not in _span_text(finished)
+
+
+def test_direct_otlp_export_does_not_trace_the_collector(exported_spans):
+    hits = {'n': 0}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            hits['n'] += 1
+            length = int(self.headers.get('Content-Length', '0') or '0')
+            self.rfile.read(length)
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, fmt, *args):
+            return
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    provider = TracerProvider(resource=safe_resource())
+    memory = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(memory))
+    tracer = provider.get_tracer('telemetry-test')
+    with tracer.start_as_current_span('GET'):
+        pass
+    finished = memory.get_finished_spans()
+    exported_spans.clear()
+    try:
+        exporter = build_otlp_exporter(f'http://127.0.0.1:{port}/v1/traces')
+        result = SanitizingSpanExporter(exporter).export(finished)
+        assert result == SpanExportResult.SUCCESS
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        provider.shutdown()
+    assert hits['n'] == 1
+    assert exported_spans.get_finished_spans() == ()
