@@ -181,6 +181,18 @@ def test_event_save_accepts_household_id_as_a_uuid_string():
     assert event.version == 1
 
 
+def test_assigning_the_same_household_id_as_a_string_is_a_noop():
+    user = CaregiverFactory()
+    household = _household(user, timezone='UTC')
+    baby = _baby(user, household)
+    baby.household_id = str(baby.household_id)
+    baby.save(actor=user)
+    baby.refresh_from_db()
+    assert baby.household_id == household.pk
+    assert baby.version == 1
+    assert baby.history().filter(action=AuditEntry.Action.UPDATE).count() == 0
+
+
 def test_assigning_the_same_baby_id_as_a_string_is_a_noop():
     user = CaregiverFactory()
     baby = _baby(user, _household(user, timezone='UTC'))
@@ -200,6 +212,20 @@ def test_save_without_changes_does_not_bump_version_or_audit():
     household.refresh_from_db()
     assert household.version == 1
     assert household.history().count() == 1
+
+
+def test_editing_an_event_accepts_a_string_id_for_a_soft_deleted_baby():
+    user = CaregiverFactory()
+    baby = _baby(user, _household(user, timezone='UTC'))
+    event = _event(user, baby, datetime(2026, 6, 15, 15, tzinfo=UTC))
+    baby.delete(actor=user)
+    event.baby_id = str(baby.pk)
+    event.occurred_at = datetime(2026, 6, 15, 16, tzinfo=UTC)
+    event.save(actor=user)
+    event.refresh_from_db()
+    assert event.baby_id == baby.pk
+    assert event.occurred_at == datetime(2026, 6, 15, 16, tzinfo=UTC)
+    assert event.version == 2
 
 
 def test_soft_deleted_baby_drops_out_of_default_relations_but_event_can_load_it():
@@ -734,7 +760,7 @@ def test_soft_deleted_parent_is_rejected_for_new_rows_and_parent_changes():
     with pytest.raises(ValidationError, match='Baby is deleted'):
         blocked_under_baby.save(actor=user)
 
-    event.baby = baby
+    event.baby_id = str(baby.pk)
     # baby_id did not change, so the existing event stays editable.
     event.occurred_at = datetime(2026, 6, 15, 18, tzinfo=UTC)
     event.save(actor=user)
@@ -834,6 +860,22 @@ def test_audit_entries_are_append_only():
             cursor.execute('SET CONSTRAINTS ALL IMMEDIATE')
             cursor.execute('TRUNCATE tracker_auditentry')
         assert not AuditEntry.objects.filter(pk=entry.pk).exists()
+
+
+def test_allow_audit_truncate_does_not_leak_past_the_helper():
+    user = CaregiverFactory()
+    household = _household(user, timezone='UTC')
+    entry = household.history().get()
+    with transaction.atomic():
+        with allow_audit_truncate():
+            with connection.cursor() as cursor:
+                cursor.execute('SET CONSTRAINTS ALL IMMEDIATE')
+                cursor.execute('TRUNCATE tracker_auditentry')
+        assert not AuditEntry.objects.filter(pk=entry.pk).exists()
+        with pytest.raises(DatabaseError):
+            with transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute('TRUNCATE tracker_auditentry')
 
 
 def test_audit_history_follows_the_sequence_when_timestamps_match():

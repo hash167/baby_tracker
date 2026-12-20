@@ -156,6 +156,13 @@ def _share_lock(model, pk):
         return cursor.fetchone()
 
 
+def _normalized_id(model, field_name, value):
+    """Return a foreign-key id in the field's Python type, or None."""
+    if value in (None, ''):
+        return None
+    return model._meta.get_field(field_name).to_python(value)
+
+
 def _mutable_fields(model):
     for field in model._meta.concrete_fields:
         if field.primary_key or field.name in _FROZEN_ON_UPDATE:
@@ -499,7 +506,11 @@ class BabyProfile(AuditableModel):
             .values_list('household_id', flat=True)
             .first()
         )
-        if stored_household_id is not None and self.household_id != stored_household_id:
+        household_id = _normalized_id(BabyProfile, 'household', self.household_id)
+        stored_household_id = _normalized_id(
+            BabyProfile, 'household', stored_household_id
+        )
+        if stored_household_id is not None and household_id != stored_household_id:
             raise ValidationError(
                 {
                     'household': (
@@ -580,11 +591,8 @@ class Event(AuditableModel):
         )
         if baby_household_id is None:
             raise ValidationError({'baby': 'Baby does not exist.'})
-        household_field = self._meta.get_field('household')
-        household_id = self.household_id
-        if household_id:
-            household_id = household_field.to_python(household_id)
-        baby_household_id = household_field.to_python(baby_household_id)
+        household_id = _normalized_id(Event, 'household', self.household_id)
+        baby_household_id = _normalized_id(Event, 'household', baby_household_id)
         if not self._state.adding:
             stored_household_id = (
                 Event.all_objects.filter(pk=self.pk)
@@ -592,7 +600,9 @@ class Event(AuditableModel):
                 .first()
             )
             if stored_household_id is not None:
-                stored_household_id = household_field.to_python(stored_household_id)
+                stored_household_id = _normalized_id(
+                    Event, 'household', stored_household_id
+                )
                 if household_id and household_id != stored_household_id:
                     raise ValidationError(
                         {
@@ -653,17 +663,12 @@ class Event(AuditableModel):
                 .values('baby_id', 'household_id')
                 .first()
             )
-            household_field = self._meta.get_field('household')
             stored_household_id = (
                 None
                 if stored is None
-                else household_field.to_python(stored['household_id'])
+                else _normalized_id(Event, 'household', stored['household_id'])
             )
-            household_id = (
-                None
-                if not self.household_id
-                else household_field.to_python(self.household_id)
-            )
+            household_id = _normalized_id(Event, 'household', self.household_id)
             if (
                 stored_household_id is not None
                 and household_id is not None
@@ -676,13 +681,17 @@ class Event(AuditableModel):
                         )
                     }
                 )
-            current_baby_id = None if stored is None else stored['baby_id']
-            baby_id = self._meta.get_field('baby').to_python(self.baby_id)
+            current_baby_id = (
+                None
+                if stored is None
+                else _normalized_id(Event, 'baby', stored['baby_id'])
+            )
+            baby_id = _normalized_id(Event, 'baby', self.baby_id)
             baby_changed = current_baby_id != baby_id
             if (
                 baby_changed
                 and stored_household_id is not None
-                and household_field.to_python(baby['household_id'])
+                and _normalized_id(Event, 'household', baby['household_id'])
                 != stored_household_id
             ):
                 raise ValidationError(
@@ -700,28 +709,32 @@ class Event(AuditableModel):
             raise ValidationError({'household': 'Household is deleted.'})
 
     def _lock_parents_for_write(self, persisted_baby_id=None):
-        if not self.baby_id:
+        baby_id = _normalized_id(Event, 'baby', self.baby_id)
+        if not baby_id:
             return
-        if not self._state.adding and self.baby_id == persisted_baby_id:
+        persisted_baby_id = _normalized_id(Event, 'baby', persisted_baby_id)
+        if not self._state.adding and baby_id == persisted_baby_id:
             return
         baby_household_id = (
-            BabyProfile.all_objects.filter(pk=self.baby_id)
+            BabyProfile.all_objects.filter(pk=baby_id)
             .values_list('household_id', flat=True)
             .first()
         )
         if baby_household_id is None:
             raise ValidationError({'baby': 'Baby does not exist.'})
+        baby_household_id = _normalized_id(Event, 'household', baby_household_id)
         # Shared locks let concurrent event writes proceed together and still
         # block a parent soft delete. Lock the household before the baby.
         household = _share_lock(Household, baby_household_id)
-        baby = _share_lock(BabyProfile, self.baby_id)
+        baby = _share_lock(BabyProfile, baby_id)
         if baby is None:
             raise ValidationError({'baby': 'Baby does not exist.'})
         locked_household_id = (
-            BabyProfile.all_objects.filter(pk=self.baby_id)
+            BabyProfile.all_objects.filter(pk=baby_id)
             .values_list('household_id', flat=True)
             .first()
         )
+        locked_household_id = _normalized_id(Event, 'household', locked_household_id)
         if locked_household_id != baby_household_id:
             raise ValidationError({'baby': 'Baby does not exist.'})
         if baby[0] is not None:
