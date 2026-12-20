@@ -8,7 +8,12 @@
   {% if problem %}
     <p class="error" role="alert">{{ problem }}</p>
   {% endif %}
-  {% if ask_for_token %}
+  {% if signed_in %}
+    <form method="post" action="{% url 'logout' %}">
+      {% csrf_token %}
+      <button type="submit">Sign out</button>
+    </form>
+  {% elif ask_for_token %}
     <form method="post" action="{% url 'accept-invite' %}">
       {% csrf_token %}
       <label>Invitation token

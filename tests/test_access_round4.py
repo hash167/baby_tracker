@@ -11,15 +11,15 @@ from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection, connections
-from django.test import Client, override_settings
+from django.test import Client
 from django.utils import timezone
 
 from tests.factories import SYNTHETIC_PASSWORD, CaregiverFactory
 from tests.helpers import add_member, login, make_household
 from tests.test_bootstrap import _set_env
-from tracker.access import _ip_digest, create_invitation, record_login_failure
+from tracker.access import create_invitation, record_login_failure
 from tracker.days import zone_or_utc
-from tracker.extra_models import Invitation, LoginThrottle, Role
+from tracker.extra_models import Invitation, Role
 from tracker.models import Household
 
 pytestmark = pytest.mark.django_db
@@ -62,8 +62,7 @@ def test_username_case_variants_share_one_lockout():
     assert other_case.status_code == 429
 
 
-@override_settings(LOGIN_IP_MAX_FAILURES=3, LOGIN_MAX_FAILURES=50)
-def test_successful_login_clears_the_ip_throttle():
+def test_successful_login_does_not_use_an_ip_wide_throttle():
     household, _baby, actor = make_household()
     user, _membership = add_member(
         household, Role.PARENT, actor=actor, username='synth_ip_clear'
@@ -74,7 +73,6 @@ def test_successful_login_clears_the_ip_throttle():
     client = Client(REMOTE_ADDR=ip)
     signed_in = login(client, user)
     assert signed_in.status_code == 302
-    assert LoginThrottle.objects.filter(subject_hash=_ip_digest(ip)).exists()
     again = Client(REMOTE_ADDR=ip).post(
         '/login/',
         {'username': 'missing-user', 'password': 'wrong-synthetic'},  # nosec B105
@@ -173,7 +171,7 @@ def test_portal_invite_uses_post_redirect_get():
     shown = client.get('/portal/')
     assert b'/invite/accept/#' in shown.content
     again = client.get('/portal/')
-    assert b'/invite/accept/#' not in again.content
+    assert b'/invite/accept/#' in again.content
 
 
 def test_email_unique_migration_uses_the_user_table_name():

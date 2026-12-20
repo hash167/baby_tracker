@@ -34,7 +34,20 @@ INVITE_SALT = 'baby-tracker-invite'
 
 
 def client_ip(request) -> str:
-    return (request.META.get('REMOTE_ADDR') or '').strip()
+    remote = (request.META.get('REMOTE_ADDR') or '').strip()
+    trusted = {
+        str(item).strip()
+        for item in getattr(settings, 'TRUSTED_PROXY_IPS', ())
+        if str(item).strip()
+    }
+    if remote not in trusted:
+        return remote
+    forwarded = request.META.get('HTTP_X_FORWARDED_FOR') or ''
+    hops = [part.strip() for part in forwarded.split(',') if part.strip()]
+    for hop in reversed(hops):
+        if hop not in trusted:
+            return hop
+    return remote
 
 
 def subject_hash(value: str) -> str:
@@ -59,9 +72,7 @@ def _locked(digest: str, *, now) -> bool:
 
 def lockout_status(username: str, ip: str, *, now=None):
     now = now or timezone.now()
-    return _locked(_pair_digest(username, ip), now=now) or _locked(
-        _ip_digest(ip), now=now
-    )
+    return _locked(_pair_digest(username, ip), now=now)
 
 
 def lock_login_attempt(username: str, ip: str, *, now=None) -> bool:
@@ -72,9 +83,8 @@ def lock_login_attempt(username: str, ip: str, *, now=None) -> bool:
     is written.
     """
     now = now or timezone.now()
-    digests = sorted({_pair_digest(username, ip), _ip_digest(ip)})
-    rows = [_lock_throttle_row(digest, now=now) for digest in digests]
-    return any(row.locked_until is not None and row.locked_until > now for row in rows)
+    row = _lock_throttle_row(_pair_digest(username, ip), now=now)
+    return row.locked_until is not None and row.locked_until > now
 
 
 def _lock_throttle_row(digest: str, *, now):
@@ -119,7 +129,6 @@ def _bump(digest: str, *, now, limit: int) -> None:
 def record_login_failure(username: str, ip: str, *, now=None) -> None:
     now = now or timezone.now()
     _bump(_pair_digest(username, ip), now=now, limit=settings.LOGIN_MAX_FAILURES)
-    _bump(_ip_digest(ip), now=now, limit=settings.LOGIN_IP_MAX_FAILURES)
 
 
 def clear_login_failures(username: str, ip: str) -> None:
@@ -139,12 +148,13 @@ def user_for_login(identifier: str):
     if not identifier:
         return None
     user_model = get_user_model()
-    if '@' in identifier:
-        matches = list(user_model.objects.filter(email__iexact=identifier)[:2])
-        if len(matches) != 1:
-            return None
-        return matches[0]
-    return user_model.objects.filter(username=identifier).first()
+    by_username = user_model.objects.filter(username=identifier).first()
+    if by_username is not None:
+        return by_username
+    matches = list(user_model.objects.filter(email__iexact=identifier)[:2])
+    if len(matches) != 1:
+        return None
+    return matches[0]
 
 
 def active_admin_count(household) -> int:
@@ -295,7 +305,10 @@ def invitation_from_token(token: str):
 
 def username_for_email(email: str) -> str:
     user_model = get_user_model()
-    base = email.split('@', 1)[0][:140] or 'member'
+    local = email.split('@', 1)[0][:140]
+    base = (
+        ''.join(char for char in local if char.isalnum() or char in '.@+_-') or 'member'
+    )
     candidate = base
     suffix = 1
     while user_model.objects.filter(username=candidate).exists():
@@ -369,12 +382,22 @@ def update_membership(*, actor, membership, role, is_active: bool):
     locked.role = role
     locked.is_active = is_active
     locked.save(actor=actor, expected_version=locked.version)
+    if active_changed:
+        _sync_user_active(locked.user)
     if role_changed or (active_changed and not is_active):
         revoke_all_sessions(locked.user, actor=actor, membership=locked)
     membership.role = locked.role
     membership.is_active = locked.is_active
     membership.version = locked.version
     return locked
+
+
+def _sync_user_active(user) -> None:
+    has_active = Membership.objects.filter(user=user, is_active=True).exists()
+    if user.is_active == has_active:
+        return
+    user.is_active = has_active
+    user.save(update_fields=['is_active'])
 
 
 def sign_out_everywhere(*, actor, membership):

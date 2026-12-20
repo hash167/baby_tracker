@@ -181,6 +181,10 @@ def accept_invite(request):
         username = username_for_email(invitation.email)
         request.session['invite_token'] = token
     usable = invitation is not None and not problem
+    signed_in = request.user.is_authenticated
+    if signed_in:
+        problem = 'Sign out before accepting an invitation.'
+        usable = False
     wants_password = bool(
         request.POST.get('new_password1') or request.POST.get('new_password2')
     )
@@ -215,7 +219,8 @@ def accept_invite(request):
                 'invitation': invitation,
                 'username': username,
                 'token': token if usable else '',
-                'ask_for_token': not usable,
+                'ask_for_token': not usable and not signed_in,
+                'signed_in': signed_in,
             },
         )
     )
@@ -233,6 +238,12 @@ def password_change(request):
         update_session_auth_hash(request, user)
         drop_tracked_session(previous_key)
         bind_session(request, user, request.membership)
+        revoke_other_sessions(
+            request,
+            user,
+            actor=user,
+            membership=request.membership,
+        )
         return redirect('home')
     return render(request, 'tracker/password.html', {'form': form})
 
@@ -273,8 +284,10 @@ def portal(request):
         return HttpResponseForbidden('You cannot do that.')
     invite_link = ''
     error = ''
-    if request.method == 'GET':
-        invite_link = request.session.pop('last_invite_link', '')
+    invite_link = request.session.get('last_invite_link', '')
+    if request.method == 'POST' and request.POST.get('form') == 'dismiss-invite':
+        request.session.pop('last_invite_link', None)
+        return redirect('portal')
     if request.method == 'POST' and request.POST.get('form') == 'invite':
         try:
             _invitation, token = create_invitation(

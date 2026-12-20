@@ -234,7 +234,11 @@ def test_admin_portal_invites_and_audits(client):
     shown = client.get('/portal/')
     assert b'/invite/accept/#' in shown.content
     refreshed = client.get('/portal/')
-    assert b'/invite/accept/#' not in refreshed.content
+    assert b'/invite/accept/#' in refreshed.content
+    dismissed = client.post('/portal/', {'form': 'dismiss-invite'})
+    assert dismissed.status_code == 302
+    cleared = client.get('/portal/')
+    assert b'/invite/accept/#' not in cleared.content
     assert AuditEntry.objects.count() > before
     assert not get_user_model().objects.filter(email='doula@example.com').exists()
     page = client.get('/portal/')

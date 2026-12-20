@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, connections
-from django.test import Client, override_settings
+from django.test import Client
 from django.utils import timezone
 
 from tests.factories import SYNTHETIC_PASSWORD, CaregiverFactory, EventFactory
@@ -145,20 +145,23 @@ def test_login_lockout_on_one_ip_does_not_block_another_ip():
     assert owner.get('/sessions/').status_code == 200
 
 
-@override_settings(LOGIN_IP_MAX_FAILURES=3, LOGIN_MAX_FAILURES=50)
-def test_one_ip_is_limited_across_usernames():
+def test_one_ip_does_not_lock_a_different_username():
+    household, _baby, actor = make_household()
+    user, _membership = add_member(
+        household, Role.PARENT, actor=actor, username='synth_shared_ip'
+    )
     client = Client(REMOTE_ADDR='203.0.113.30')
-    for index in range(3):
+    for index in range(5):
         response = client.post(
             '/login/',
             {'username': f'missing-{index}', 'password': 'wrong-synthetic'},  # nosec B105
         )
         assert response.status_code == 400
-    blocked = client.post(
+    allowed = client.post(
         '/login/',
-        {'username': 'missing-later', 'password': 'wrong-synthetic'},  # nosec B105
+        {'username': user.username, 'password': SYNTHETIC_PASSWORD},
     )
-    assert blocked.status_code == 429
+    assert allowed.status_code == 302
 
 
 def test_open_redirect_next_values_are_rejected(client):

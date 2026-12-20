@@ -9,6 +9,11 @@
   {% if invite_link %}
     <p>Share this one-time link. It is not shown again.</p>
     <p id="invite-link"><a href="{{ invite_link }}">{{ invite_link }}</a></p>
+    <form method="post">
+      {% csrf_token %}
+      <input type="hidden" name="form" value="dismiss-invite">
+      <button type="submit">Dismiss</button>
+    </form>
   {% endif %}
   <h2>Invite</h2>
   <form method="post">
