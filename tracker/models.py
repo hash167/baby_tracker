@@ -320,14 +320,16 @@ class AuditableModel(models.Model):
             if current.deleted_at is not None:
                 raise DeletedRecord(model_label=model_label, pk=self.pk)
             self._prepare_for_write()
+            # Normalize before diffing so a UUID passed as a string is not a change.
+            self.full_clean()
             assignments = {}
             for field in _mutable_fields(type(self)):
-                new_value = getattr(self, field.attname)
+                new_value = field.to_python(getattr(self, field.attname))
+                setattr(self, field.attname, new_value)
                 if getattr(current, field.attname) != new_value:
                     assignments[field.attname] = new_value
             if not assignments:
                 return None
-            self.full_clean()
             now = dj_timezone.now()
             assignments['version'] = expected + 1
             assignments['updated_by_id'] = actor_.pk
@@ -578,7 +580,13 @@ class Event(AuditableModel):
         )
         if baby_household_id is None:
             raise ValidationError({'baby': 'Baby does not exist.'})
-        if self.household_id and self.household_id != baby_household_id:
+        household_id = self.household_id
+        if household_id:
+            household_id = self._meta.get_field('household').to_python(household_id)
+        baby_household_id = self._meta.get_field('household').to_python(
+            baby_household_id
+        )
+        if household_id and household_id != baby_household_id:
             raise ValidationError(
                 {'household': 'Baby belongs to a different household.'}
             )

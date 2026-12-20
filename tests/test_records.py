@@ -166,6 +166,32 @@ def test_stale_version_raises_and_does_not_audit_or_overwrite():
     )
 
 
+def test_event_save_accepts_household_id_as_a_uuid_string():
+    user = CaregiverFactory()
+    baby = _baby(user, _household(user, timezone='UTC'))
+    event = Event(
+        baby=baby,
+        household_id=str(baby.household_id),
+        occurred_at=datetime(2026, 6, 15, 15, tzinfo=UTC),
+    )
+    event.save(actor=user)
+    event.refresh_from_db()
+    assert event.household_id == baby.household_id
+    assert event.version == 1
+
+
+def test_assigning_the_same_baby_id_as_a_string_is_a_noop():
+    user = CaregiverFactory()
+    baby = _baby(user, _household(user, timezone='UTC'))
+    event = _event(user, baby, datetime(2026, 6, 15, 15, tzinfo=UTC))
+    event.baby_id = str(baby.pk)
+    event.save(actor=user)
+    event.refresh_from_db()
+    assert event.baby_id == baby.pk
+    assert event.version == 1
+    assert event.history().filter(action=AuditEntry.Action.UPDATE).count() == 0
+
+
 def test_save_without_changes_does_not_bump_version_or_audit():
     user = CaregiverFactory()
     household = _household(user, timezone='UTC')
@@ -722,6 +748,12 @@ def test_audit_entries_are_append_only():
                 )
     entry.refresh_from_db()
     assert entry.action == AuditEntry.Action.CREATE
+
+    with pytest.raises(DatabaseError):
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute('TRUNCATE tracker_auditentry')
+    assert AuditEntry.objects.filter(pk=entry.pk).exists()
 
 
 def test_audit_history_follows_the_sequence_when_timestamps_match():

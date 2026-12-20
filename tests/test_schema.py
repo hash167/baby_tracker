@@ -116,6 +116,7 @@ def test_partial_indexes_and_version_checks_exist():
     assert 'baby_household_frozen' in triggers
     assert 'event_household_matches_baby' in event_triggers
     assert 'auditentry_append_only' in audit_triggers
+    assert 'auditentry_append_only_truncate' in audit_triggers
 
 
 def test_default_managers_hide_deleted_rows():
