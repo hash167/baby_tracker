@@ -42,7 +42,14 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 url="https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/${asset}"
 curl -fsSL -o "${tmp}/gitleaks.tar.gz" "$url"
-echo "${sha256}  ${tmp}/gitleaks.tar.gz" | sha256sum -c -
+if command -v sha256sum >/dev/null 2>&1; then
+  echo "${sha256}  ${tmp}/gitleaks.tar.gz" | sha256sum -c -
+elif command -v shasum >/dev/null 2>&1; then
+  echo "${sha256}  ${tmp}/gitleaks.tar.gz" | shasum -a 256 -c -
+else
+  echo "sha256sum or shasum is required to verify gitleaks" >&2
+  exit 2
+fi
 tar -xzf "${tmp}/gitleaks.tar.gz" -C "$tmp" gitleaks
 install -m 0755 "${tmp}/gitleaks" "${dest}/gitleaks"
 

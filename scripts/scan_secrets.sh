@@ -18,7 +18,33 @@ fi
 
 hist="$(mktemp)"
 tree="$(mktemp)"
-trap 'rm -f "$hist" "$tree"' EXIT
+scan_dir="$(mktemp -d)"
+file_list="$(mktemp)"
+trap 'rm -f "$hist" "$tree" "$file_list"; rm -rf "$scan_dir"' EXIT
+
+# Working-tree scan covers tracked files and untracked files that are not
+# gitignored. Copy them so gitleaks --no-git does not read .env, .venv,
+# node_modules, or other ignored paths.
+git -C "$root" ls-files -z --cached --others --exclude-standard > "$file_list"
+python3 - "$root" "$scan_dir" "$file_list" <<'PY'
+import shutil
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve()
+scan_dir = Path(sys.argv[2])
+raw = Path(sys.argv[3]).read_bytes()
+for item in raw.split(b'\0'):
+    if not item:
+        continue
+    relative = item.decode()
+    source = root / relative
+    if source.is_symlink() or not source.is_file():
+        continue
+    destination = scan_dir / relative
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, destination, follow_symlinks=False)
+PY
 
 set +e
 # No --log-opts: gitleaks' default is `git log -p --full-history --all`,
@@ -32,7 +58,7 @@ gitleaks detect \
   >/dev/null 2>&1
 hist_status=$?
 gitleaks detect \
-  --source "$root" \
+  --source "$scan_dir" \
   --no-git \
   --redact \
   --report-format json \

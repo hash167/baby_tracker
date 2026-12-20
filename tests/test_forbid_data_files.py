@@ -24,6 +24,11 @@ import forbid_data_files  # noqa: E402
         ('exports/nara.csv', 'csv export outside tests/fixtures/'),
         ('tests/fixtures.csv', 'csv export outside tests/fixtures/'),
         ('tests/fixtures/../outside.csv', 'csv export outside tests/fixtures/'),
+        ('../tests/fixtures/synthetic.csv', 'csv export outside tests/fixtures/'),
+        (
+            'tests/fixtures/../../outside.csv',
+            'csv export outside tests/fixtures/',
+        ),
         ('notes.txt', None),
         ('tests/fixtures/backup.sql', 'database dump'),
         ('backups/baby.sql.gz', 'database dump'),

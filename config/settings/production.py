@@ -36,17 +36,33 @@ _behind_proxy = os.environ.get('DJANGO_BEHIND_PROXY', '').lower() in {
     'true',
     'yes',
 }
+
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, '').lower() in {'1', 'true', 'yes'}
+
+
 if _behind_proxy:
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
     SECURE_SSL_REDIRECT = True
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
     SECURE_REDIRECT_EXEMPT = [r'^healthz$']
-    # Required for `check --deploy` once TLS terminates in front of gunicorn.
-    # The public hostname, CSRF_TRUSTED_ORIGINS, and CSP stay with issue #36.
-    SECURE_HSTS_SECONDS = 31536000
-    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
-    SECURE_HSTS_PRELOAD = True
+    # Short default until the public hostname is finalized in issue #36.
+    # includeSubDomains and preload stay off unless explicitly enabled.
+    SECURE_HSTS_SECONDS = int(os.environ.get('DJANGO_SECURE_HSTS_SECONDS', '3600'))
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = _env_flag('DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS')
+    SECURE_HSTS_PRELOAD = _env_flag('DJANGO_SECURE_HSTS_PRELOAD')
+    # check --deploy warns until those two flags are on. Silence only the
+    # flags that are still off so a later enablement is still checked.
+    SILENCED_SYSTEM_CHECKS = [
+        check
+        for check, enabled in (
+            ('security.W005', SECURE_HSTS_INCLUDE_SUBDOMAINS),
+            ('security.W021', SECURE_HSTS_PRELOAD),
+        )
+        if not enabled
+    ]
 else:
     SECURE_SSL_REDIRECT = False
     SESSION_COOKIE_SECURE = False

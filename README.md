@@ -48,7 +48,7 @@ PostgreSQL 16 is the database for local development, pytest, and production sett
 Versions locked in [`uv.lock`](uv.lock) today:
 
 - Python 3.15 ([`.python-version`](.python-version); `requires-python` is `>=3.15` in [`pyproject.toml`](pyproject.toml))
-- Django 6.1.3
+- Django 6.1.4
 - django-htmx 1.29.0
 - gunicorn 26.2.0
 - WhiteNoise 6.12.0
@@ -113,7 +113,7 @@ The [Dockerfile](Dockerfile) sets `DJANGO_SETTINGS_MODULE=config.settings.produc
 
 `GET /healthz` on the published port returns `ok`.
 
-Set `DJANGO_BEHIND_PROXY=true` only when a TLS-terminating proxy overwrites `X-Forwarded-Proto` and clients cannot reach gunicorn's port directly. The flag turns on the secure proxy header, the HTTPS redirect, secure cookies, and HSTS together. `/healthz` is exempt from that redirect. The public hostname, `CSRF_TRUSTED_ORIGINS`, and a content security policy are still [issue #36](https://github.com/hash167/baby_tracker/issues/36).
+Set `DJANGO_BEHIND_PROXY=true` only when a TLS-terminating proxy overwrites `X-Forwarded-Proto` and clients cannot reach gunicorn's port directly. The flag turns on the secure proxy header, the HTTPS redirect, secure cookies, and HSTS together. `/healthz` is exempt from that redirect. HSTS defaults to `max-age=3600` without `includeSubDomains` or `preload`. Override `DJANGO_SECURE_HSTS_SECONDS`, `DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS`, and `DJANGO_SECURE_HSTS_PRELOAD` only after the public hostname is finalized. `check --deploy` silences `security.W005` and `security.W021` while those two flags stay off. The public hostname, `CSRF_TRUSTED_ORIGINS`, and a content security policy are still [issue #36](https://github.com/hash167/baby_tracker/issues/36).
 
 `./scripts/deploy_check.sh` runs `manage.py check --deploy --fail-level WARNING` with `DJANGO_SETTINGS_MODULE=config.settings.production` and `DJANGO_BEHIND_PROXY=true`. That command must pass. The plain-HTTP container command above does not set the proxy flag, and `./scripts/deploy_check.sh --without-proxy` is expected to fail those HTTPS checks.
 
@@ -160,7 +160,7 @@ Playwright needs Node.js 22. It loads Django's admin login at `/admin/login/` (t
 | `CI / deploy-check` | `manage.py check --deploy --fail-level WARNING` fails with production settings and `DJANGO_BEHIND_PROXY=true` |
 | `CI / secrets` | gitleaks finds a secret in the working tree or any commit in the clone, a CSV export sits outside `tests/fixtures/`, a database dump is tracked, or the pre-commit hooks fail |
 
-A pull request with a failing unit test, a missing migration, a failing Playwright test, a vulnerable locked dependency, a Bandit finding, a failing deploy check, or a secret / export / dump finding fails CI. Playwright uploads `e2e/test-results/` (traces and failure screenshots) only after a browser failure. Those artifacts are the login page, not household data. The secrets job checks out full history (`fetch-depth: 0`). Gitleaks then uses its default `git log --full-history --all`, so a secret introduced in an earlier commit of the branch still fails the job after it is deleted from the tip. A separate `--no-git` pass scans the working tree.
+A pull request with a failing unit test, a missing migration, a failing Playwright test, a vulnerable locked dependency, a Bandit finding, a failing deploy check, or a secret / export / dump finding fails CI. Playwright uploads `e2e/test-results/` (traces and failure screenshots) only after a browser failure. Those artifacts are the login page, not household data. The secrets job checks out full history (`fetch-depth: 0`). Gitleaks then uses its default `git log --full-history --all`, so a secret introduced in an earlier commit of the branch still fails the job after it is deleted from the tip. A separate `--no-git` pass scans only tracked files and untracked files that are not gitignored.
 
 The lint, pytest, migrations, and Playwright names are the required status checks called out when CI was added. The four security jobs fail the same workflow. Enabling any of them in branch protection is a repository setting and is not part of this change.
 
@@ -178,4 +178,4 @@ uvx pre-commit==4.7.0 install
 uvx pre-commit==4.7.0 run --all-files
 ```
 
-`scan_secrets.sh` installs gitleaks 8.30.1 after checking the published checksum, then scans the working tree and every commit in the clone. Its summary prints the rule, path, and commit. It does not print secret values. Pinned versions: pip-audit 2.10.1, Bandit 1.9.4, gitleaks 8.30.1, pre-commit 4.7.0.
+`scan_secrets.sh` installs gitleaks 8.30.1 after checking the published checksum, then scans every commit in the clone and the tracked plus non-ignored working-tree files. Gitignored paths such as `.env`, `.venv`, and `e2e/node_modules` are not part of that working-tree scan. Its summary prints the rule, path, and commit. It does not print secret values. Pinned versions: pip-audit 2.10.1, Bandit 1.9.4, gitleaks 8.30.1, pre-commit 4.7.0.
