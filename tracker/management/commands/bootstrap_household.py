@@ -70,14 +70,9 @@ def _bootstrap_complete() -> bool:
     household = Household.objects.order_by('created_at', 'id').first()
     if household is None:
         return False
-    if not BabyProfile.objects.filter(household=household).exists():
-        return False
-    return Membership.objects.filter(
-        household=household,
-        role=Role.ADMIN,
-        is_active=True,
-        user__is_active=True,
-    ).exists()
+    # Any membership means the household was already set up. A later run
+    # must not reactivate a deactivated admin or a disabled user.
+    return Membership.objects.filter(household=household).exists()
 
 
 def _admin_user(values):
@@ -86,6 +81,8 @@ def _admin_user(values):
     email = (values['BOOTSTRAP_ADMIN_EMAIL'] or '').strip()
     if not username:
         raise CommandError('BOOTSTRAP_ADMIN_USERNAME is required.')
+    if username.lower() == 'system':
+        raise CommandError('That bootstrap username is reserved.')
     try:
         user_model().username_validator(username)
     except ValidationError as exc:
@@ -121,6 +118,10 @@ def _admin_user(values):
             raise CommandError(
                 'The existing bootstrap username does not match the configured '
                 'email and password. The account was left unchanged.'
+            )
+        if not existing.is_active:
+            raise CommandError(
+                'The existing bootstrap user is inactive. The account was left unchanged.'
             )
         return existing
     pending = user_model(
@@ -178,23 +179,14 @@ def _baby(user, household, values):
 
 def _admin_membership(user, household):
     membership = Membership.objects.filter(household=household, user=user).first()
-    if membership is None:
-        membership = Membership(
-            household=household,
-            user=user,
-            role=Role.ADMIN,
-            is_active=True,
-        )
-        membership.save(actor=user)
-    elif membership.role != Role.ADMIN or not membership.is_active:
-        membership.role = Role.ADMIN
-        membership.is_active = True
-        membership.save(actor=user, expected_version=membership.version)
-    if not user.is_active:
-        user.is_active = True
-        user.save(update_fields=['is_active'])
-    control, _created = AccountControl.objects.get_or_create(user=user)
-    if control.disabled_by_membership:
-        control.disabled_by_membership = False
-        control.save(update_fields=['disabled_by_membership'])
+    if membership is not None:
+        return membership
+    membership = Membership(
+        household=household,
+        user=user,
+        role=Role.ADMIN,
+        is_active=True,
+    )
+    membership.save(actor=user)
+    AccountControl.objects.get_or_create(user=user)
     return membership

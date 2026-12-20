@@ -51,8 +51,8 @@ def test_bootstrap_reactivates_a_disabled_admin_user(monkeypatch):
     call_command('bootstrap_household')
     user.refresh_from_db()
     membership.refresh_from_db()
-    assert membership.is_active is True
-    assert user.is_active is True
+    assert membership.is_active is False
+    assert user.is_active is False
 
 
 def test_invite_page_keeps_the_hash_until_continue():

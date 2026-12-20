@@ -959,10 +959,11 @@ def test_audit_entry_requires_an_actor_id():
     )
     with pytest.raises(ValidationError, match='Actor is required'):
         missing_actor.save()
-    with transaction.atomic():
-        with connection.cursor() as cursor:
-            cursor.execute(
-                """
+    with pytest.raises(IntegrityError):
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
                     INSERT INTO tracker_auditentry (
                         id, content_type_id, object_id, actor_id,
                         action, at, changes, seq
@@ -972,8 +973,8 @@ def test_audit_entry_requires_an_actor_id():
                         %s, NOW(), '{}'::jsonb, nextval('tracker_auditentry_seq')
                     )
                     """,
-                [entry.content_type_id, entry.object_id, 'update'],
-            )
+                    [entry.content_type_id, entry.object_id, 'update'],
+                )
     assert AuditEntry.objects.filter(pk=entry.pk).exists()
 
 

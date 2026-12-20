@@ -155,7 +155,9 @@ def test_creating_an_invite_does_not_close_another_households_unrelated_expiry()
     )
     expired_same.refresh_from_db()
     assert expired_same.revoked_at is not None
-    assert expired_same.updated_by_id is None
+    from tracker.access import system_actor
+
+    assert expired_same.updated_by_id == system_actor().pk
 
 
 def test_disabled_admin_user_does_not_count_as_the_last_admin():

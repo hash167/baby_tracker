@@ -76,17 +76,29 @@ def lockout_status(username: str, ip: str, *, now=None):
     return _locked(_pair_digest(username, ip), now=now)
 
 
+def _lock_throttle_rows(digests, *, now):
+    rows = {}
+    for digest in sorted(digests):
+        rows[digest] = _lock_throttle_row(digest, now=now)
+    return rows
+
+
 def lock_login_attempt(username: str, ip: str, *, now=None) -> bool:
     """Lock this username and IP, then report whether login is already blocked.
 
     The caller must hold the surrounding transaction until the attempt is
     recorded, so a concurrent burst cannot pass the limit before the lock
-    is written.
+    is written. Both the account bucket and the IP bucket are locked in a
+    stable key order.
     """
     now = now or timezone.now()
     prune_login_throttles(now=now)
-    row = _lock_throttle_row(_pair_digest(username, ip), now=now)
-    return row.locked_until is not None and row.locked_until > now
+    pair = _pair_digest(username, ip)
+    ip_digest = _ip_digest(ip)
+    rows = _lock_throttle_rows((pair, ip_digest), now=now)
+    return any(
+        row.locked_until is not None and row.locked_until > now for row in rows.values()
+    )
 
 
 def _lock_throttle_row(digest: str, *, now):
@@ -139,7 +151,11 @@ def prune_login_throttles(*, now=None) -> None:
 def record_login_failure(username: str, ip: str, *, now=None) -> None:
     now = now or timezone.now()
     prune_login_throttles(now=now)
-    _bump(_pair_digest(username, ip), now=now, limit=settings.LOGIN_MAX_FAILURES)
+    pair = _pair_digest(username, ip)
+    ip_digest = _ip_digest(ip)
+    _lock_throttle_rows((pair, ip_digest), now=now)
+    _bump(pair, now=now, limit=settings.LOGIN_MAX_FAILURES)
+    _bump(ip_digest, now=now, limit=settings.LOGIN_MAX_IP_FAILURES)
 
 
 def clear_login_failures(username: str, ip: str) -> None:
@@ -171,7 +187,10 @@ def user_for_login(identifier: str):
         and by_username.pk != by_email.pk
     ):
         return None
-    return by_username or by_email
+    user = by_username or by_email
+    if user is not None and user.username == SYSTEM_USERNAME:
+        return None
+    return user
 
 
 def active_admin_count(household) -> int:
@@ -321,6 +340,31 @@ def invitation_from_token(token: str):
     return Invitation.all_objects.filter(pk=raw_pk, deleted_at__isnull=True).first()
 
 
+SYSTEM_USERNAME = 'system'
+
+
+def system_actor():
+    """Reserved inactive user used only for system audit rows."""
+    user_model = get_user_model()
+    user, _created = user_model.objects.get_or_create(
+        username=SYSTEM_USERNAME,
+        defaults={'email': '', 'is_active': False},
+    )
+    changed = False
+    if user.is_active:
+        user.is_active = False
+        changed = True
+    if user.email:
+        user.email = ''
+        changed = True
+    if user.has_usable_password():
+        user.set_unusable_password()
+        changed = True
+    if changed or _created:
+        user.save()
+    return user
+
+
 @transaction.atomic
 def close_expired_invitations(*, actor, household=None, email=None, now=None) -> int:
     """Mark expired open invites revoked.
@@ -339,13 +383,14 @@ def close_expired_invitations(*, actor, household=None, email=None, now=None) ->
         expired = expired.filter(household=household)
     if email is not None:
         expired = expired.filter(email=email)
+    if actor is None:
+        actor = system_actor()
     closed = 0
     for invitation in expired:
         invitation.revoked_at = now
         invitation.save(
             actor=actor,
             expected_version=invitation.version,
-            allow_system_actor=actor is None,
         )
         closed += 1
     return closed
@@ -359,9 +404,12 @@ def username_for_email(email: str) -> str:
     )
     candidate = base
     suffix = 1
-    while user_model.objects.filter(
-        Q(username=candidate) | Q(email__iexact=candidate)
-    ).exists():
+    while (
+        candidate.lower() == SYSTEM_USERNAME
+        or user_model.objects.filter(
+            Q(username=candidate) | Q(email__iexact=candidate)
+        ).exists()
+    ):
         suffix += 1
         candidate = f'{base}-{suffix}'
     return candidate
