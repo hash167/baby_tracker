@@ -278,9 +278,8 @@ def create_invitation(*, actor, household, email, role, now=None):
     ).exists():
         raise ValidationError({'email': 'An account with this email already exists.'})
     now = now or timezone.now()
-    close_expired_invitations(actor=actor, household=household, now=now)
+    close_expired_invitations(actor=actor, now=now)
     if Invitation.objects.filter(
-        household=household,
         email=email,
         accepted_at__isnull=True,
         revoked_at__isnull=True,
@@ -429,20 +428,25 @@ def update_membership(*, actor, membership, role, is_active: bool):
 
 
 def _sync_user_active(user) -> None:
-    has_active = Membership.objects.filter(user=user, is_active=True).exists()
-    control, _created = AccountControl.objects.get_or_create(user=user)
+    user_model = get_user_model()
+    locked_user = user_model.objects.select_for_update().get(pk=user.pk)
+    AccountControl.objects.get_or_create(user=locked_user)
+    control = AccountControl.objects.select_for_update().get(user=locked_user)
+    has_active = Membership.objects.filter(user=locked_user, is_active=True).exists()
     if not has_active:
-        if user.is_active:
-            user.is_active = False
-            user.save(update_fields=['is_active'])
+        if locked_user.is_active:
+            locked_user.is_active = False
+            locked_user.save(update_fields=['is_active'])
             control.disabled_by_membership = True
             control.save(update_fields=['disabled_by_membership'])
+        user.is_active = locked_user.is_active
         return
-    if not user.is_active and control.disabled_by_membership:
-        user.is_active = True
-        user.save(update_fields=['is_active'])
+    if not locked_user.is_active and control.disabled_by_membership:
+        locked_user.is_active = True
+        locked_user.save(update_fields=['is_active'])
         control.disabled_by_membership = False
         control.save(update_fields=['disabled_by_membership'])
+    user.is_active = locked_user.is_active
 
 
 def sign_out_everywhere(*, actor, membership):

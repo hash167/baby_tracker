@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from urllib.parse import quote, urlencode
 
+from django.contrib import messages
 from django.contrib.auth import (
     authenticate,
     get_user_model,
@@ -39,7 +40,6 @@ from tracker.access import (
     sign_out_everywhere,
     update_membership,
     user_for_login,
-    username_for_email,
 )
 from tracker.days import validate_iana_timezone
 from tracker.extra_models import Invitation, Membership, Role, TrackedSession
@@ -176,7 +176,6 @@ def accept_invite(request):
     token = posted_token or request.session.get('invite_token') or ''
     invitation = invitation_from_token(token) if token else None
     problem = ''
-    username = ''
     if token and invitation is None:
         problem = 'This invitation link is not valid.'
     elif invitation is not None and invitation.accepted_at is not None:
@@ -186,7 +185,6 @@ def accept_invite(request):
     elif invitation is not None and invitation.expires_at <= timezone.now():
         problem = 'This invitation has expired.'
     elif invitation is not None:
-        username = username_for_email(invitation.email)
         request.session['invite_token'] = token
     usable = invitation is not None and not problem
     signed_in = request.user.is_authenticated
@@ -210,6 +208,10 @@ def accept_invite(request):
                 request.session.pop('invite_token', None)
                 login(request, user)
                 bind_session(request, user, membership)
+                messages.success(
+                    request,
+                    f'Your username is {user.username}. You can also sign in with this email.',
+                )
                 record_functional_attributes(
                     event_type='invite',
                     outcome='success',
@@ -225,7 +227,6 @@ def accept_invite(request):
             {
                 'problem': problem,
                 'invitation': invitation,
-                'username': username,
                 'token': token if usable else '',
                 'ask_for_token': not usable and not signed_in,
                 'signed_in': signed_in,

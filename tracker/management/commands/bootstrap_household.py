@@ -11,6 +11,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandError
+from django.core.validators import validate_email
 from django.db import IntegrityError, connection, transaction
 
 from tracker.days import validate_iana_timezone
@@ -81,9 +82,22 @@ def _bootstrap_complete() -> bool:
 
 def _admin_user(values):
     user_model = get_user_model()
-    existing = user_model.objects.filter(
-        username=values['BOOTSTRAP_ADMIN_USERNAME']
-    ).first()
+    username = (values['BOOTSTRAP_ADMIN_USERNAME'] or '').strip()
+    email = (values['BOOTSTRAP_ADMIN_EMAIL'] or '').strip()
+    if not username:
+        raise CommandError('BOOTSTRAP_ADMIN_USERNAME is required.')
+    try:
+        user_model().username_validator(username)
+    except ValidationError as exc:
+        raise CommandError(' '.join(exc.messages)) from exc
+    try:
+        validate_email(email)
+    except ValidationError as exc:
+        raise CommandError('Enter a valid BOOTSTRAP_ADMIN_EMAIL.') from exc
+    email = email.lower()
+    values['BOOTSTRAP_ADMIN_USERNAME'] = username
+    values['BOOTSTRAP_ADMIN_EMAIL'] = email
+    existing = user_model.objects.filter(username=username).first()
     email_owners = user_model.objects.filter(
         email__iexact=values['BOOTSTRAP_ADMIN_USERNAME']
     )

@@ -24,7 +24,7 @@
     </form>
   {% elif invitation %}
     <p>Choose a password for {{ invitation.email }}.</p>
-    <p>Your username will be <strong id="invite-username">{{ username }}</strong>. You can also sign in later with this email.</p>
+    <p>You can sign in later with this email. Your username is shown after the account is created.</p>
     <form method="post" action="{% url 'accept-invite' %}">
       {% csrf_token %}
       <input type="hidden" name="token" value="{{ token }}">
