@@ -31,8 +31,6 @@ from tracker.extra_models import (
 )
 from tracker.models import AuditEntry
 
-INVITE_SALT = 'baby-tracker-invite'
-
 
 def client_ip(request) -> str:
     remote = (request.META.get('REMOTE_ADDR') or '').strip()
@@ -341,26 +339,26 @@ def token_digest(token: str) -> str:
 
 
 def invite_token(invitation) -> str:
-    return signing.dumps(
-        {'id': str(invitation.pk), 'nonce': invitation.token_nonce},
-        salt=INVITE_SALT,
-    )
+    signer = signing.Signer(salt='tracker.invitation')
+    return signer.sign(f'{invitation.pk}:{invitation.token_nonce}')
 
 
 def invitation_from_token(token: str):
+    signer = signing.Signer(salt='tracker.invitation')
     try:
-        payload = signing.loads(token, salt=INVITE_SALT)
+        payload = signer.unsign(token)
     except signing.BadSignature:
         return None
-    if not isinstance(payload, dict):
+    invitation_id, separator, nonce = payload.partition(':')
+    if not separator or not invitation_id or not nonce:
         return None
     invitation = Invitation.all_objects.filter(
-        pk=payload.get('id'),
+        pk=invitation_id,
         deleted_at__isnull=True,
     ).first()
     if invitation is None:
         return None
-    if invitation.token_nonce != payload.get('nonce'):
+    if invitation.token_nonce != nonce:
         return None
     if invitation.token_hash != token_digest(token):
         return None
@@ -394,8 +392,14 @@ def system_actor():
             is_superuser=False,
         )
         user.set_unusable_password()
-        user.save()
-        return user
+        try:
+            with transaction.atomic():
+                user.save()
+            return user
+        except IntegrityError:
+            existing = user_model.objects.filter(username=SYSTEM_USERNAME).first()
+            if existing is None:
+                raise
     if not _reserved_system_actor(existing):
         raise RuntimeError('The reserved system account is not available.')
     return existing

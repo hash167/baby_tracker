@@ -86,7 +86,7 @@ def test_invite_noscript_fallback_accepts_a_manual_token():
         assert page.status_code == 200
         assert b'<noscript>' in page.content
         assert b'id="invite-token"' in page.content
-        assert page['Referrer-Policy'] == 'no-referrer'
+        assert page['Referrer-Policy'] == 'same-origin'
         assert page['Cache-Control'] == 'no-store'
     opened = client.post('/invite/accept/', {'token': token})
     assert b'noscript@example.com' in opened.content

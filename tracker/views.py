@@ -167,7 +167,9 @@ def signup_closed(_request):
 
 
 def _invite_response(response):
-    response['Referrer-Policy'] = 'no-referrer'
+    # same-origin keeps the invite URL on this site and lets the browser
+    # send this origin on the accept-form POST so Django CSRF can accept it.
+    response['Referrer-Policy'] = 'same-origin'
     response['Cache-Control'] = 'no-store'
     return response
 

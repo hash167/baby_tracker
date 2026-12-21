@@ -230,12 +230,12 @@ def test_invite_token_is_exchanged_for_a_clean_url():
     page = guest.get('/invite/accept/')
     assert page.status_code == 200
     assert token.encode() not in page.content
-    assert page['Referrer-Policy'] == 'no-referrer'
+    assert page['Referrer-Policy'] == 'same-origin'
     assert page['Cache-Control'] == 'no-store'
     opened = guest.post('/invite/accept/', {'token': token})
     assert opened.status_code == 200
     assert b'clean-url@example.com' in opened.content
-    assert opened['Referrer-Policy'] == 'no-referrer'
+    assert opened['Referrer-Policy'] == 'same-origin'
     assert opened['Cache-Control'] == 'no-store'
 
 
