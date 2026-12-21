@@ -31,6 +31,7 @@ from tracker.access import (
     create_invitation,
     drop_tracked_session,
     invitation_from_token,
+    invite_token,
     lock_login_attempt,
     login_subject,
     membership_for_login,
@@ -312,17 +313,18 @@ def portal(request):
         return HttpResponseForbidden('You cannot do that.')
     error = ''
     if request.method == 'POST' and request.POST.get('form') == 'dismiss-invite':
-        pending = dict(request.session.get('pending_invite_links') or {})
+        pending = list(request.session.get('pending_invite_ids') or [])
         invitation_id = request.POST.get('invitation_id') or ''
         if invitation_id:
-            pending.pop(invitation_id, None)
+            pending = [item for item in pending if item != invitation_id]
         else:
-            pending = {}
-        request.session['pending_invite_links'] = pending
+            pending = []
+        request.session['pending_invite_ids'] = pending
+        request.session.pop('pending_invite_links', None)
         return redirect('portal')
     if request.method == 'POST' and request.POST.get('form') == 'invite':
         try:
-            invitation, token = create_invitation(
+            invitation, _token = create_invitation(
                 actor=request.user,
                 household=request.household,
                 email=request.POST.get('email') or '',
@@ -331,14 +333,12 @@ def portal(request):
         except ValidationError as exc:
             error = ' '.join(exc.messages)
         else:
-            invite_link = (
-                request.build_absolute_uri(reverse('accept-invite'))
-                + '#'
-                + quote(token, safe='')
-            )
-            pending = dict(request.session.get('pending_invite_links') or {})
-            pending[str(invitation.pk)] = invite_link
-            request.session['pending_invite_links'] = pending
+            pending = list(request.session.get('pending_invite_ids') or [])
+            invitation_id = str(invitation.pk)
+            if invitation_id not in pending:
+                pending.append(invitation_id)
+            request.session['pending_invite_ids'] = pending
+            request.session.pop('pending_invite_links', None)
             record_functional_attributes(event_type='invite', outcome='success')
             return redirect('portal')
     if request.method == 'POST' and request.POST.get('form') == 'timezone':
@@ -419,8 +419,8 @@ def _drop_stale_tracked_sessions(request) -> None:
     ).delete()
 
 
-def _pending_invite_links(request):
-    pending = dict(request.session.get('pending_invite_links') or {})
+def _pending_invite_ids(request):
+    pending = [str(item) for item in (request.session.get('pending_invite_ids') or [])]
     open_ids = {
         str(pk)
         for pk in Invitation.objects.filter(
@@ -430,14 +430,38 @@ def _pending_invite_links(request):
             expires_at__gt=timezone.now(),
         ).values_list('pk', flat=True)
     }
-    kept = {key: url for key, url in pending.items() if key in open_ids}
-    if kept != pending:
-        request.session['pending_invite_links'] = kept
-    return [{'id': key, 'url': url} for key, url in kept.items()]
+    kept = [item for item in pending if item in open_ids]
+    if kept != pending or 'pending_invite_links' in request.session:
+        request.session['pending_invite_ids'] = kept
+        request.session.pop('pending_invite_links', None)
+    return kept
+
+
+def _pending_invite_links(request):
+    links = []
+    for invitation_id in _pending_invite_ids(request):
+        invitation = Invitation.objects.filter(
+            pk=invitation_id,
+            household=request.household,
+        ).first()
+        if invitation is None:
+            continue
+        token = invite_token(invitation)
+        links.append(
+            {
+                'id': invitation_id,
+                'url': (
+                    request.build_absolute_uri(reverse('accept-invite'))
+                    + '#'
+                    + quote(token, safe='')
+                ),
+            }
+        )
+    return links
 
 
 def _open_invitations(request, now):
-    pending_ids = set((request.session.get('pending_invite_links') or {}).keys())
+    pending_ids = set(_pending_invite_ids(request))
     invitations = list(
         Invitation.objects.filter(
             household=request.household,
@@ -507,7 +531,7 @@ def portal_invite_reissue(request, invitation_id):
     if invitation is None:
         raise Http404()
     try:
-        fresh, token = reissue_invitation(actor=request.user, invitation=invitation)
+        fresh, _token = reissue_invitation(actor=request.user, invitation=invitation)
     except ValidationError as exc:
         return render(
             request,
@@ -515,13 +539,12 @@ def portal_invite_reissue(request, invitation_id):
             _portal_context(request, error=' '.join(exc.messages)),
             status=400,
         )
-    invite_link = (
-        request.build_absolute_uri(reverse('accept-invite'))
-        + '#'
-        + quote(token, safe='')
-    )
-    pending = dict(request.session.get('pending_invite_links') or {})
-    pending.pop(str(invitation.pk), None)
-    pending[str(fresh.pk)] = invite_link
-    request.session['pending_invite_links'] = pending
+    pending = [
+        item
+        for item in (request.session.get('pending_invite_ids') or [])
+        if item != str(invitation.pk)
+    ]
+    pending.append(str(fresh.pk))
+    request.session['pending_invite_ids'] = pending
+    request.session.pop('pending_invite_links', None)
     return redirect('portal')

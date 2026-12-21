@@ -44,7 +44,7 @@ def test_portal_keeps_each_open_invite_link_until_dismissed():
     )
     page = client.get('/portal/')
     assert page.content.count(b'/invite/accept/#') == 4
-    first_id = next(iter(client.session['pending_invite_links']))
+    first_id = client.session['pending_invite_ids'][0]
     client.post(
         '/portal/',
         {'form': 'dismiss-invite', 'invitation_id': first_id},
@@ -65,9 +65,7 @@ def test_portal_hides_an_invite_link_after_it_is_accepted():
         role=Role.CAREGIVER,
     )
     session = client.session
-    session['pending_invite_links'] = {
-        str(invitation.pk): 'http://testserver/invite/accept/#token'
-    }
+    session['pending_invite_ids'] = [str(invitation.pk)]
     session.save()
     guest = Client()
     open_invite(guest, token)
@@ -82,7 +80,7 @@ def test_portal_hides_an_invite_link_after_it_is_accepted():
     assert accepted.status_code == 302
     page = client.get('/portal/')
     assert b'/invite/accept/#' not in page.content
-    assert str(invitation.pk) not in (client.session.get('pending_invite_links') or {})
+    assert str(invitation.pk) not in (client.session.get('pending_invite_ids') or [])
 
 
 def test_close_expired_invitations_runs_when_the_portal_lists_invites():

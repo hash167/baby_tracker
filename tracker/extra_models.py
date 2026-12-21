@@ -61,6 +61,8 @@ class Invitation(AuditableModel):
     expires_at = models.DateTimeField()
     accepted_at = models.DateTimeField(null=True, blank=True)
     revoked_at = models.DateTimeField(null=True, blank=True)
+    token_nonce = models.CharField(max_length=64, default='', blank=True)
+    token_hash = models.CharField(max_length=64, default='', blank=True)
 
     class Meta:
         indexes = [

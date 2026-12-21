@@ -7,6 +7,7 @@ Passwords and sessions use Django's auth framework. Invite links are
 from __future__ import annotations
 
 import hashlib
+import secrets
 from datetime import timedelta
 
 from django.conf import settings
@@ -321,6 +322,7 @@ def create_invitation(*, actor, household, email, role, now=None):
         email=email,
         role=role,
         expires_at=now + timedelta(hours=settings.INVITE_TTL_HOURS),
+        token_nonce=secrets.token_urlsafe(18),
     )
     try:
         invitation.save(actor=actor)
@@ -328,41 +330,75 @@ def create_invitation(*, actor, household, email, role, now=None):
         raise ValidationError(
             {'email': 'An invitation for this email is already open.'}
         ) from exc
-    token = signing.dumps(str(invitation.pk), salt=INVITE_SALT)
+    token = invite_token(invitation)
+    invitation.token_hash = token_digest(token)
+    invitation.save(actor=actor, expected_version=invitation.version)
     return invitation, token
+
+
+def token_digest(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def invite_token(invitation) -> str:
+    return signing.dumps(
+        {'id': str(invitation.pk), 'nonce': invitation.token_nonce},
+        salt=INVITE_SALT,
+    )
 
 
 def invitation_from_token(token: str):
     try:
-        raw_pk = signing.loads(token, salt=INVITE_SALT)
+        payload = signing.loads(token, salt=INVITE_SALT)
     except signing.BadSignature:
         return None
-    return Invitation.all_objects.filter(pk=raw_pk, deleted_at__isnull=True).first()
+    if not isinstance(payload, dict):
+        return None
+    invitation = Invitation.all_objects.filter(
+        pk=payload.get('id'),
+        deleted_at__isnull=True,
+    ).first()
+    if invitation is None:
+        return None
+    if invitation.token_nonce != payload.get('nonce'):
+        return None
+    if invitation.token_hash != token_digest(token):
+        return None
+    return invitation
 
 
 SYSTEM_USERNAME = 'system'
 
 
-def system_actor():
-    """Reserved inactive user used only for system audit rows."""
-    user_model = get_user_model()
-    user, _created = user_model.objects.get_or_create(
-        username=SYSTEM_USERNAME,
-        defaults={'email': '', 'is_active': False},
+def _reserved_system_actor(user) -> bool:
+    return (
+        not user.is_active
+        and not user.is_staff
+        and not user.is_superuser
+        and user.email == ''
+        and not user.has_usable_password()
+        and not Membership.objects.filter(user=user).exists()
     )
-    changed = False
-    if user.is_active:
-        user.is_active = False
-        changed = True
-    if user.email:
-        user.email = ''
-        changed = True
-    if user.has_usable_password():
+
+
+def system_actor():
+    """Return the reserved system actor, creating it only when missing."""
+    user_model = get_user_model()
+    existing = user_model.objects.filter(username=SYSTEM_USERNAME).first()
+    if existing is None:
+        user = user_model(
+            username=SYSTEM_USERNAME,
+            email='',
+            is_active=False,
+            is_staff=False,
+            is_superuser=False,
+        )
         user.set_unusable_password()
-        changed = True
-    if changed or _created:
         user.save()
-    return user
+        return user
+    if not _reserved_system_actor(existing):
+        raise RuntimeError('The reserved system account is not available.')
+    return existing
 
 
 @transaction.atomic
