@@ -12,7 +12,7 @@
       {% for item in invite_links %}
         <li>
           <a href="{{ item.url }}">{{ item.url }}</a>
-          <form method="post">
+          <form method="post" hx-boost="false">
             {% csrf_token %}
             <input type="hidden" name="form" value="dismiss-invite">
             <input type="hidden" name="invitation_id" value="{{ item.id }}">
@@ -21,14 +21,14 @@
         </li>
       {% endfor %}
     </ul>
-    <form method="post">
+    <form method="post" hx-boost="false">
       {% csrf_token %}
       <input type="hidden" name="form" value="dismiss-invite">
       <button type="submit">Dismiss all</button>
     </form>
   {% endif %}
   <h2>Invite</h2>
-  <form method="post">
+  <form method="post" hx-boost="false">
     {% csrf_token %}
     <input type="hidden" name="form" value="invite">
     <label>Email
@@ -44,7 +44,7 @@
     <button type="submit">Create invite link</button>
   </form>
   <h2>Timezone</h2>
-  <form method="post">
+  <form method="post" hx-boost="false">
     {% csrf_token %}
     <input type="hidden" name="form" value="timezone">
     <label>IANA timezone
@@ -60,11 +60,11 @@
         {% if invitation.link_missing %}
           <p>This invite link is no longer in this session. Revoke or reissue it.</p>
         {% endif %}
-        <form method="post" action="{% url 'portal-invite-revoke' invitation.pk %}">
+        <form method="post" hx-boost="false" action="{% url 'portal-invite-revoke' invitation.pk %}">
           {% csrf_token %}
           <button type="submit">Revoke</button>
         </form>
-        <form method="post" action="{% url 'portal-invite-reissue' invitation.pk %}">
+        <form method="post" hx-boost="false" action="{% url 'portal-invite-reissue' invitation.pk %}">
           {% csrf_token %}
           <button type="submit">Reissue</button>
         </form>
@@ -77,7 +77,7 @@
   <ul class="events">
     {% for member in members %}
       <li>
-        <form method="post" action="{% url 'portal-member' member.pk %}">
+        <form method="post" hx-boost="false" action="{% url 'portal-member' member.pk %}">
           {% csrf_token %}
           <p>{{ member.user.username }} · {{ member.user.email }}</p>
           <label>Role

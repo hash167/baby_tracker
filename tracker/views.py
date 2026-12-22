@@ -23,7 +23,12 @@ from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
-from django.views.decorators.http import require_GET, require_http_methods, require_POST
+from django.views.decorators.http import (
+    require_GET,
+    require_http_methods,
+    require_POST,
+    require_safe,
+)
 
 from config.telemetry import record_functional_attributes
 from tracker.access import (
@@ -74,10 +79,20 @@ def _safe_next(request, value: str | None) -> str:
     return reverse('home')
 
 
+@require_safe
 def home(request):
-    # The site root stays a 200 for anonymous requests. Signed-in members
-    # see the household they belong to. Care logging arrives in a later change.
-    return render(request, 'tracker/home.html')
+    # The site root stays a 200 for anonymous requests and opens Activity.
+    return activity(request)
+
+
+@require_safe
+def activity(request):
+    return render(request, 'tracker/activity.html', {'active_tab': 'activity'})
+
+
+@require_safe
+def history(request):
+    return render(request, 'tracker/history.html', {'active_tab': 'history'})
 
 
 def healthz(request):

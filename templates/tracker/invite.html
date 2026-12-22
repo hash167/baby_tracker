@@ -9,7 +9,7 @@
     <p class="error" role="alert">{{ problem }}</p>
   {% endif %}
   {% if signed_in %}
-    <form method="post" action="{% url 'logout' %}">
+    <form method="post" action="{% url 'logout' %}" hx-boost="false">
       {% csrf_token %}
       <input type="hidden" name="next" value="/invite/accept/">
       <button type="submit">Sign out</button>
@@ -18,7 +18,7 @@
     <noscript>
       <p>JavaScript is off. Copy the invitation token after <code>#</code> in the address bar and paste it below.</p>
     </noscript>
-    <form method="post" action="{% url 'accept-invite' %}">
+    <form method="post" action="{% url 'accept-invite' %}" hx-boost="false">
       {% csrf_token %}
       <label>Invitation token
         <input name="token" id="invite-token" autocomplete="off" required>
@@ -28,7 +28,7 @@
   {% elif invitation %}
     <p>Choose a password for {{ invitation.email }}.</p>
     <p>You can sign in later with this email. Your username is shown after the account is created.</p>
-    <form method="post" action="{% url 'accept-invite' %}">
+    <form method="post" action="{% url 'accept-invite' %}" hx-boost="false">
       {% csrf_token %}
       <input type="hidden" name="token" value="{{ token }}">
       <label>Password

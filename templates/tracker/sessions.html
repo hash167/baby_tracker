@@ -17,11 +17,11 @@
       </li>
     {% endfor %}
   </ul>
-  <form method="post" action="{% url 'revoke-other-sessions' %}">
+  <form method="post" action="{% url 'revoke-other-sessions' %}" hx-boost="false">
     {% csrf_token %}
     <button type="submit">Sign out other sessions</button>
   </form>
-  <form method="post" action="{% url 'logout' %}">
+  <form method="post" action="{% url 'logout' %}" hx-boost="false">
     {% csrf_token %}
     <button type="submit">Log out</button>
   </form>

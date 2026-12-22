@@ -7,7 +7,7 @@
   <h1>Log in</h1>
   <p class="muted">Invite-only. Ask an admin for a link if you do not have an account.</p>
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
-  <form method="post" action="{% url 'login' %}">
+  <form method="post" action="{% url 'login' %}" hx-boost="false">
     {% csrf_token %}
     <input type="hidden" name="next" value="{{ next }}">
     <label>Username or email
