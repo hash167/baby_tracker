@@ -14,7 +14,6 @@ from django.contrib.auth import (
     update_session_auth_hash,
 )
 from django.contrib.auth.forms import PasswordChangeForm
-from django.contrib.auth.views import LoginView
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.forms.utils import ErrorDict
@@ -56,14 +55,22 @@ from tracker.extra_models import Invitation, Membership, Role, TrackedSession
 from tracker.policy import can_admin
 
 
+def _login_url(request) -> str:
+    login_url = reverse('login')
+    if request.method in ('GET', 'HEAD'):
+        query = urlencode({'next': request.get_full_path()})
+        return f'{login_url}?{query}'
+    return login_url
+
+
 def _require(request):
     if not request.user.is_authenticated:
+        target = _login_url(request)
         if request.headers.get('HX-Request'):
             response = HttpResponse(status=401)
-            response['HX-Redirect'] = reverse('login')
+            response['HX-Redirect'] = target
             return response
-        query = urlencode({'next': request.get_full_path()})
-        return redirect(f'{reverse("login")}?{query}')
+        return redirect(target)
     if request.membership is None:
         return HttpResponseForbidden('You cannot do that.')
     return None
@@ -174,10 +181,18 @@ class _LockedAdminLoginForm(AdminAuthenticationForm):
         self.add_error(None, 'Too many attempts. Try again later.')
 
 
+def _admin_next(request) -> str:
+    candidate = request.POST.get('next') or request.GET.get('next')
+    if candidate and url_has_allowed_host_and_scheme(
+        candidate,
+        allowed_hosts={request.get_host()},
+        require_https=request.is_secure(),
+    ):
+        return candidate
+    return reverse('admin:index', current_app=admin.site.name)
+
+
 def _admin_login_locked_response(request, identifier: str):
-    redirect_url = LoginView().get_redirect_url(request) or reverse(
-        'admin:index', current_app=admin.site.name
-    )
     form = _LockedAdminLoginForm(request, data={'username': identifier})
     context = {
         **admin.site.each_context(request),
@@ -185,7 +200,7 @@ def _admin_login_locked_response(request, identifier: str):
         'subtitle': None,
         'app_path': request.get_full_path(),
         'username': request.user.get_username(),
-        'next': redirect_url,
+        'next': _admin_next(request),
         'form': form,
     }
     response = render(request, 'admin/login.html', context, status=429)

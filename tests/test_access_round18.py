@@ -263,3 +263,67 @@ def test_admin_login_enforces_shared_ip_spray_lockout():
         assert blocked.status_code == 429
         assert b'Too many attempts. Try again later.' in blocked.content
         assert '_auth_user_id' not in client.session
+
+
+def test_admin_login_locked_response_preserves_safe_next_and_drops_external():
+    staff = CaregiverFactory(
+        username='synth_round18_next_staff',
+        email='next18@example.com',
+        is_staff=True,
+    )
+    client = Client()
+    with override_settings(LOGIN_MAX_FAILURES=1, LOGIN_MAX_IP_FAILURES=20):
+        client.post(
+            '/admin/login/',
+            {'username': staff.username, 'password': WRONG_CREDENTIAL},
+            REMOTE_ADDR='198.51.100.50',
+        )
+        safe = client.post(
+            '/admin/login/?next=/admin/auth/user/',
+            {
+                'username': staff.username,
+                'password': SYNTHETIC_PASSWORD,
+                'next': '/admin/auth/user/',
+            },
+            REMOTE_ADDR='198.51.100.50',
+        )
+        assert safe.status_code == 429
+        assert b'value="/admin/auth/user/"' in safe.content
+
+        unsafe = client.post(
+            '/admin/login/',
+            {
+                'username': staff.username,
+                'password': SYNTHETIC_PASSWORD,
+                'next': 'https://evil.example/phish',
+            },
+            REMOTE_ADDR='198.51.100.50',
+        )
+        assert unsafe.status_code == 429
+        assert b'https://evil.example/phish' not in unsafe.content
+        assert b'value="/admin/"' in unsafe.content
+
+
+def test_htmx_unauthenticated_and_rejected_redirects_preserve_next_for_get():
+    client = Client()
+    anon_portal = client.get('/portal/', HTTP_HX_REQUEST='true')
+    assert anon_portal.status_code == 401
+    assert anon_portal['HX-Redirect'] == '/login/?next=%2Fportal%2F'
+
+    anon_sessions = client.get('/sessions/?view=all', HTTP_HX_REQUEST='true')
+    assert anon_sessions.status_code == 401
+    assert anon_sessions['HX-Redirect'] == '/login/?next=%2Fsessions%2F%3Fview%3Dall'
+
+    anon_post = client.post('/sessions/others/', HTTP_HX_REQUEST='true')
+    assert anon_post.status_code == 401
+    assert anon_post['HX-Redirect'] == '/login/'
+
+    session = client.session
+    session['_auth_user_id'] = '999999'
+    session['_auth_user_backend'] = 'django.contrib.auth.backends.ModelBackend'
+    session['_auth_user_hash'] = 'stale-session-hash'
+    session.save()
+
+    rejected = client.get('/portal/', HTTP_HX_REQUEST='true')
+    assert rejected.status_code == 401
+    assert rejected['HX-Redirect'] == '/login/?next=%2Fportal%2F'

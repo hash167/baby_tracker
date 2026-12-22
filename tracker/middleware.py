@@ -6,6 +6,8 @@ the session beyond the household id and the session generation.
 
 from __future__ import annotations
 
+from urllib.parse import urlencode
+
 from django.contrib.auth import logout
 from django.http import HttpResponse
 from django.shortcuts import redirect
@@ -90,7 +92,11 @@ def _reject(request):
     logout(request)
     drop_tracked_session(session_key)
     if request.headers.get('HX-Request'):
+        target = reverse('login')
+        if request.method in ('GET', 'HEAD'):
+            query = urlencode({'next': request.get_full_path()})
+            target = f'{target}?{query}'
         response = HttpResponse(status=401)
-        response['HX-Redirect'] = reverse('login')
+        response['HX-Redirect'] = target
         return response
     return redirect('login')
