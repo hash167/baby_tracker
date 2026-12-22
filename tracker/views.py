@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from urllib.parse import quote, unquote, urlencode
 
-from django.contrib import messages
+from django.contrib import admin, messages
+from django.contrib.admin.forms import AdminAuthenticationForm
 from django.contrib.auth import (
     authenticate,
     get_user_model,
@@ -13,8 +14,10 @@ from django.contrib.auth import (
     update_session_auth_hash,
 )
 from django.contrib.auth.forms import PasswordChangeForm
+from django.contrib.auth.views import LoginView
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.forms.utils import ErrorDict
 from django.http import Http404, HttpResponse, HttpResponseForbidden
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -145,6 +148,65 @@ def login_view(request):
         },
         status=status,
     )
+
+
+class _LockedAdminLoginForm(AdminAuthenticationForm):
+    """Display the lockout error without authenticating or checking passwords."""
+
+    def full_clean(self):
+        self._errors = ErrorDict()
+        self.cleaned_data = {}
+        self.add_error(None, 'Too many attempts. Try again later.')
+
+
+def _admin_login_locked_response(request, identifier: str):
+    redirect_url = LoginView().get_redirect_url(request) or reverse(
+        'admin:index', current_app=admin.site.name
+    )
+    form = _LockedAdminLoginForm(request, data={'username': identifier})
+    context = {
+        **admin.site.each_context(request),
+        'title': 'Log in',
+        'subtitle': None,
+        'app_path': request.get_full_path(),
+        'username': request.user.get_username(),
+        'next': redirect_url,
+        'form': form,
+    }
+    response = render(request, 'admin/login.html', context, status=429)
+    response['Cache-Control'] = 'no-store'
+    return response
+
+
+@require_http_methods(['GET', 'HEAD', 'POST'])
+def admin_login_view(request):
+    """Apply the same account and IP login throttles to Django admin login."""
+    if request.method != 'POST':
+        return admin.site.login(request)
+    identifier = (request.POST.get('username') or '').strip()
+    ip = client_ip(request)
+    account = user_for_login(identifier)
+    subject = login_subject(identifier, account)
+    with transaction.atomic():
+        if lock_login_attempt(subject, ip):
+            record_functional_attributes(event_type='account', outcome='failure')
+            return _admin_login_locked_response(request, identifier)
+        response = admin.site.login(request)
+        if (
+            response.status_code == 302
+            and request.user.is_authenticated
+            and request.user.is_staff
+        ):
+            clear_login_failures(subject, ip)
+            record_functional_attributes(
+                event_type='account',
+                outcome='success',
+                role='admin',
+            )
+            return response
+        record_login_failure(subject, ip)
+        record_functional_attributes(event_type='account', outcome='failure')
+        return response
 
 
 @require_POST

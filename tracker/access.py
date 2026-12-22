@@ -7,6 +7,7 @@ Passwords and sessions use Django's auth framework. Invite links are
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import secrets
 from datetime import timedelta
 
@@ -32,17 +33,44 @@ from tracker.extra_models import (
 from tracker.models import AuditEntry
 
 
+def normalize_ip(value: str | None) -> str:
+    """Return a canonical IP string, stripping optional ports and normalizing IPv6."""
+    raw = (value or '').strip()
+    if not raw:
+        return ''
+    candidate = raw
+    if candidate.startswith('['):
+        host, sep, rest = candidate[1:].partition(']')
+        if sep and (not rest or (rest.startswith(':') and rest[1:].isdigit())):
+            candidate = host
+    elif candidate.count(':') == 1:
+        host, _sep, port = candidate.partition(':')
+        if port.isdigit():
+            candidate = host
+    try:
+        address = ipaddress.ip_address(candidate)
+    except ValueError:
+        return raw.lower()
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return address.compressed
+
+
 def client_ip(request) -> str:
-    remote = (request.META.get('REMOTE_ADDR') or '').strip()
+    remote = normalize_ip(request.META.get('REMOTE_ADDR'))
     trusted = {
-        str(item).strip()
+        normalized
         for item in getattr(settings, 'TRUSTED_PROXY_IPS', ())
-        if str(item).strip()
+        if (normalized := normalize_ip(str(item)))
     }
     if remote not in trusted:
         return remote
     forwarded = request.META.get('HTTP_X_FORWARDED_FOR') or ''
-    hops = [part.strip() for part in forwarded.split(',') if part.strip()]
+    hops = [
+        normalized
+        for part in forwarded.split(',')
+        if (normalized := normalize_ip(part))
+    ]
     for hop in reversed(hops):
         if hop not in trusted:
             return hop
@@ -56,11 +84,11 @@ def subject_hash(value: str) -> str:
 def _pair_digest(subject: str, ip: str) -> str:
     # Keep the subject case. Unresolved identifiers must not fold together,
     # and user:{pk} must not collide with an id: key.
-    return subject_hash(f'{subject or ""}|ip:{(ip or "").strip().lower()}')
+    return subject_hash(f'{subject or ""}|ip:{normalize_ip(ip)}')
 
 
 def _ip_digest(ip: str) -> str:
-    return subject_hash(f'ip:{ip}')
+    return subject_hash(f'ip:{normalize_ip(ip)}')
 
 
 def _locked(digest: str, *, now) -> bool:
@@ -246,6 +274,7 @@ def revoke_other_sessions(request, user, *, actor, membership) -> int:
         .exclude(
             session_key=keep_session_key,
         )
+        .order_by('pk')
     )
     keys = list(others.values_list('session_key', flat=True))
     if keys:
@@ -305,7 +334,18 @@ def create_invitation(*, actor, household, email, role, now=None):
         raise ValidationError({'email': 'An account with this email already exists.'})
     now = now or timezone.now()
     close_expired_invitations(actor=actor, household=household, now=now)
-    close_expired_invitations(actor=None, email=email, now=now)
+    try:
+        close_expired_invitations(actor=None, email=email, now=now)
+    except RuntimeError as exc:
+        raise ValidationError(
+            {
+                'email': (
+                    'An expired invitation for this email could not be closed '
+                    'automatically. Ask a site administrator to free the '
+                    'reserved system account.'
+                )
+            }
+        ) from exc
     if Invitation.objects.filter(
         email=email,
         accepted_at__isnull=True,
@@ -410,8 +450,8 @@ def close_expired_invitations(*, actor, household=None, email=None, now=None) ->
     """Mark expired open invites revoked.
 
     The open-email unique index cannot use now(), so expired rows stay in
-    that index until a write path closes them. Rows are locked so concurrent
-    writes do not overwrite invitation state.
+    that index until a write path closes them. Rows are locked in primary-key
+    order so concurrent writes do not deadlock or overwrite invitation state.
     """
     now = now or timezone.now()
     expired = Invitation.objects.select_for_update().filter(
@@ -423,17 +463,18 @@ def close_expired_invitations(*, actor, household=None, email=None, now=None) ->
         expired = expired.filter(household=household)
     if email is not None:
         expired = expired.filter(email=email)
+    expired_rows = list(expired.order_by('pk'))
+    if not expired_rows:
+        return 0
     if actor is None:
         actor = system_actor()
-    closed = 0
-    for invitation in expired:
+    for invitation in expired_rows:
         invitation.revoked_at = now
         invitation.save(
             actor=actor,
             expected_version=invitation.version,
         )
-        closed += 1
-    return closed
+    return len(expired_rows)
 
 
 def username_for_email(email: str) -> str:
