@@ -3,12 +3,34 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>{% block title %}Baby Tracker{% endblock %}</title>
   <link rel="stylesheet" href="{% static 'css/app.css' %}">
   <script src="{% static 'js/htmx.min.js' %}" defer></script>
   <script src="{% static 'js/app.js' %}" defer></script>
 </head>
-<body hx-boost="true">
-  {% block content %}{% endblock %}
+<body class="app-shell" hx-boost="true">
+  <header class="app-header">
+    <a class="brand" href="{% url 'home' %}">Baby Tracker</a>
+  </header>
+  <main class="app-main">
+    {% block content %}{% endblock %}
+  </main>
+  <nav class="tabbar" aria-label="Primary">
+    <a href="{% url 'home' %}"{% if active_tab == 'activity' %} aria-current="page"{% endif %}>
+      <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">
+        <path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M4 10.5 12 4l8 6.5V20H4z"/>
+        <path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M9 20v-6h6v6"/>
+      </svg>
+      <span>Activity</span>
+    </a>
+    <a href="{% url 'history' %}"{% if active_tab == 'history' %} aria-current="page"{% endif %}>
+      <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" d="M12 8v4.2l2.8 1.6"/>
+      </svg>
+      <span>History</span>
+    </a>
+  </nav>
 </body>
 </html>
