@@ -101,6 +101,16 @@ input, select {
 
 button, a { color: inherit; }
 
+button {
+  width: fit-content;
+  padding: 0.45rem 0.8rem;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #ffffff;
+  font-weight: 700;
+}
+
 .tabbar {
   position: fixed;
   left: 0;
