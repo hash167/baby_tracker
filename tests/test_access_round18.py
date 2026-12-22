@@ -314,9 +314,46 @@ def test_htmx_unauthenticated_and_rejected_redirects_preserve_next_for_get():
     assert anon_sessions.status_code == 401
     assert anon_sessions['HX-Redirect'] == '/login/?next=%2Fsessions%2F%3Fview%3Dall'
 
+    # Unauthenticated POSTs to GET-capable views keep their page as next.
+    post_portal = client.post('/portal/', {'form': 'invite'})
+    assert post_portal.status_code == 302
+    assert post_portal['Location'] == '/login/?next=%2Fportal%2F'
+
+    hx_post_portal = client.post('/portal/', {'form': 'invite'}, HTTP_HX_REQUEST='true')
+    assert hx_post_portal.status_code == 401
+    assert hx_post_portal['HX-Redirect'] == '/login/?next=%2Fportal%2F'
+
+    post_password = client.post('/password/')
+    assert post_password.status_code == 302
+    assert post_password['Location'] == '/login/?next=%2Fpassword%2F'
+
+    # POST-only endpoints redirect back to their parent GET page instead of a 405 URL.
     anon_post = client.post('/sessions/others/', HTTP_HX_REQUEST='true')
     assert anon_post.status_code == 401
-    assert anon_post['HX-Redirect'] == '/login/'
+    assert anon_post['HX-Redirect'] == '/login/?next=%2Fsessions%2F'
+
+    anon_post_plain = client.post('/sessions/others/')
+    assert anon_post_plain.status_code == 302
+    assert anon_post_plain['Location'] == '/login/?next=%2Fsessions%2F'
+
+    portal_post_only = client.post(
+        '/portal/members/00000000-0000-0000-0000-000000000001/'
+    )
+    assert portal_post_only.status_code == 302
+    assert portal_post_only['Location'] == '/login/?next=%2Fportal%2F'
+
+    revoke_post_only = client.post(
+        '/portal/invites/00000000-0000-0000-0000-000000000001/revoke/',
+        HTTP_HX_REQUEST='true',
+    )
+    assert revoke_post_only.status_code == 401
+    assert revoke_post_only['HX-Redirect'] == '/login/?next=%2Fportal%2F'
+
+    reissue_post_only = client.post(
+        '/portal/invites/00000000-0000-0000-0000-000000000001/reissue/'
+    )
+    assert reissue_post_only.status_code == 302
+    assert reissue_post_only['Location'] == '/login/?next=%2Fportal%2F'
 
     session = client.session
     session['_auth_user_id'] = '999999'

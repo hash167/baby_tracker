@@ -55,17 +55,18 @@ from tracker.extra_models import Invitation, Membership, Role, TrackedSession
 from tracker.policy import can_admin
 
 
-def _login_url(request) -> str:
+def _login_url(request, *, next_url: str | None = None) -> str:
     login_url = reverse('login')
-    if request.method in ('GET', 'HEAD'):
-        query = urlencode({'next': request.get_full_path()})
+    target = request.get_full_path() if next_url is None else next_url
+    if target:
+        query = urlencode({'next': target})
         return f'{login_url}?{query}'
     return login_url
 
 
-def _require(request):
+def _require(request, *, next_url: str | None = None):
     if not request.user.is_authenticated:
-        target = _login_url(request)
+        target = _login_url(request, next_url=next_url)
         if request.headers.get('HX-Request'):
             response = HttpResponse(status=401)
             response['HX-Redirect'] = target
@@ -386,7 +387,7 @@ def session_list(request):
 
 @require_POST
 def revoke_other_sessions_view(request):
-    denied = _require(request)
+    denied = _require(request, next_url=reverse('session-list'))
     if denied:
         return denied
     revoke_other_sessions(
@@ -457,7 +458,7 @@ def portal(request):
 
 @require_POST
 def portal_member(request, membership_id):
-    denied = _require(request)
+    denied = _require(request, next_url=reverse('portal'))
     if denied:
         return denied
     if not can_admin(request.membership):
@@ -588,7 +589,7 @@ def _portal_context(request, *, error=''):
 
 @require_POST
 def portal_invite_revoke(request, invitation_id):
-    denied = _require(request)
+    denied = _require(request, next_url=reverse('portal'))
     if denied:
         return denied
     if not can_admin(request.membership):
@@ -613,7 +614,7 @@ def portal_invite_revoke(request, invitation_id):
 
 @require_POST
 def portal_invite_reissue(request, invitation_id):
-    denied = _require(request)
+    denied = _require(request, next_url=reverse('portal'))
     if denied:
         return denied
     if not can_admin(request.membership):
