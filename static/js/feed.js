@@ -163,9 +163,21 @@
       var dialog = hostDialog();
       if (!dialog) return;
       var sheetUrl = dialog.getAttribute('data-sheet-url');
+      var kind = opener.getAttribute('data-feed-kind');
       var id = opener.getAttribute('data-event-id');
-      if (id) sheetUrl += '?event=' + encodeURIComponent(id);
+      var params = [];
+      if (kind) params.push('kind=' + encodeURIComponent(kind));
+      if (id) params.push('event=' + encodeURIComponent(id));
+      if (params.length) sheetUrl += '?' + params.join('&');
       load(sheetUrl);
+      return;
+    }
+    var choice = target && target.closest && target.closest('#feed-menu [data-feed-kind]');
+    if (choice) {
+      var menuDialog = hostDialog();
+      if (!menuDialog) return;
+      load(menuDialog.getAttribute('data-sheet-url') + '?kind='
+        + encodeURIComponent(choice.getAttribute('data-feed-kind')));
       return;
     }
     if (target && target.closest && target.closest('[data-close-feed]')) {
@@ -194,12 +206,27 @@
       return;
     }
     var wheelButton = target.closest('.wheel-col button');
-    if (!wheelButton) return;
-    var column = wheelButton.parentElement;
-    column.querySelectorAll('button').forEach(function (button) {
-      button.setAttribute('aria-pressed', button === wheelButton ? 'true' : 'false');
-    });
-    writeStart(node);
+    if (wheelButton) {
+      var column = wheelButton.parentElement;
+      column.querySelectorAll('button').forEach(function (button) {
+        button.setAttribute('aria-pressed', button === wheelButton ? 'true' : 'false');
+      });
+      writeStart(node);
+      return;
+    }
+    if (target.closest('[data-show-amount]')) {
+      var amount = node.querySelector('[data-amount-entry]');
+      if (amount) amount.hidden = false;
+      return;
+    }
+    var yes = target.closest('[data-use-last]');
+    if (!yes) return;
+    var entry = node.querySelector('[data-amount-entry]');
+    if (entry) entry.hidden = false;
+    var volume = node.querySelector('input[name="volume"]');
+    var unit = node.querySelector('select[name="unit"]');
+    if (volume) volume.value = yes.getAttribute('data-use-last');
+    if (unit) unit.value = 'ml';
   });
 
   document.addEventListener('submit', function (event) {
@@ -273,6 +300,15 @@
     if (openDialog && openDialog.close) openDialog.close();
   }
 
+  function refreshHistory() {
+    var tab = document.getElementById('history-tab');
+    var timeline = document.getElementById('timeline');
+    if (!tab || !timeline || !window.htmx) return;
+    var url = tab.getAttribute('data-partial-url');
+    if (!url) return;
+    htmx.ajax('GET', url, { target: '#timeline', swap: 'innerHTML' });
+  }
+
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'visible') tickBreast();
   });
@@ -291,6 +327,7 @@
     if (pendingOpen) pendingOpen = false;
   });
 
+  document.body.addEventListener('refresh-timeline', refreshHistory);
   document.body.addEventListener('htmx:afterRequest', function (event) {
     enableClockInputs();
     var xhr = event.detail && event.detail.xhr;
@@ -306,5 +343,6 @@
     var form = event.detail.elt;
     if (!form || !form.matches || !form.matches('[data-feed-form]')) return;
     closeFeed();
+    refreshHistory();
   });
 })();

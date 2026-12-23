@@ -210,3 +210,22 @@ button {
 .log-toast { position: fixed; left: 50%; bottom: calc(4.6rem + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 20; width: min(24rem, calc(100% - 2rem)); }
 .log-toast-inner { background: #1d4ed8; color: #ffffff; border-radius: 12px; padding: 0.75rem 1rem; }
 .log-toast-inner p { margin: 0; }
+.feed-menu-list { padding: 0.6rem 0.8rem 1rem; }
+.feed-choice { display: flex; width: 100%; align-items: center; gap: 0.75rem; min-height: 56px; margin: 0; padding: 0.45rem 0.2rem; border: 0; border-top: 1px solid #3d4558; background: transparent; color: #f4f6fb; text-align: left; }
+.feed-choice:first-child { border-top: 0; }
+.choice-icon, .menu-svg { width: 2.4rem; height: 2.4rem; display: block; }
+.choice-label { font-family: Georgia, "Iowan Old Style", Palatino, serif; font-size: 1.35rem; }
+.bottle-toggles { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.6rem 0; }
+.bottle-toggle { position: relative; margin: 0; font-weight: 500; }
+.bottle-toggle input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.bottle-toggle span { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0.35rem 0.8rem; border-radius: 999px; border: 2px solid #f6c94a; color: #f6c94a; }
+.bottle-toggle input:checked + span, .bottle-toggle input:focus-visible + span { background: #f6c94a; color: #2a2208; }
+.btn-primary, .btn-secondary { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 0.2rem 0.7rem; border-radius: 999px; font-weight: 700; }
+.btn-primary { border: 0; background: #f6c94a; color: #2a2208; }
+.btn-secondary { border: 2px solid #f6c94a; background: transparent; color: #f6c94a; }
+.amount-entry { display: grid; gap: 0.5rem; margin: 0.4rem 0 0.6rem; }
+.amount-entry[hidden] { display: none; }
+.amount-entry input, .amount-entry select, .feed-sheet label input, .feed-sheet label textarea { width: 100%; }
+.last-amount { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.last-amount button { width: auto; min-height: 44px; }
+.sheet-links { padding: 0 0.8rem 1rem; }

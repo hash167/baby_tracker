@@ -27,7 +27,13 @@
             <button type="button" data-open-sleep data-sleep-id="{{ event.pk }}">Sleep</button>
           {% endif %}
           {% if event.kind == 'feed' %}
-            <button type="button" data-open-feed data-event-id="{{ event.pk }}">Breastfeed</button>
+            <button type="button" data-open-feed data-feed-kind="breast" data-event-id="{{ event.pk }}">Breastfeed</button>
+          {% endif %}
+          {% if event.kind == 'bottle' %}
+            <button type="button" data-open-feed data-feed-kind="bottle" data-event-id="{{ event.pk }}">Bottle</button>
+          {% endif %}
+          {% if event.kind == 'solids' %}
+            <button type="button" data-open-feed data-feed-kind="solids" data-event-id="{{ event.pk }}">Solids</button>
           {% endif %}
         </p>
       </li>

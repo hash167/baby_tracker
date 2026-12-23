@@ -1,0 +1,52 @@
+<div class="feed-sheet" id="feed-combo" data-feed-sheet data-zone="{{ zone }}">
+  <header class="feed-bar">
+    <button type="button" class="feed-close sheet-x" data-close-feed aria-label="Close">×</button>
+    <h2 class="feed-title">Combo Feed</h2>
+    {% if editable %}
+      <button type="submit" class="feed-save" form="combo-save">Save</button>
+    {% else %}
+      <span></span>
+    {% endif %}
+  </header>
+  <form id="combo-save" class="feed-body" method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#feed-sheet-host" hx-swap="innerHTML" data-idempotent data-feed-form>
+    {% csrf_token %}
+    <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+    <input type="hidden" name="kind" value="combo">
+    <input type="hidden" name="action" value="save">
+    <input type="hidden" name="occurred_at" id="feed-start-value" value="{{ start.local_value }}">
+    {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    <p class="side-name">Breastfeed</p>
+    <label>Left minutes
+      <input name="left_minutes" inputmode="numeric" value="{{ left_minutes }}" autocomplete="off">
+    </label>
+    <label>Right minutes
+      <input name="right_minutes" inputmode="numeric" value="{{ right_minutes }}" autocomplete="off">
+    </label>
+    <p class="side-name">Bottle</p>
+    <div class="bottle-toggles" role="radiogroup" aria-label="Bottle type">
+      <label class="bottle-toggle">
+        <input type="radio" name="bottle_type" value="breast_milk" checked>
+        <span>breast milk</span>
+      </label>
+      <label class="bottle-toggle">
+        <input type="radio" name="bottle_type" value="formula">
+        <span>formula</span>
+      </label>
+    </div>
+    <label>Amount mL
+      <input name="volume" inputmode="decimal" autocomplete="off">
+    </label>
+    <input type="hidden" name="unit" value="ml">
+    <button type="button" class="sleep-row" data-toggle-picker="start" aria-expanded="false">
+      <span>Start Time</span>
+      <span data-start-label>{{ start_label }}</span>
+      <span class="sleep-row-action" data-row-action="start" hidden>Done</span>
+    </button>
+    <div class="wheel" data-picker="start" hidden>
+      {% include "tracker/sleep_wheel.html" with picked=start %}
+    </div>
+    <label class="sleep-notes" for="combo-notes">Notes
+      <textarea id="combo-notes" name="notes" maxlength="2000" rows="2">{{ notes }}</textarea>
+    </label>
+  </form>
+</div>

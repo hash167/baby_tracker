@@ -1,0 +1,301 @@
+"""Bottle, solids, combo sheets, Feed menu, audit actor, and isolation."""
+
+from datetime import timedelta
+
+import pytest
+from django.core.exceptions import ValidationError
+from django.utils import timezone
+
+from tests.helpers import add_member, login, make_household
+from tracker.bottles import last_bottle_ml
+from tracker.extra_models import Role
+from tracker.feed_sheets import save_bottle_sheet, save_combo, save_solids
+from tracker.models import Event
+
+pytestmark = pytest.mark.django_db
+
+
+def _parent(client, *, username='synth_feed_sheet_parent'):
+    household, baby, admin = make_household(timezone='UTC')
+    parent, _membership = add_member(
+        household, Role.PARENT, actor=admin, username=username
+    )
+    login(client, parent)
+    return household, baby, parent
+
+
+def test_bottle_solids_and_combo_helpers_audit_and_replay():
+    _household, baby, actor = make_household()
+    when = timezone.now() - timedelta(minutes=30)
+    first, replay = save_bottle_sheet(
+        actor=actor,
+        baby=baby,
+        bottle_type='formula',
+        volume='90',
+        unit='ml',
+        occurred_at=when,
+        notes='',
+        idempotency_key='bottle-1',
+        now=when,
+    )
+    assert replay is False
+    assert first.kind == Event.Kind.BOTTLE
+    assert first.history().get().actor_id == actor.pk
+    assert last_bottle_ml(baby) == 90
+    again, replayed = save_bottle_sheet(
+        actor=actor,
+        baby=baby,
+        bottle_type='breast_milk',
+        volume='10',
+        unit='ml',
+        occurred_at=when,
+        notes='',
+        idempotency_key='bottle-1',
+        now=when,
+    )
+    assert replayed is True and again.pk == first.pk
+    edited, _replay = save_bottle_sheet(
+        actor=actor,
+        baby=baby,
+        bottle_type='mixed',
+        volume='3',
+        unit='floz',
+        occurred_at=when,
+        notes='edited bottle',
+        idempotency_key='bottle-edit',
+        event_id=first.pk,
+        expected_version=first.version,
+        now=when,
+    )
+    assert edited.notes == 'edited bottle'
+    assert edited.archive['bottle_type'] == 'mixed'
+    assert edited.archive['volume']['unit'] == 'floz'
+    solids, _replay = save_solids(
+        actor=actor,
+        baby=baby,
+        foods='peas and rice',
+        amount='2 tbsp',
+        reaction='ate well',
+        occurred_at=when,
+        notes='',
+        idempotency_key='solids-1',
+        now=when,
+    )
+    assert solids.kind == Event.Kind.SOLIDS
+    assert solids.archive['foods'] == 'peas and rice'
+    assert solids.history().get().actor_id == actor.pk
+    revised, _replay = save_solids(
+        actor=actor,
+        baby=baby,
+        foods='banana',
+        amount='1 tbsp',
+        reaction='',
+        occurred_at=when,
+        notes='solids edit',
+        idempotency_key='solids-edit',
+        event_id=solids.pk,
+        expected_version=solids.version,
+        now=when,
+    )
+    assert revised.archive['foods'] == 'banana'
+    assert revised.notes == 'solids edit'
+    feed, bottle = save_combo(
+        actor=actor,
+        baby=baby,
+        occurred_at=when - timedelta(hours=1),
+        left_seconds=300,
+        right_seconds=0,
+        bottle_type='breast_milk',
+        volume='60',
+        unit='ml',
+        notes='combo',
+        idempotency_key='combo-1',
+        now=when,
+    )
+    assert feed.archive['combo_id'] == bottle.archive['combo_id']
+    assert feed.left_seconds == 300
+    assert bottle.archive['volume_ml'] == 60
+    assert feed.history().filter(action='create').get().actor_id == actor.pk
+    assert bottle.history().filter(action='create').get().actor_id == actor.pk
+    assert feed.history().filter(action='update').get().actor_id == actor.pk
+    replay_feed, replay_bottle = save_combo(
+        actor=actor,
+        baby=baby,
+        occurred_at=when,
+        left_seconds=60,
+        right_seconds=0,
+        bottle_type='formula',
+        volume='10',
+        unit='ml',
+        notes='',
+        idempotency_key='combo-1',
+        now=when,
+    )
+    assert replay_feed.pk == feed.pk
+    assert replay_bottle.pk == bottle.pk
+    with pytest.raises(ValidationError):
+        save_bottle_sheet(
+            actor=actor,
+            baby=baby,
+            bottle_type='formula',
+            volume='nan',
+            unit='ml',
+            occurred_at=when,
+            notes='',
+            idempotency_key='bottle-nan',
+            now=when,
+        )
+
+
+def test_feed_menu_and_sheet_routes_audit_and_cross_household(client):
+    _household, baby, parent = _parent(client)
+    menu = client.get('/feeds/sheet/')
+    assert menu.status_code == 200
+    body = menu.content.decode()
+    assert 'Breastfeed' in body and 'Bottle Feed' in body
+    assert 'Solids' in body and 'Combo Feed' in body
+    bottle_sheet = client.get('/feeds/sheet/?kind=bottle')
+    assert bottle_sheet.status_code == 200
+    assert b'Bottle Feed' in bottle_sheet.content
+    when = timezone.now().strftime('%Y-%m-%dT%H:%M')
+    saved_bottle = client.post(
+        '/feeds/',
+        {
+            'kind': 'bottle',
+            'action': 'save',
+            'bottle_type': 'formula',
+            'volume': '80',
+            'unit': 'ml',
+            'occurred_at': when,
+            'notes': 'http bottle',
+            'idempotency_key': 'http-bottle',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert saved_bottle.status_code == 200
+    assert 'Saved Bottle' in saved_bottle.content.decode()
+    bottle = Event.objects.get(baby=baby, kind=Event.Kind.BOTTLE)
+    assert bottle.notes == 'http bottle'
+    assert bottle.history().get().actor_id == parent.pk
+    edited = client.post(
+        '/feeds/',
+        {
+            'kind': 'bottle',
+            'action': 'save',
+            'event_id': str(bottle.pk),
+            'version': bottle.version,
+            'bottle_type': 'breast_milk',
+            'volume': '90',
+            'unit': 'ml',
+            'occurred_at': when,
+            'notes': 'edited http bottle',
+            'idempotency_key': 'http-bottle-edit',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert edited.status_code == 200
+    bottle.refresh_from_db()
+    assert bottle.notes == 'edited http bottle'
+    saved_solids = client.post(
+        '/feeds/',
+        {
+            'kind': 'solids',
+            'action': 'save',
+            'foods': 'oatmeal',
+            'amount': '2 tbsp',
+            'reaction': 'ok',
+            'occurred_at': when,
+            'notes': 'http solids',
+            'idempotency_key': 'http-solids',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert saved_solids.status_code == 200
+    assert 'Saved Solids' in saved_solids.content.decode()
+    solids = Event.objects.get(baby=baby, kind=Event.Kind.SOLIDS)
+    assert solids.archive['foods'] == 'oatmeal'
+    edited_solids = client.post(
+        '/feeds/',
+        {
+            'kind': 'solids',
+            'action': 'save',
+            'event_id': str(solids.pk),
+            'version': solids.version,
+            'foods': 'pear',
+            'amount': '1 tbsp',
+            'reaction': '',
+            'occurred_at': when,
+            'notes': 'edited solids',
+            'idempotency_key': 'http-solids-edit',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert edited_solids.status_code == 200
+    solids.refresh_from_db()
+    assert solids.archive['foods'] == 'pear'
+    saved_combo = client.post(
+        '/feeds/',
+        {
+            'kind': 'combo',
+            'action': 'save',
+            'left_minutes': '5',
+            'right_minutes': '0',
+            'bottle_type': 'formula',
+            'volume': '50',
+            'unit': 'ml',
+            'occurred_at': when,
+            'notes': 'http combo',
+            'idempotency_key': 'http-combo',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert saved_combo.status_code == 200
+    assert 'Saved Combo feed' in saved_combo.content.decode()
+    combo_feed = Event.objects.get(baby=baby, kind=Event.Kind.FEED, notes='http combo')
+    combo_bottle = Event.objects.get(
+        baby=baby, kind=Event.Kind.BOTTLE, notes='http combo'
+    )
+    assert combo_feed.archive['combo_id'] == combo_bottle.archive['combo_id']
+    other, other_baby, other_admin = make_household(baby_name='Other Synth')
+    outsider, _membership = add_member(
+        other, Role.PARENT, actor=other_admin, username='synth_feed_sheet_outsider'
+    )
+    foreign, _replay = save_bottle_sheet(
+        actor=outsider,
+        baby=other_baby,
+        bottle_type='formula',
+        volume='40',
+        unit='ml',
+        occurred_at=timezone.now() - timedelta(minutes=5),
+        notes='foreign bottle',
+        idempotency_key='foreign-bottle',
+    )
+    login(client, parent)
+    assert client.get(f'/feeds/sheet/?event={foreign.pk}').status_code == 404
+    stolen = client.post(
+        '/feeds/',
+        {
+            'kind': 'bottle',
+            'action': 'save',
+            'event_id': str(foreign.pk),
+            'version': foreign.version,
+            'bottle_type': 'formula',
+            'volume': '1',
+            'unit': 'ml',
+            'occurred_at': when,
+            'notes': 'stolen',
+            'idempotency_key': 'steal-bottle',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert stolen.status_code == 400
+    foreign.refresh_from_db()
+    assert foreign.notes == 'foreign bottle'
+    activity = client.get('/')
+    assert b'data-open-feed' in activity.content
+    assert b'>Feed</button>' in activity.content
+    history = client.get('/history/')
+    assert b'data-open-feed' in history.content
+    opened = client.get(f'/feeds/sheet/?event={bottle.pk}')
+    assert opened.status_code == 200
+    assert b'Bottle Feed' in opened.content

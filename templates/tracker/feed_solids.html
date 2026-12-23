@@ -1,0 +1,46 @@
+<div class="feed-sheet" id="feed-solids" data-feed-sheet data-zone="{{ zone }}">
+  <header class="feed-bar">
+    <button type="button" class="feed-close sheet-x" data-close-feed aria-label="Close">×</button>
+    <h2 class="feed-title">Solids</h2>
+    {% if editable %}
+      <button type="submit" class="feed-save" form="solids-save">Save</button>
+    {% else %}
+      <span></span>
+    {% endif %}
+  </header>
+  <form id="solids-save" class="feed-body" method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#feed-sheet-host" hx-swap="innerHTML" data-idempotent data-feed-form>
+    {% csrf_token %}
+    <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+    <input type="hidden" name="kind" value="solids">
+    <input type="hidden" name="action" value="save">
+    <input type="hidden" name="version" value="{{ event.version|default:'' }}">
+    <input type="hidden" name="event_id" value="{{ event.pk|default:'' }}">
+    <input type="hidden" name="occurred_at" id="feed-start-value" value="{{ start.local_value }}">
+    {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    <label>Food
+      <textarea name="foods" maxlength="500" rows="2" required>{{ foods }}</textarea>
+    </label>
+    <label>Amount or reaction
+      <input name="amount" value="{{ amount }}" maxlength="80" autocomplete="off">
+    </label>
+    <label>Reaction
+      <input name="reaction" value="{{ reaction }}" maxlength="200" autocomplete="off">
+    </label>
+    <button type="button" class="sleep-row" data-toggle-picker="start" aria-expanded="false">
+      <span>Start Time</span>
+      <span data-start-label>{{ start_label }}</span>
+      <span class="sleep-row-action" data-row-action="start" hidden>Done</span>
+    </button>
+    <div class="wheel" data-picker="start" hidden>
+      {% include "tracker/sleep_wheel.html" with picked=start %}
+    </div>
+    <label class="sleep-notes" for="solids-notes">Notes
+      <textarea id="solids-notes" name="notes" maxlength="2000" rows="2">{{ notes }}</textarea>
+    </label>
+  </form>
+  {% if event %}
+    <p class="sheet-links">
+      <a href="{% url 'event-history' event.pk %}">History</a>
+    </p>
+  {% endif %}
+</div>

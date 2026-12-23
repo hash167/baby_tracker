@@ -165,7 +165,7 @@ def test_press_side_and_save_breast_keep_one_open_feed():
 
 def test_breastfeed_sheet_routes_audit_actor_and_cross_household(client):
     _household, baby, parent = _parent(client)
-    sheet = client.get('/feeds/sheet/')
+    sheet = client.get('/feeds/sheet/?kind=breast')
     assert sheet.status_code == 200
     body = sheet.content.decode()
     assert 'Start Left' in body and 'Start Right' in body

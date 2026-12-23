@@ -53,12 +53,19 @@ from tracker.access import (
     update_membership,
     user_for_login,
 )
+from tracker.bottles import last_bottle_ml
 from tracker.clock import ensure_aware, reject_if_too_far_future
 from tracker.days import validate_iana_timezone, zone_or_utc
 from tracker.diapers import DIAPER_LABELS, create_diaper, log_save_failure
 from tracker.exceptions import DeletedRecord, VersionConflict
 from tracker.extra_models import Invitation, Membership, Role, TrackedSession
-from tracker.feed_sheets import press_side, save_breast
+from tracker.feed_sheets import (
+    press_side,
+    save_bottle_sheet,
+    save_breast,
+    save_combo,
+    save_solids,
+)
 from tracker.feeds import (
     MAX_SIDE_SECONDS,
     apply_timer,
@@ -1193,13 +1200,49 @@ def _posted_side_seconds(request, side):
     return int(round(total))
 
 
-def _feed_error_event(baby, event_id):
-    if not event_id:
+FEED_SHEET_KINDS = {
+    Event.Kind.FEED: 'breast',
+    Event.Kind.BOTTLE: 'bottle',
+    Event.Kind.SOLIDS: 'solids',
+}
+FEED_TEMPLATES = {
+    'menu': 'tracker/feed_menu.html',
+    'breast': 'tracker/feed_breast.html',
+    'bottle': 'tracker/feed_bottle.html',
+    'solids': 'tracker/feed_solids.html',
+    'combo': 'tracker/feed_combo.html',
+}
+FEED_SAVE_LABELS = {
+    'breast': 'Breastfeed',
+    'bottle': 'Bottle',
+    'solids': 'Solids',
+    'combo': 'Combo feed',
+}
+FEED_ERROR_KINDS = {
+    'breast': Event.Kind.FEED,
+    'bottle': Event.Kind.BOTTLE,
+    'solids': Event.Kind.SOLIDS,
+}
+
+
+def _feed_kind(request, event=None) -> str:
+    raw = (request.POST.get('kind') or request.GET.get('kind') or '').strip()
+    if raw in {'breast', 'bottle', 'solids', 'combo'}:
+        return raw
+    if event is not None:
+        kind = FEED_SHEET_KINDS.get(event.kind)
+        if kind:
+            return kind
+        raise Http404()
+    return 'menu'
+
+
+def _feed_error_event(baby, event_id, kind='breast'):
+    expected = FEED_ERROR_KINDS.get(kind)
+    if not event_id or expected is None:
         return None
     try:
-        return Event.objects.filter(
-            pk=event_id, baby=baby, kind=Event.Kind.FEED
-        ).first()
+        return Event.objects.filter(pk=event_id, baby=baby, kind=expected).first()
     except ValidationError, ValueError:
         return None
 
@@ -1216,19 +1259,35 @@ def _feed_error_overrides(request):
         ):
             if key in request.POST:
                 overrides[target] = (request.POST.get(key) or '').strip()
+    for key in (
+        'bottle_type',
+        'volume',
+        'unit',
+        'foods',
+        'amount',
+        'reaction',
+        'left_minutes',
+        'right_minutes',
+    ):
+        if key in request.POST:
+            overrides[key] = (request.POST.get(key) or '').strip()
     raw_when = (request.POST.get('occurred_at') or '').strip()
     if raw_when:
         overrides['occurred_at'] = raw_when
     return overrides
 
 
-def _feed_sheet_context(request, *, event=None, error='', overrides=None):
+def _feed_sheet_context(
+    request, *, kind='breast', event=None, error='', overrides=None
+):
     baby = _baby(request)
     now = timezone.now()
     zone = zone_or_utc(request.household.timezone)
     local_now = now.astimezone(zone)
     session = open_feed(baby) if baby is not None else None
-    editing = event if event is not None else session
+    editing = event if event is not None else None
+    if kind == 'breast' and editing is None:
+        editing = session
     start_at = editing.occurred_at if editing is not None else now
     left = right = 0
     running_side = ''
@@ -1243,9 +1302,18 @@ def _feed_sheet_context(request, *, event=None, error='', overrides=None):
         if editing is None
         else can_edit_event(request.membership, editing)
     )
-    show_timer = editing is None or editing.feed_state in (
-        Event.FeedState.ACTIVE,
-        Event.FeedState.PAUSED,
+    show_timer = kind == 'breast' and (
+        editing is None
+        or editing.feed_state in (Event.FeedState.ACTIVE, Event.FeedState.PAUSED)
+    )
+    archive = (
+        editing.archive
+        if editing is not None and isinstance(editing.archive, dict)
+        else {}
+    )
+    volume = archive.get('volume') if isinstance(archive.get('volume'), dict) else {}
+    last_ml = last_bottle_ml(
+        baby, exclude=getattr(editing, 'pk', None) if kind == 'bottle' else None
     )
     overrides = overrides or {}
     if overrides.get('occurred_at'):
@@ -1258,7 +1326,8 @@ def _feed_sheet_context(request, *, event=None, error='', overrides=None):
         except ValueError:
             pass
     return {
-        'event': editing,
+        'kind': kind,
+        'event': editing if kind != 'menu' else None,
         'error': error,
         'editable': editable,
         'show_timer': show_timer,
@@ -1274,6 +1343,24 @@ def _feed_sheet_context(request, *, event=None, error='', overrides=None):
         'total_remainder': (left + right) % 60,
         'last_side': last_side_used(baby) if baby is not None else '',
         'notes': overrides.get('notes', editing.notes if editing is not None else ''),
+        'bottle_type': overrides.get(
+            'bottle_type', archive.get('bottle_type') or 'breast_milk'
+        ),
+        'amount': overrides.get(
+            'amount',
+            overrides.get(
+                'volume',
+                (
+                    archive.get('amount') or ''
+                    if kind == 'solids'
+                    else ('' if volume.get('amount') is None else volume.get('amount'))
+                ),
+            ),
+        ),
+        'unit': overrides.get('unit', volume.get('unit') or 'ml'),
+        'foods': overrides.get('foods', archive.get('foods') or ''),
+        'reaction': overrides.get('reaction', archive.get('reaction') or ''),
+        'last_ml': None if last_ml is None else int(round(last_ml)),
         'zone': getattr(zone, 'key', str(zone)),
         'server_now': now.isoformat(timespec='milliseconds'),
         'start': _clock_parts(start_at, zone),
@@ -1289,6 +1376,28 @@ def _feed_sheet_context(request, *, event=None, error='', overrides=None):
     }
 
 
+def _posted_minutes(request, side):
+    text = (request.POST.get(f'{side}_minutes') or '').strip()
+    if text == '':
+        return 0
+    try:
+        minutes = float(text)
+    except ValueError as exc:
+        raise ValidationError(
+            {f'{side}_minutes': 'Enter a number of minutes.'}
+        ) from exc
+    if not math.isfinite(minutes):
+        raise ValidationError({f'{side}_minutes': 'Enter a finite number.'})
+    if minutes < 0:
+        raise ValidationError({f'{side}_minutes': 'Enter a time that is not negative.'})
+    total = minutes * 60
+    if total > MAX_SIDE_SECONDS:
+        raise ValidationError(
+            {f'{side}_minutes': 'Side durations cannot exceed 24 hours.'}
+        )
+    return int(round(total))
+
+
 @require_GET
 def feed_sheet(request):
     denied = _require(request)
@@ -1300,12 +1409,19 @@ def feed_sheet(request):
     raw = (request.GET.get('event') or '').strip()
     if raw:
         event = _event_for(request, raw)
-        if event.kind != Event.Kind.FEED:
+    kind = _feed_kind(request, event)
+    if event is not None and kind != 'menu':
+        expected = {
+            'breast': Event.Kind.FEED,
+            'bottle': Event.Kind.BOTTLE,
+            'solids': Event.Kind.SOLIDS,
+        }.get(kind)
+        if expected is not None and event.kind != expected:
             raise Http404()
     return render(
         request,
-        'tracker/feed_breast.html',
-        _feed_sheet_context(request, event=event),
+        FEED_TEMPLATES[kind],
+        _feed_sheet_context(request, kind=kind, event=event),
     )
 
 
@@ -1321,13 +1437,18 @@ def feed_act(request):
         return HttpResponseForbidden('You cannot do that.')
     action = (request.POST.get('action') or 'save').strip()
     event_id = (request.POST.get('event_id') or '').strip() or None
+    kind = (request.POST.get('kind') or 'breast').strip() or 'breast'
+    if kind not in {'breast', 'bottle', 'solids', 'combo'}:
+        kind = 'breast'
     record_functional_attributes(event_type='feed', role=request.membership.role)
     event = None
+    replay = False
     try:
         version_raw = (request.POST.get('version') or '').strip()
         expected = int(version_raw) if version_raw else None
         key = request.POST.get('idempotency_key') or ''
         if action in {'start', 'pause', 'switch', 'resume', 'finish'}:
+            kind = 'breast'
             current = open_feed(baby)
             if current is not None and not can_edit_event(request.membership, current):
                 return HttpResponseForbidden('You cannot do that.')
@@ -1349,7 +1470,7 @@ def feed_act(request):
                     idempotency_key=key,
                     expected_version=expected,
                 )
-        elif action == 'save':
+        elif action == 'save' and kind == 'breast':
             target_id = event_id
             current = open_feed(baby)
             if target_id:
@@ -1369,16 +1490,68 @@ def feed_act(request):
                 event_id=event_id,
                 expected_version=expected,
             )
+        elif action == 'save' and kind == 'bottle':
+            if event_id:
+                current = Event.objects.filter(pk=event_id, baby=baby).first()
+                if current is not None and not can_edit_event(
+                    request.membership, current
+                ):
+                    return HttpResponseForbidden('You cannot do that.')
+            event, replay = save_bottle_sheet(
+                actor=request.user,
+                baby=baby,
+                bottle_type=request.POST.get('bottle_type') or '',
+                volume=request.POST.get('volume') or '',
+                unit=request.POST.get('unit') or 'ml',
+                occurred_at=_parse_when(request),
+                notes=request.POST.get('notes') or '',
+                idempotency_key=key,
+                event_id=event_id,
+                expected_version=expected,
+            )
+        elif action == 'save' and kind == 'solids':
+            if event_id:
+                current = Event.objects.filter(pk=event_id, baby=baby).first()
+                if current is not None and not can_edit_event(
+                    request.membership, current
+                ):
+                    return HttpResponseForbidden('You cannot do that.')
+            event, replay = save_solids(
+                actor=request.user,
+                baby=baby,
+                foods=request.POST.get('foods') or '',
+                amount=request.POST.get('amount') or '',
+                reaction=request.POST.get('reaction') or '',
+                occurred_at=_parse_when(request),
+                notes=request.POST.get('notes') or '',
+                idempotency_key=key,
+                event_id=event_id,
+                expected_version=expected,
+            )
+        elif action == 'save' and kind == 'combo':
+            event, _bottle = save_combo(
+                actor=request.user,
+                baby=baby,
+                occurred_at=_parse_when(request),
+                left_seconds=_posted_minutes(request, 'left'),
+                right_seconds=_posted_minutes(request, 'right'),
+                bottle_type=request.POST.get('bottle_type') or 'breast_milk',
+                volume=request.POST.get('volume') or '',
+                unit=request.POST.get('unit') or 'ml',
+                notes=request.POST.get('notes') or '',
+                idempotency_key=key,
+            )
         else:
             raise ValidationError({'action': 'Unknown feed action.'})
     except VersionConflict:
         record_functional_attributes(event_type='feed', outcome='conflict')
         return render(
             request,
-            'tracker/feed_breast.html',
+            FEED_TEMPLATES.get(kind, 'tracker/feed_breast.html'),
             _feed_sheet_context(
                 request,
-                event=_feed_error_event(baby, event_id),
+                kind=kind,
+                event=_feed_error_event(baby, event_id, kind),
                 error='This entry changed. Reload and try again.',
                 overrides=_feed_error_overrides(request),
             ),
@@ -1391,10 +1564,11 @@ def feed_act(request):
         )
         return render(
             request,
-            'tracker/feed_breast.html',
+            FEED_TEMPLATES.get(kind, 'tracker/feed_breast.html'),
             _feed_sheet_context(
                 request,
-                event=_feed_error_event(baby, event_id),
+                kind=kind,
+                event=_feed_error_event(baby, event_id, kind),
                 error=message,
                 overrides=_feed_error_overrides(request),
             ),
@@ -1418,10 +1592,11 @@ def feed_act(request):
         record_functional_attributes(event_type='feed', outcome='save_failed')
         return render(
             request,
-            'tracker/feed_breast.html',
+            FEED_TEMPLATES.get(kind, 'tracker/feed_breast.html'),
             _feed_sheet_context(
                 request,
-                event=_feed_error_event(baby, event_id),
+                kind=kind,
+                event=_feed_error_event(baby, event_id, kind),
                 error='Not saved',
                 overrides=_feed_error_overrides(request),
             ),
@@ -1437,7 +1612,7 @@ def feed_act(request):
             {
                 'saved': True,
                 'replay': replay,
-                'label': 'Breastfeed',
+                'label': FEED_SAVE_LABELS.get(kind, 'Feed'),
                 'when': when_label(event.occurred_at),
             },
         )
@@ -1452,6 +1627,7 @@ def feed_act(request):
         'tracker/feed_breast.html',
         _feed_sheet_context(
             request,
+            kind='breast',
             event=(
                 event
                 if event is not None and event.feed_state != Event.FeedState.FINISHED
