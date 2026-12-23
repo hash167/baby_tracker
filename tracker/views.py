@@ -1126,6 +1126,14 @@ def event_delete(request, event_id):
         return HttpResponseForbidden('You cannot do that.')
     try:
         expected = int(version_raw)
+    except TypeError, ValueError:
+        return render(
+            request,
+            'tracker/save_result.html',
+            {'saved': False, 'error': 'This entry changed. Reload and try again.'},
+            status=400,
+        )
+    try:
         with transaction.atomic():
             _soft_delete_event(
                 event,
@@ -1139,13 +1147,6 @@ def event_delete(request, event_id):
                     actor=request.user,
                     expected_version=partner.version,
                 )
-    except TypeError, ValueError:
-        return render(
-            request,
-            'tracker/save_result.html',
-            {'saved': False, 'error': 'This entry changed. Reload and try again.'},
-            status=400,
-        )
     except VersionConflict:
         return render(
             request,
