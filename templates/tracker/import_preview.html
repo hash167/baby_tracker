@@ -14,19 +14,25 @@
     <p>Profile in file: {{ batch.profile.profile_name }} · birth {{ batch.profile.birth_date }}</p>
   {% endif %}
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% if batch.status == 'staged' %}
   <form method="post" hx-boost="false">
     {% csrf_token %}
+  {% endif %}
     {% if name_rows %}
       <h2>Caregiver names</h2>
       <p class="muted">Leave a name unmapped to keep it as history. This does not create an account.</p>
       {% for item in name_rows %}
         <label>{{ item.name }}
+          {% if batch.status == 'staged' %}
           <select name="map-{{ item.name }}">
             <option value="">Keep as attribution</option>
             {% for member in members %}
               <option value="{{ member.user_id }}" {% if item.mapped == member.user_id|stringformat:"s" %}selected{% endif %}>{{ member.user.username }} ({{ member.role }})</option>
             {% endfor %}
           </select>
+          {% else %}
+            {% if item.mapped %}mapped{% else %}kept as attribution{% endif %}
+          {% endif %}
         </label>
       {% endfor %}
     {% endif %}
@@ -41,7 +47,7 @@
             {% for warning in row.warnings %}
               <p class="error">{{ warning.code }}{% if warning.readable %} readable {{ warning.readable }} epoch {{ warning.epoch }}{% endif %}{% if warning.value %} value {{ warning.value }}{% endif %}{% if warning.unit %} unit {{ warning.unit }}{% endif %}</p>
             {% endfor %}
-            {% if row.disposition == 'changed' %}
+            {% if row.disposition == 'changed' and batch.status == 'staged' %}
               <label>Changed record
                 <select name="decision-{{ row.pk }}">
                   <option value="keep" {% if row.decision != 'apply' %}selected{% endif %}>Keep existing</option>
@@ -55,8 +61,8 @@
     {% endfor %}
     {% if batch.status == 'staged' %}
       <button type="submit">Save choices</button>
-    {% endif %}
   </form>
+    {% endif %}
   {% if batch.status == 'staged' %}
     <form method="post" action="{% url 'import-commit' batch.pk %}" hx-boost="false">
       {% csrf_token %}

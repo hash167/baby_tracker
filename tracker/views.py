@@ -2598,6 +2598,17 @@ def import_preview(request, batch_id):
     if batch is None:
         raise Http404()
     if request.method == 'POST':
+        if batch.status != ImportBatch.Status.STAGED:
+            return render(
+                request,
+                'tracker/import_preview.html',
+                _import_preview_context(
+                    request,
+                    batch,
+                    error='Only a staged batch can change choices.',
+                ),
+                status=400,
+            )
         decisions = {}
         name_map = {}
         for key, value in request.POST.items():
@@ -2656,7 +2667,7 @@ def import_commit(request, batch_id):
         outcome='success',
         role=request.membership.role,
     )
-    return redirect('history')
+    return redirect('import-preview', batch_id=batch.pk)
 
 
 @require_POST

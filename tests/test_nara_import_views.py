@@ -67,7 +67,7 @@ def test_parent_uploads_previews_commits_and_rolls_back(client):
 
     committed = client.post(f'/import/{batch.pk}/commit/')
     assert committed.status_code == 302
-    assert committed['Location'] == '/history/'
+    assert committed['Location'] == f'/import/{batch.pk}/'
     batch.refresh_from_db()
     assert batch.status == ImportBatch.Status.COMMITTED
     assert Event.objects.filter(
