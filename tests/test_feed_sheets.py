@@ -432,3 +432,86 @@ def test_feed_sheets_volume_bounds_edit_replay_combo_echo_and_404(client):
     assert 'name="volume" inputmode="decimal" value="2500"' in combo_html
     assert 'value="formula" checked' in combo_html
     assert 'combo draft' in combo_html
+
+
+def test_feed_sheets_preserve_archive_and_require_version(client):
+    _household, baby, parent = _parent(client, username='synth_sheet_archive')
+    when = timezone.now() - timedelta(minutes=20)
+
+    imported = Event(
+        baby=baby,
+        kind=Event.Kind.BOTTLE,
+        occurred_at=when,
+        recorded_at=when,
+        notes='imported note',
+        archive={
+            'bottle_type': 'formula',
+            'bottle_type_raw': 'Formula',
+            'formula_name': 'Stage 1',
+            'breast_milk': {'ml': 0},
+            'formula': {'ml': 120},
+            'volume': {'amount': 120, 'unit': 'ml', 'ml': 120},
+            'volume_ml': 120,
+        },
+    )
+    imported.save(actor=parent)
+
+    updated, _replay = save_bottle_sheet(
+        actor=parent,
+        baby=baby,
+        bottle_type='formula',
+        volume='120',
+        unit='ml',
+        occurred_at=when,
+        notes='edited note',
+        idempotency_key='imp-edit-1',
+        event_id=imported.pk,
+        expected_version=imported.version,
+        now=when,
+    )
+    assert updated.notes == 'edited note'
+    assert updated.archive['formula_name'] == 'Stage 1'
+    assert updated.archive['bottle_type_raw'] == 'Formula'
+    assert updated.archive['breast_milk'] == {'ml': 0}
+    assert updated.archive['formula'] == {'ml': 120}
+
+    with pytest.raises(ValidationError):
+        save_bottle_sheet(
+            actor=parent,
+            baby=baby,
+            bottle_type='formula',
+            volume='120',
+            unit='ml',
+            occurred_at=when,
+            notes='missing ver',
+            idempotency_key='imp-edit-nover',
+            event_id=updated.pk,
+            expected_version=None,
+            now=when,
+        )
+
+    solids, _r = save_solids(
+        actor=parent,
+        baby=baby,
+        foods='pear',
+        amount='2 tbsp',
+        reaction='',
+        occurred_at=when,
+        notes='s1',
+        idempotency_key='s-ver-create',
+        now=when,
+    )
+    with pytest.raises(ValidationError):
+        save_solids(
+            actor=parent,
+            baby=baby,
+            foods='apple',
+            amount='2 tbsp',
+            reaction='',
+            occurred_at=when,
+            notes='missing ver',
+            idempotency_key='s-ver-nover',
+            event_id=solids.pk,
+            expected_version=None,
+            now=when,
+        )

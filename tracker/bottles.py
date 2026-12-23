@@ -101,7 +101,13 @@ def update_bottle(
     measurement = _volume(volume, unit)
     notes = _notes(notes)
     archive = dict(event.archive) if isinstance(event.archive, dict) else {}
-    archive.update(_bottle_archive(bottle_type, measurement))
+    archive.update(
+        {
+            'bottle_type': bottle_type,
+            'volume': measurement,
+            'volume_ml': None if measurement is None else measurement.get('ml'),
+        }
+    )
     event.occurred_at = occurred_at
     event.notes = notes
     event.archive = archive

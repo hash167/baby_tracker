@@ -219,7 +219,8 @@ button {
 .bottle-toggle { position: relative; margin: 0; font-weight: 500; }
 .bottle-toggle input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 .bottle-toggle span { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0.35rem 0.8rem; border-radius: 999px; border: 2px solid #f6c94a; color: #f6c94a; }
-.bottle-toggle input:checked + span, .bottle-toggle input:focus-visible + span { background: #f6c94a; color: #2a2208; }
+.bottle-toggle input:checked + span { background: #f6c94a; color: #2a2208; }
+.bottle-toggle input:focus-visible + span { outline: 2px solid #f6c94a; outline-offset: 2px; }
 .btn-primary, .btn-secondary { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 0.2rem 0.7rem; border-radius: 999px; font-weight: 700; }
 .btn-primary { border: 0; background: #f6c94a; color: #2a2208; }
 .btn-secondary { border: 2px solid #f6c94a; background: transparent; color: #f6c94a; }
