@@ -145,9 +145,9 @@ def _feed_live(event, now) -> dict:
         left, right = display_totals(event, now=now)
         return _clock_timer(
             now,
-            started=now,
+            started=None,
             base_seconds=_seconds(left) + _seconds(right),
-            running=True,
+            running=False,
         )
     return _clock_timer(now, started=started, base_seconds=base, running=True)
 
@@ -225,7 +225,14 @@ def activity_board(baby, *, now=None) -> dict:
         .prefetch_related('segments')
         .order_by('-occurred_at', '-recorded_at')
     )
+    earlier_sleeps = list(
+        _events_for(baby)
+        .filter(kind=Event.Kind.SLEEP, occurred_at__lt=start)
+        .order_by('-occurred_at', '-recorded_at')[:20]
+    )
     feeds = [_feed_row(event, zone, now) for event in events if _is_feed_card(event)]
+    for row in feeds:
+        row.setdefault('bar_pct', 0)
     pumps = [
         _pump_row(event, zone, now) for event in events if event.kind == Event.Kind.PUMP
     ]
@@ -239,6 +246,13 @@ def activity_board(baby, *, now=None) -> dict:
         for event in events
         if event.kind == Event.Kind.SLEEP
     ]
+    for event in earlier_sleeps:
+        if event.sleep_active:
+            sleeps.append(_sleep_row(event, zone, today, now))
+            continue
+        ended_at = _parse_instant((event.archive or {}).get('ended_at'))
+        if ended_at is not None and ended_at >= start:
+            sleeps.append(_sleep_row(event, zone, today, now))
     _scale(feeds, 'breast')
     _scale(feeds, 'bottle')
     _scale_all(pumps)

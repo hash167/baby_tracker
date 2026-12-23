@@ -189,7 +189,11 @@ def home(request):
 
 
 def _activity_context(request):
-    baby = _baby(request) if request.membership is not None else None
+    baby = (
+        _baby(request)
+        if request.membership is not None and can_view(request.membership)
+        else None
+    )
     board = activity_board(baby) if baby is not None else None
     context = {
         'active_tab': 'activity',
@@ -205,6 +209,8 @@ def _activity_context(request):
 @require_safe
 def activity(request):
     # The site root stays a 200 for anonymous requests and opens Activity.
+    if request.membership is not None and not can_view(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
     return render(request, 'tracker/activity.html', _activity_context(request))
 
 
@@ -215,7 +221,10 @@ def activity_partial(request):
         return denied
     if not can_view(request.membership):
         return HttpResponseForbidden('You cannot do that.')
-    return render(request, 'tracker/activity_cards.html', _activity_context(request))
+    context = _activity_context(request)
+    if context['baby'] is None:
+        return HttpResponse('<p>No baby in this household yet.</p>')
+    return render(request, 'tracker/activity_cards.html', context)
 
 
 @require_safe

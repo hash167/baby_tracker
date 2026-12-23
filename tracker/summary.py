@@ -10,7 +10,7 @@ or lengthen the window.
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from django.utils import timezone
 
@@ -55,8 +55,8 @@ def range_bounds(household, key: str, *, now=None) -> tuple[datetime, datetime]:
     local_now = now.astimezone(zone_or_utc(household.timezone))
     local_start = local_now - RANGE_WINDOWS[key]
     return (
-        local_start.astimezone(timezone.UTC),
-        local_now.astimezone(timezone.UTC),
+        local_start.astimezone(UTC),
+        local_now.astimezone(UTC),
     )
 
 
