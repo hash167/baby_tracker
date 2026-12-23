@@ -7,6 +7,7 @@ from django.core.exceptions import ValidationError
 from django.utils import timezone
 
 from tests.helpers import add_member, login, make_household
+from tracker.exceptions import VersionConflict
 from tracker.extra_models import Role
 from tracker.models import Event
 from tracker.pumps import open_pump, press_pump, save_pump, set_pump_mode
@@ -439,3 +440,68 @@ def test_pump_review_fixes_finish_duration_auth_keys_and_bad_version(client):
         assert denied.status_code == 403
     other_run.refresh_from_db()
     assert other_run.archive['running'] == 'left'
+
+    # Notes-only edit on a saved sides-mode pump preserves overridden duration.
+    edited_notes, _r = save_pump(
+        actor=parent,
+        baby=baby,
+        occurred_at=start,
+        mode='sides',
+        notes='only notes updated',
+        left_ml='20',
+        right_ml='10',
+        total_ml='',
+        total_seconds=None,
+        idempotency_key='rev-keep-override',
+        event_id=finished.pk,
+        expected_version=finished.version,
+        now=timezone.now(),
+    )
+    assert edited_notes.notes == 'only notes updated'
+    assert edited_notes.totals_overridden is True
+    assert edited_notes.archive['duration_seconds'] == 600
+    assert edited_notes.feed_ended_at == start + timedelta(seconds=600)
+
+    # Stale press_pump with expected_version and no open pump raises VersionConflict.
+    client.logout()
+    login(client, parent)
+    save_pump(
+        actor=parent,
+        baby=baby,
+        occurred_at=timezone.now() - timedelta(minutes=5),
+        mode='total',
+        notes='close open run',
+        left_ml='',
+        right_ml='',
+        total_ml='10',
+        total_seconds=60,
+        idempotency_key='rev-close-open',
+        expected_version=other_run.version,
+        now=timezone.now(),
+    )
+    with pytest.raises(VersionConflict):
+        press_pump(
+            actor=parent,
+            baby=baby,
+            target='left',
+            idempotency_key='rev-stale-press-none',
+            expected_version=other_run.version,
+            now=timezone.now(),
+        )
+
+    # Non-numeric event_id returns friendly 400 without Django internals.
+    bad_id = client.post(
+        '/pumps/',
+        {
+            'action': 'save',
+            'mode': 'total',
+            'event_id': 'not-a-number',
+            'version': '1',
+            'occurred_at': start.strftime('%Y-%m-%dT%H:%M'),
+            'idempotency_key': 'rev-bad-eid',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert bad_id.status_code == 400
+    assert b'Check your input and try again.' in bad_id.content
+    assert b'expected a number' not in bad_id.content

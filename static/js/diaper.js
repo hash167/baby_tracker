@@ -148,6 +148,5 @@
     var form = event.detail.elt;
     if (!form || !form.matches || !form.matches('[data-diaper-form]')) return;
     closeDiaper();
-    refreshHistory();
   });
 })();

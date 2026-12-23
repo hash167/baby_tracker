@@ -185,3 +185,21 @@ def test_diaper_sheet_routes_create_edit_and_isolation(client):
     assert no_version.status_code == 409
     event.refresh_from_db()
     assert event.notes == 'edited diaper'
+
+    bad_version = client.post(
+        '/diapers/',
+        {
+            'sheet': '1',
+            'event_id': str(event.pk),
+            'version': 'abc',
+            'wet': '1',
+            'dirty': '0',
+            'dry': '0',
+            'occurred_at': when,
+            'notes': 'bad ver',
+            'idempotency_key': 'http-diaper-bad-version',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert bad_version.status_code == 400
+    assert b'Enter a valid version.' in bad_version.content

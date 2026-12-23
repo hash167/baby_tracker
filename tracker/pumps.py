@@ -103,6 +103,13 @@ def press_pump(
                 return prior, True
             session = open_pump(baby)
             if session is None:
+                if expected_version is not None:
+                    raise VersionConflict(
+                        model_label=Event._meta.label,
+                        pk=0,
+                        expected_version=expected_version,
+                        current_version=0,
+                    )
                 session = _start(actor, baby, target, now)
                 _remember(actor, key, 'press', session)
                 return session, False
@@ -420,6 +427,13 @@ def _apply_amounts(
     overridden,
 ):
     archive = _archive(event)
+    previous_mode = archive.get('mode')
+    keep_override = (
+        total_seconds is None
+        and event.totals_overridden
+        and previous_mode == mode
+        and archive.get('duration_seconds') not in (None, '')
+    )
     archive['mode'] = mode
     archive['running'] = ''
     archive['running_since'] = None
@@ -427,11 +441,12 @@ def _apply_amounts(
         volume = total_ml
         archive['left_ml'] = None
         archive['right_ml'] = None
-        seconds = (
-            total_seconds
-            if total_seconds is not None
-            else _stored_seconds(archive, 'total_seconds', 0)
-        )
+        if total_seconds is not None:
+            seconds = total_seconds
+        elif keep_override:
+            seconds = _stored_seconds(archive, 'duration_seconds', 0)
+        else:
+            seconds = _stored_seconds(archive, 'total_seconds', 0)
         archive['total_seconds'] = seconds
         archive['duration_seconds'] = seconds
     else:
@@ -440,7 +455,12 @@ def _apply_amounts(
         archive['right_ml'] = right_ml
         left = _stored_seconds(archive, 'left_seconds', event.left_seconds)
         right = _stored_seconds(archive, 'right_seconds', event.right_seconds)
-        seconds = total_seconds if total_seconds is not None else left + right
+        if total_seconds is not None:
+            seconds = total_seconds
+        elif keep_override:
+            seconds = _stored_seconds(archive, 'duration_seconds', 0)
+        else:
+            seconds = left + right
         archive['duration_seconds'] = seconds
         event.left_seconds = left
         event.right_seconds = right
@@ -452,7 +472,7 @@ def _apply_amounts(
         archive['left'] = _measurement(left_ml)
         archive['right'] = _measurement(right_ml)
     event.archive = archive
-    event.totals_overridden = bool(overridden)
+    event.totals_overridden = bool(overridden or keep_override)
     if event.feed_state not in OPEN:
         event.feed_state = Event.FeedState.FINISHED
         event.feed_source = event.feed_source or Event.FeedSource.MANUAL

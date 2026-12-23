@@ -975,7 +975,10 @@ def diaper_create(request):
     replay = False
     try:
         version_raw = (request.POST.get('version') or '').strip()
-        expected = int(version_raw) if version_raw else None
+        try:
+            expected = int(version_raw) if version_raw else None
+        except ValueError as exc:
+            raise ValidationError({'version': 'Enter a valid version.'}) from exc
         diaper_type = _posted_diaper_type(request)
         if raw_id:
             event = _event_for(request, raw_id)
@@ -2040,12 +2043,17 @@ def pump_act(request):
         if action in {'press', 'mode'}:
             target = current
         elif event_id:
-            target = (
-                Event.objects.filter(
-                    pk=event_id, baby=baby, kind=Event.Kind.PUMP
-                ).first()
-                or current
-            )
+            try:
+                target = (
+                    Event.objects.filter(
+                        pk=event_id, baby=baby, kind=Event.Kind.PUMP
+                    ).first()
+                    or current
+                )
+            except ValidationError, ValueError:
+                raise ValidationError(
+                    {'event_id': 'Check your input and try again.'}
+                ) from None
         else:
             target = current
         if target is not None and not can_edit_event(request.membership, target):
@@ -2105,7 +2113,9 @@ def pump_act(request):
     except (ValidationError, ValueError) as exc:
         record_functional_attributes(event_type='pump', outcome='failure')
         message = (
-            ' '.join(exc.messages) if isinstance(exc, ValidationError) else str(exc)
+            ' '.join(exc.messages)
+            if isinstance(exc, ValidationError)
+            else 'Check your input and try again.'
         )
         return render(
             request,

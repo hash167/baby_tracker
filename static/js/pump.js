@@ -304,6 +304,5 @@
     var form = event.detail.elt;
     if (!form || !form.matches || !form.matches('[data-pump-form]')) return;
     closePump();
-    refreshHistory();
   });
 })();
