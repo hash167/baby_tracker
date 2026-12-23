@@ -84,7 +84,8 @@ def test_save_toast_undo_soft_deletes_the_new_entry(client):
         notes='',
         idempotency_key='undo-diaper',
     )
-    saved = client.post(
+    # Editing an existing entry must NOT show delete-based Undo.
+    edited = client.post(
         '/diapers/',
         {
             'sheet': '1',
@@ -99,18 +100,48 @@ def test_save_toast_undo_soft_deletes_the_new_entry(client):
         },
         HTTP_HX_REQUEST='true',
     )
-    assert saved.status_code == 200
-    assert b'Undo' in saved.content
-    event.refresh_from_db()
+    assert edited.status_code == 200
+    assert b'Undo' not in edited.content
+    assert edited.headers.get('HX-Retarget') == '#log-toast'
+
+    # Creating a brand-new entry DOES show Undo, and non-sheet omits HX-Retarget.
+    when = (timezone.now() - timedelta(minutes=2)).strftime('%Y-%m-%dT%H:%M')
+    created = client.post(
+        '/diapers/',
+        {
+            'wet': '1',
+            'dirty': '0',
+            'dry': '0',
+            'occurred_at': when,
+            'notes': 'new quick',
+            'idempotency_key': 'undo-diaper-new',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert created.status_code == 200
+    assert b'Undo' in created.content
+    assert 'HX-Retarget' not in created.headers
+    new_event = Event.objects.exclude(pk=event.pk).get(baby=baby)
+
+    # Missing version on delete returns 409 instead of deleting.
+    missing_ver = client.post(
+        f'/events/{new_event.pk}/delete/',
+        {},
+        HTTP_HX_REQUEST='true',
+    )
+    assert missing_ver.status_code == 409
+    assert Event.objects.filter(pk=new_event.pk).exists()
+
     undone = client.post(
-        f'/events/{event.pk}/delete/',
-        {'version': event.version},
+        f'/events/{new_event.pk}/delete/',
+        {'version': new_event.version},
         HTTP_HX_REQUEST='true',
     )
     assert b'Removed.' in undone.content
-    event.refresh_from_db()
-    assert event.deleted_at is not None
-    assert Event.objects.filter(pk=event.pk).count() == 0
+    assert b'/restore/' in undone.content
+    new_event.refresh_from_db()
+    assert new_event.deleted_at is not None
+    assert Event.objects.filter(pk=new_event.pk).count() == 0
 
 
 def test_deleting_an_active_sleep_clears_the_open_flag(client):
@@ -125,6 +156,8 @@ def test_deleting_an_active_sleep_clears_the_open_flag(client):
         idempotency_key='delete-sleep',
         now=when,
     )
+    event.archive = {'imported_key': 'keep-me'}
+    event.save(actor=parent, expected_version=event.version)
     removed = client.post(
         f'/events/{event.pk}/delete/',
         {'version': event.version, 'intent': 'delete'},
@@ -134,6 +167,7 @@ def test_deleting_an_active_sleep_clears_the_open_flag(client):
     event.refresh_from_db()
     assert event.deleted_at is not None
     assert event.sleep_active is False
+    assert event.archive.get('imported_key') == 'keep-me'
     assert open_sleep(baby) is None
     replacement, _replay = start_sleep(
         actor=parent,
@@ -149,6 +183,7 @@ def test_deleting_an_active_sleep_clears_the_open_flag(client):
         HTTP_HX_REQUEST='true',
     )
     assert restored.status_code == 200
+    assert b'Timer remains stopped.' in restored.content
     event.refresh_from_db()
     assert event.deleted_at is None
     assert event.sleep_active is False

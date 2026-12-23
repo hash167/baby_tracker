@@ -2,7 +2,7 @@
 {% if saved %}
   <div class="log-toast-inner" role="status">
     <p>Saved {{ label|default:"entry" }}{% if when %} · {{ when }}{% endif %}{% if replay %} (already recorded){% endif %}.</p>
-    {% if event and not replay %}
+    {% if event and created and not replay %}
       <form method="post" action="{% url 'event-delete' event.pk %}"
             hx-post="{% url 'event-delete' event.pk %}"
             hx-target="#log-toast"
@@ -28,9 +28,20 @@
     {% endif %}
   </div>
 {% elif restored %}
-  <div class="log-toast-inner" role="status"><p>Restored.</p></div>
+  <div class="log-toast-inner" role="status"><p>Restored.{% if timer_stopped %} Timer remains stopped.{% endif %}</p></div>
 {% elif undone %}
-  <div class="log-toast-inner" role="status"><p>Removed.</p></div>
+  <div class="log-toast-inner" role="status">
+    <p>Removed.</p>
+    {% if can_undo and event %}
+      <form method="post" action="{% url 'event-restore' event.pk %}"
+            hx-post="{% url 'event-restore' event.pk %}"
+            hx-target="#log-toast"
+            hx-swap="innerHTML">
+        {% csrf_token %}
+        <button type="submit">Undo</button>
+      </form>
+    {% endif %}
+  </div>
 {% else %}
   <p class="error" role="alert">{{ error|default:"Not saved" }}</p>
 {% endif %}

@@ -1094,6 +1094,8 @@ def diaper_create(request):
         replay=replay,
         label=f'{DIAPER_LABELS.get(event.diaper_type, "Diaper")} diaper',
         close='close-diaper' if sheet else '',
+        created=not bool(raw_id) and not replay and event.version == 1,
+        retarget=sheet,
     )
     if not sheet:
         response['HX-Trigger'] = 'refresh-timeline'
@@ -1111,8 +1113,16 @@ def event_delete(request, event_id):
     if not can_delete_event(request.membership, event):
         return HttpResponseForbidden('You cannot do that.')
     intent = (request.POST.get('intent') or '').strip()
+    version_raw = (request.POST.get('version') or '').strip()
+    if not version_raw:
+        return render(
+            request,
+            'tracker/save_result.html',
+            {'saved': False, 'error': 'This entry changed. Reload and try again.'},
+            status=409,
+        )
     try:
-        expected = int(request.POST.get('version') or event.version)
+        expected = int(version_raw)
         with transaction.atomic():
             event, wrote = clear_open_timer(
                 event,
@@ -1158,7 +1168,15 @@ def event_delete(request, event_id):
             )
             response['HX-Trigger'] = _close_trigger(event.kind)
             return response
-        response = render(request, 'tracker/save_result.html', {'undone': True})
+        response = render(
+            request,
+            'tracker/save_result.html',
+            {
+                'undone': True,
+                'event': event,
+                'can_undo': can_restore_event(request.membership, event),
+            },
+        )
         response['HX-Trigger'] = 'refresh-timeline'
         return response
     return redirect('history')
@@ -1181,7 +1199,16 @@ def event_restore(request, event_id):
     except RecordNotDeleted:
         raise Http404() from None
     if request.headers.get('HX-Request'):
-        response = render(request, 'tracker/save_result.html', {'restored': True})
+        timer_stopped = event.feed_source == Event.FeedSource.TIMER or (
+            event.kind == Event.Kind.SLEEP
+            and not event.sleep_active
+            and bool((event.archive or {}).get('ended_at'))
+        )
+        response = render(
+            request,
+            'tracker/save_result.html',
+            {'restored': True, 'timer_stopped': timer_stopped},
+        )
         response['HX-Trigger'] = 'refresh-timeline'
         return response
     return redirect('history')
@@ -1215,20 +1242,24 @@ def _event_for(request, event_id, *, allow_deleted=False):
     return event
 
 
-def _saved_toast(request, *, event, replay, label, close=''):
+def _saved_toast(
+    request, *, event, replay, label, close='', created=False, retarget=True
+):
     response = render(
         request,
         'tracker/save_result.html',
         {
             'saved': True,
             'replay': replay,
+            'created': created,
             'label': label,
             'when': when_label(event.occurred_at),
             'event': event,
         },
     )
-    response['HX-Retarget'] = '#log-toast'
-    response['HX-Reswap'] = 'innerHTML'
+    if retarget:
+        response['HX-Retarget'] = '#log-toast'
+        response['HX-Reswap'] = 'innerHTML'
     payload = {'refresh-timeline': True}
     if close:
         payload[close] = True
@@ -1482,6 +1513,7 @@ def sleep_act(request):
             replay=replay,
             label='Sleep',
             close='close-sleep',
+            created=not bool(event_id) and not replay and event.version == 1,
         )
     return render(
         request,
@@ -1991,6 +2023,9 @@ def feed_act(request):
             replay=replay,
             label=FEED_SAVE_LABELS.get(kind, 'Feed'),
             close='close-feed',
+            created=not bool(event_id)
+            and not replay
+            and (kind == 'combo' or event.version == 1),
         )
     if not request.headers.get('HX-Request'):
         return redirect('history')
@@ -2302,6 +2337,7 @@ def pump_act(request):
             replay=replay,
             label='Pump',
             close='close-pump',
+            created=not bool(event_id) and not replay and event.version == 1,
         )
     return render(
         request,

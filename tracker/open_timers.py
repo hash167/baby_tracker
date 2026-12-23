@@ -26,10 +26,10 @@ def clear_open_timer(event, *, actor, expected_version):
         end = now if now >= event.occurred_at else event.occurred_at
         elapsed = max(int((end - event.occurred_at).total_seconds()), 0)
         event.sleep_active = False
-        event.archive = {
-            'duration_seconds': elapsed,
-            'ended_at': end.isoformat(),
-        }
+        archive = dict(event.archive or {})
+        archive['duration_seconds'] = elapsed
+        archive['ended_at'] = end.isoformat()
+        event.archive = archive
         event.save(actor=actor, expected_version=expected_version)
         event.refresh_from_db()
         return event, True

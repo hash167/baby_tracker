@@ -167,7 +167,7 @@ def test_http_save_keeps_running_sleep_breast_and_pump(client):
     )
     assert saved.status_code == 200
     assert b'Saved Sleep' in saved.content
-    assert b'Undo' in saved.content
+    assert b'Undo' not in saved.content
     assert saved.headers['HX-Trigger'].find('close-sleep') != -1
     sleep.refresh_from_db()
     assert sleep.sleep_active is True
@@ -204,6 +204,7 @@ def test_http_save_keeps_running_sleep_breast_and_pump(client):
     )
     assert feed_saved.status_code == 200
     assert b'Saved Breastfeed' in feed_saved.content
+    assert b'Undo' not in feed_saved.content
     feed.refresh_from_db()
     assert feed.feed_state == Event.FeedState.ACTIVE
     assert feed.notes == 'still nursing'
