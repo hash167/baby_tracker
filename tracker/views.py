@@ -2455,7 +2455,9 @@ def _import_batch(request, batch_id):
 
 
 def _import_home_context(request, baby, *, error=''):
-    batches = ImportBatch.objects.filter(household=request.household)[:20]
+    batches = ImportBatch.objects.filter(household=request.household).order_by(
+        '-created_at'
+    )[:20]
     return {'batches': batches, 'baby': baby, 'error': error}
 
 
@@ -2468,6 +2470,8 @@ def _preview_page(request) -> int:
 
 
 def _import_preview_context(request, batch, *, error=''):
+    from tracker.extra_models import ImportFile
+
     members = list(
         request.household.memberships.filter(is_active=True).select_related('user')
     )
@@ -2493,7 +2497,11 @@ def _import_preview_context(request, batch, *, error=''):
         'members': members,
         'name_rows': name_rows,
         'error': error,
-        'has_file': stored_bytes(batch) is not None,
+        'has_file': bool(batch.stored_name)
+        and (
+            batch.stored_name == 'memory'
+            or ImportFile.objects.filter(batch=batch).exists()
+        ),
         'page': page,
         'page_count': page_count,
         'row_count': row_count,
@@ -2648,6 +2656,37 @@ def import_upload(request):
     return redirect('import-preview', batch_id=batch.pk)
 
 
+def _apply_preview_choices(request, batch) -> None:
+    allowed_rows = {str(pk) for pk in batch.rows.values_list('pk', flat=True)}
+    allowed_names = {
+        (mapped or {}).get('caregiver_name') or ''
+        for mapped in batch.rows.values_list('mapped', flat=True)
+        if (mapped or {}).get('caregiver_name')
+    }
+    decisions = {}
+    posted_map = {}
+    for key, value in request.POST.items():
+        if key.startswith('decision-'):
+            row_id = key.removeprefix('decision-')
+            if row_id in allowed_rows and value in DECISION_CHOICES:
+                decisions[row_id] = value
+        elif key.startswith('map-'):
+            name = key.removeprefix('map-')
+            if name in allowed_names:
+                posted_map[name] = value
+    if decisions:
+        set_decisions(batch, decisions)
+    if posted_map:
+        member_ids = {
+            str(item.user_id)
+            for item in request.household.memberships.filter(is_active=True)
+        }
+        merged_map = dict(batch.name_map or {})
+        for name, user_id in posted_map.items():
+            merged_map[name] = user_id if user_id in member_ids else ''
+        set_name_map(batch, merged_map)
+
+
 @require_http_methods(['GET', 'POST'])
 def import_preview(request, batch_id):
     denied, _baby_obj = _import_or_deny(request)
@@ -2668,27 +2707,12 @@ def import_preview(request, batch_id):
                 ),
                 status=400,
             )
-        allowed_rows = {str(pk) for pk in batch.rows.values_list('pk', flat=True)}
-        decisions = {}
-        name_map = {}
-        for key, value in request.POST.items():
-            if key.startswith('decision-'):
-                row_id = key.removeprefix('decision-')
-                if row_id in allowed_rows and value in DECISION_CHOICES:
-                    decisions[row_id] = value
-            elif key.startswith('map-'):
-                name_map[key.removeprefix('map-')] = value
-        set_decisions(batch, decisions)
-        member_ids = {
-            str(item.user_id)
-            for item in request.household.memberships.filter(is_active=True)
-        }
-        safe_map = {
-            name: (user_id if user_id in member_ids else '')
-            for name, user_id in name_map.items()
-        }
-        set_name_map(batch, safe_map)
-        return redirect('import-preview', batch_id=batch.pk)
+        _apply_preview_choices(request, batch)
+        page = _preview_page(request)
+        target = reverse('import-preview', kwargs={'batch_id': batch.pk})
+        if page > 1:
+            target = f'{target}?page={page}'
+        return redirect(target)
     return render(
         request,
         'tracker/import_preview.html',
@@ -2704,6 +2728,9 @@ def import_commit(request, batch_id):
     batch = _import_batch(request, batch_id)
     if batch is None:
         raise Http404()
+    if batch.status == ImportBatch.Status.STAGED:
+        _apply_preview_choices(request, batch)
+        batch.refresh_from_db()
     skip = request.POST.get('skip_errors') == '1'
     try:
         commit_batch(batch, actor=request.user, skip_errors=skip)
@@ -2769,11 +2796,14 @@ def import_rollback(request, batch_id):
     error = ''
     status = 200
     if request.method == 'POST':
-        decisions = {
-            key.removeprefix('choice-'): request.POST.get(key)
-            for key in request.POST
-            if key.startswith('choice-')
-        }
+        allowed_ids = {str(event.pk) for event in edited}
+        decisions = {}
+        for key, value in request.POST.items():
+            if not key.startswith('choice-'):
+                continue
+            event_id = key.removeprefix('choice-')
+            if event_id in allowed_ids and value in {'keep', 'remove'}:
+                decisions[event_id] = value
         try:
             rollback_batch(batch, actor=request.user, decisions=decisions)
         except RollbackNeedsDecision as exc:

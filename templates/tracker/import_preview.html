@@ -68,19 +68,14 @@
     {% endfor %}
     {% if batch.status == 'staged' %}
       <button type="submit">Save choices</button>
-  </form>
-    {% endif %}
-  {% if batch.status == 'staged' %}
-    <form method="post" action="{% url 'import-commit' batch.pk %}" hx-boost="false">
-      {% csrf_token %}
       <label class="choice"><input type="checkbox" name="skip_errors" value="1"> Skip rows with errors</label>
-      <button type="submit">Commit</button>
-    </form>
+      <button type="submit" formaction="{% url 'import-commit' batch.pk %}">Commit</button>
+  </form>
     <form method="post" action="{% url 'import-abandon' batch.pk %}" hx-boost="false">
       {% csrf_token %}
       <button type="submit" class="quiet">Abandon</button>
     </form>
-  {% endif %}
+    {% endif %}
   {% if batch.status == 'committed' %}
     <p><a href="{% url 'import-rollback' batch.pk %}">Roll back this batch</a></p>
   {% endif %}
