@@ -56,7 +56,18 @@ from tracker.access import (
 from tracker.bottles import last_bottle_ml
 from tracker.clock import ensure_aware, reject_if_too_far_future
 from tracker.days import validate_iana_timezone, zone_or_utc
-from tracker.diapers import DIAPER_LABELS, create_diaper, log_save_failure
+from tracker.diapers import (
+    COLORS,
+    DIAPER_LABELS,
+    TEXTURES,
+    create_diaper,
+    flags_for,
+    log_save_failure,
+    normalize_color,
+    normalize_texture,
+    type_from_flags,
+    update_diaper,
+)
 from tracker.exceptions import DeletedRecord, VersionConflict
 from tracker.extra_models import Invitation, Membership, Role, TrackedSession
 from tracker.feed_sheets import (
@@ -77,6 +88,15 @@ from tracker.feeds import (
 )
 from tracker.models import Event
 from tracker.policy import can_admin, can_create, can_edit_event, can_view
+from tracker.pumps import (
+    log_pump_failure,
+    open_pump,
+    press_pump,
+    pump_elapsed,
+    save_pump,
+    set_pump_mode,
+    shown_duration,
+)
 from tracker.sleeps import (
     log_sleep_failure,
     open_sleep,
@@ -832,6 +852,114 @@ def timeline_marker(request):
     return response
 
 
+def _posted_flag(request, name) -> bool:
+    return request.POST.get(name) in ('1', 'on', 'true')
+
+
+def _posted_diaper_type(request) -> str:
+    if any(name in request.POST for name in ('wet', 'dirty', 'dry')):
+        return type_from_flags(
+            wet=request.POST.get('wet') == '1',
+            dirty=request.POST.get('dirty') == '1',
+            dry=request.POST.get('dry') == '1',
+        )
+    return request.POST.get('diaper_type') or ''
+
+
+def _diaper_sheet_context(request, *, event=None, error='', overrides=None):
+    now = timezone.now()
+    zone = zone_or_utc(request.household.timezone)
+    flags = (
+        flags_for(event.diaper_type)
+        if event is not None
+        else {'wet': False, 'dirty': False, 'dry': False}
+    )
+    archive = (
+        event.archive if event is not None and isinstance(event.archive, dict) else {}
+    )
+    when = event.occurred_at if event is not None else now
+    overrides = overrides or {}
+    if overrides.get('occurred_at'):
+        when_value = overrides['occurred_at']
+    else:
+        when_value = when.astimezone(zone).strftime('%Y-%m-%dT%H:%M')
+    editable = (
+        can_create(request.membership)
+        if event is None
+        else can_edit_event(request.membership, event)
+    )
+    wet = overrides.get('wet', flags['wet'])
+    dirty = overrides.get('dirty', flags['dirty'])
+    dry = overrides.get('dry', flags['dry'])
+    return {
+        'event': event,
+        'error': error,
+        'editable': editable,
+        'wet': wet,
+        'dirty': dirty,
+        'dry': dry,
+        'texture': overrides.get(
+            'texture', normalize_texture(archive.get('dirty_texture') or '')
+        ),
+        'color': overrides.get(
+            'color', normalize_color(archive.get('dirty_color') or '')
+        ),
+        'blowout': overrides.get('blowout', bool(archive.get('blowout'))),
+        'rash': overrides.get('rash', bool(archive.get('rash'))),
+        'notes': overrides.get('notes', event.notes if event is not None else ''),
+        'when_value': when_value,
+        'textures': TEXTURES,
+        'colors': COLORS,
+        'idempotency_key': str(uuid.uuid4()),
+    }
+
+
+def _diaper_error_overrides(request):
+    return {
+        'wet': request.POST.get('wet') == '1',
+        'dirty': request.POST.get('dirty') == '1',
+        'dry': request.POST.get('dry') == '1',
+        'texture': request.POST.get('texture') or '',
+        'color': request.POST.get('color') or '',
+        'blowout': _posted_flag(request, 'blowout'),
+        'rash': _posted_flag(request, 'rash'),
+        'notes': request.POST.get('notes') or '',
+        'occurred_at': (request.POST.get('occurred_at') or '').strip(),
+    }
+
+
+def _diaper_error_event(request, event_id):
+    if not event_id:
+        return None
+    try:
+        event = Event.objects.filter(
+            pk=event_id, household=request.household, kind=Event.Kind.DIAPER
+        ).first()
+    except ValidationError, ValueError:
+        return None
+    return event
+
+
+@require_GET
+def diaper_sheet(request):
+    denied = _require(request)
+    if denied:
+        return denied
+    if not can_view(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    event = None
+    raw = (request.GET.get('event') or '').strip()
+    if raw:
+        event = _event_for(request, raw)
+        if event.kind != Event.Kind.DIAPER:
+            raise Http404()
+    return render(
+        request,
+        'tracker/diaper_sheet.html',
+        _diaper_sheet_context(request, event=event),
+    )
+
+
 @require_POST
 def diaper_create(request):
     denied = _require(request, next_url=reverse('history'))
@@ -841,31 +969,101 @@ def diaper_create(request):
     if baby is None or not can_create(request.membership):
         return HttpResponseForbidden('You cannot do that.')
     record_functional_attributes(event_type='diaper', role=request.membership.role)
+    sheet = request.POST.get('sheet') == '1'
+    raw_id = (request.POST.get('event_id') or '').strip()
+    event = None
+    replay = False
     try:
-        event, replay = create_diaper(
-            actor=request.user,
-            baby=baby,
-            diaper_type=request.POST.get('diaper_type') or '',
-            occurred_at=_parse_when(request),
-            notes=request.POST.get('notes') or '',
-            idempotency_key=request.POST.get('idempotency_key') or '',
-            texture=request.POST.get('texture') or '',
-            color=request.POST.get('color') or '',
-        )
+        version_raw = (request.POST.get('version') or '').strip()
+        expected = int(version_raw) if version_raw else None
+        diaper_type = _posted_diaper_type(request)
+        if raw_id:
+            event = _event_for(request, raw_id)
+            if event.kind != Event.Kind.DIAPER:
+                raise Http404()
+            if not can_edit_event(request.membership, event):
+                return HttpResponseForbidden('You cannot do that.')
+            event = update_diaper(
+                actor=request.user,
+                event=event,
+                diaper_type=diaper_type,
+                occurred_at=_parse_when(request),
+                notes=request.POST.get('notes') or '',
+                expected_version=expected if expected is not None else event.version,
+                texture=request.POST.get('texture') or '',
+                color=request.POST.get('color') or '',
+                blowout=_posted_flag(request, 'blowout'),
+                rash=_posted_flag(request, 'rash'),
+                replace_detail=True,
+            )
+        else:
+            event, replay = create_diaper(
+                actor=request.user,
+                baby=baby,
+                diaper_type=diaper_type,
+                occurred_at=_parse_when(request),
+                notes=request.POST.get('notes') or '',
+                idempotency_key=request.POST.get('idempotency_key') or '',
+                texture=request.POST.get('texture') or '',
+                color=request.POST.get('color') or '',
+                blowout=_posted_flag(request, 'blowout'),
+                rash=_posted_flag(request, 'rash'),
+            )
+    except VersionConflict:
+        record_functional_attributes(event_type='diaper', outcome='conflict')
+        message = 'This entry changed. Reload and try again.'
+        if sheet:
+            return render(
+                request,
+                'tracker/diaper_sheet.html',
+                _diaper_sheet_context(
+                    request,
+                    event=_diaper_error_event(request, raw_id),
+                    error=message,
+                    overrides=_diaper_error_overrides(request),
+                ),
+                status=409,
+            )
+        return _save_error(request, message, 409)
     except ValidationError as exc:
         record_functional_attributes(event_type='diaper', outcome='failure')
-        return _save_error(request, ' '.join(exc.messages), 400)
+        message = ' '.join(exc.messages)
+        if sheet:
+            return render(
+                request,
+                'tracker/diaper_sheet.html',
+                _diaper_sheet_context(
+                    request,
+                    event=_diaper_error_event(request, raw_id),
+                    error=message,
+                    overrides=_diaper_error_overrides(request),
+                ),
+                status=400,
+            )
+        return _save_error(request, message, 400)
+    except Http404:
+        raise
     except Exception:
         log_save_failure()
         record_functional_attributes(event_type='diaper', outcome='failure')
+        if sheet:
+            return render(
+                request,
+                'tracker/diaper_sheet.html',
+                _diaper_sheet_context(
+                    request,
+                    event=_diaper_error_event(request, raw_id),
+                    error='Not saved',
+                    overrides=_diaper_error_overrides(request),
+                ),
+                status=500,
+            )
         return _save_error(request, 'Not saved', 500)
     record_functional_attributes(
         event_type=event.diaper_type or 'diaper', outcome='success'
     )
     if not request.headers.get('HX-Request'):
         return redirect('history')
-    from tracker.templatetags.care import when_label
-
     response = render(
         request,
         'tracker/save_result.html',
@@ -876,7 +1074,12 @@ def diaper_create(request):
             'when': when_label(event.occurred_at),
         },
     )
-    response['HX-Trigger'] = 'refresh-timeline'
+    if sheet:
+        response['HX-Retarget'] = '#log-toast'
+        response['HX-Reswap'] = 'innerHTML'
+        response['HX-Trigger'] = '{"refresh-timeline": true, "close-diaper": true}'
+    else:
+        response['HX-Trigger'] = 'refresh-timeline'
     return response
 
 
@@ -1651,4 +1854,287 @@ def feed_act(request):
                 else None
             ),
         ),
+    )
+
+
+def _amount_text(value) -> str:
+    if value in (None, ''):
+        return ''
+    number = float(value)
+    if number.is_integer():
+        return str(int(number))
+    return str(number)
+
+
+def _posted_duration(request):
+    hours = (request.POST.get('total_hours') or '').strip()
+    minutes = (request.POST.get('total_minutes') or '').strip()
+    if hours == '' and minutes == '':
+        return None
+    try:
+        hour_count = int(hours or '0')
+        minute_count = int(minutes or '0')
+    except ValueError as exc:
+        raise ValidationError(
+            {'total_minutes': 'Enter hours and minutes as whole numbers.'}
+        ) from exc
+    if hour_count < 0 or minute_count < 0:
+        raise ValidationError({'total_minutes': 'Duration cannot be negative.'})
+    return hour_count * 3600 + minute_count * 60
+
+
+def _pump_error_event(baby, event_id):
+    if event_id:
+        try:
+            found = Event.objects.filter(
+                pk=event_id, baby=baby, kind=Event.Kind.PUMP
+            ).first()
+        except ValidationError, ValueError:
+            found = None
+        if found is not None:
+            return found
+    return open_pump(baby) if baby is not None else None
+
+
+def _pump_sheet_context(request, *, event=None, error='', mode=None, overrides=None):
+    baby = _baby(request)
+    now = timezone.now()
+    zone = zone_or_utc(request.household.timezone)
+    local_now = now.astimezone(zone)
+    if event is None and baby is not None:
+        event = open_pump(baby)
+    archive = (
+        event.archive if event is not None and isinstance(event.archive, dict) else {}
+    )
+    if mode not in ('sides', 'total'):
+        mode = archive.get('mode') or 'sides'
+    if mode not in ('sides', 'total'):
+        mode = 'sides'
+    left = right = total = 0
+    running = ''
+    seconds = 0
+    if event is not None:
+        left, right, total, running = pump_elapsed(event, now=now)
+        seconds = shown_duration(event, now=now)
+    hours, remainder = divmod(int(seconds), 3600)
+    minutes = remainder // 60
+    start_at = event.occurred_at if event is not None else now
+    overrides = overrides or {}
+    if overrides.get('occurred_at'):
+        try:
+            parsed = datetime.fromisoformat(overrides['occurred_at'])
+            if 2 <= parsed.year <= 9998:
+                start_at = (
+                    parsed.replace(tzinfo=zone) if parsed.tzinfo is None else parsed
+                )
+        except ValueError:
+            pass
+    volume = archive.get('volume_ml')
+    editable = (
+        can_create(request.membership)
+        if event is None
+        else can_edit_event(request.membership, event)
+    )
+    left_ml = overrides.get('left_ml', _amount_text(archive.get('left_ml')))
+    right_ml = overrides.get('right_ml', _amount_text(archive.get('right_ml')))
+    total_ml = overrides.get(
+        'total_ml', _amount_text(volume if mode == 'total' else None)
+    )
+    return {
+        'event': event,
+        'error': error,
+        'editable': editable,
+        'mode': mode,
+        'show_timer': event is None
+        or event.feed_state in (Event.FeedState.ACTIVE, Event.FeedState.PAUSED),
+        'running': running,
+        'left_seconds': left,
+        'right_seconds': right,
+        'total_seconds': total,
+        'duration_hours': hours,
+        'duration_minutes': minutes,
+        'left_ml': left_ml,
+        'right_ml': right_ml,
+        'total_ml': total_ml,
+        'volume_label': '—' if volume in (None, '') else f'{_amount_text(volume)} mL',
+        'notes': overrides.get('notes', event.notes if event is not None else ''),
+        'zone': getattr(zone, 'key', str(zone)),
+        'server_now': now.isoformat(timespec='milliseconds'),
+        'start': _clock_parts(start_at, zone),
+        'start_label': when_label(start_at),
+        'days': _sleep_days(local_now.date(), start_at.astimezone(zone).date()),
+        'hours': [str(hour) for hour in range(1, 13)],
+        'minutes': [f'{minute:02d}' for minute in range(60)],
+        'ampm': ('AM', 'PM'),
+        'act_url': reverse('pump-act'),
+        'idempotency_key': str(uuid.uuid4()),
+    }
+
+
+def _pump_error_overrides(request):
+    return {
+        'notes': request.POST.get('notes') or '',
+        'left_ml': (request.POST.get('left_ml') or '').strip(),
+        'right_ml': (request.POST.get('right_ml') or '').strip(),
+        'total_ml': (request.POST.get('total_ml') or '').strip(),
+        'occurred_at': (request.POST.get('occurred_at') or '').strip(),
+    }
+
+
+@require_GET
+def pump_sheet(request):
+    denied = _require(request)
+    if denied:
+        return denied
+    if not can_view(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    event = None
+    raw = (request.GET.get('event') or '').strip()
+    if raw:
+        event = _event_for(request, raw)
+        if event.kind != Event.Kind.PUMP:
+            raise Http404()
+    return render(
+        request,
+        'tracker/pump_sheet.html',
+        _pump_sheet_context(request, event=event),
+    )
+
+
+@require_POST
+def pump_act(request):
+    denied = _require(request, next_url=reverse('history'))
+    if denied:
+        return denied
+    if not can_create(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    baby = _baby(request)
+    if baby is None:
+        return HttpResponseForbidden('You cannot do that.')
+    action = (request.POST.get('action') or 'save').strip()
+    event_id = (request.POST.get('event_id') or '').strip() or None
+    mode = (request.POST.get('mode') or 'sides').strip()
+    record_functional_attributes(event_type='pump', role=request.membership.role)
+    event = None
+    replay = False
+    try:
+        version_raw = (request.POST.get('version') or '').strip()
+        expected = int(version_raw) if version_raw else None
+        key = request.POST.get('idempotency_key') or ''
+        current = open_pump(baby)
+        if event_id:
+            current = (
+                Event.objects.filter(
+                    pk=event_id, baby=baby, kind=Event.Kind.PUMP
+                ).first()
+                or current
+            )
+        if current is not None and not can_edit_event(request.membership, current):
+            return HttpResponseForbidden('You cannot do that.')
+        if action == 'press':
+            event, _replay = press_pump(
+                actor=request.user,
+                baby=baby,
+                target=request.POST.get('side') or '',
+                idempotency_key=key,
+                expected_version=expected,
+            )
+        elif action == 'mode':
+            event, _replay = set_pump_mode(
+                actor=request.user,
+                baby=baby,
+                mode=mode,
+                idempotency_key=key,
+                expected_version=expected,
+            )
+            return render(
+                request,
+                'tracker/pump_sheet.html',
+                _pump_sheet_context(request, event=event, mode=mode),
+            )
+        elif action == 'save':
+            event, replay = save_pump(
+                actor=request.user,
+                baby=baby,
+                occurred_at=_parse_when(request),
+                mode=mode,
+                notes=request.POST.get('notes') or '',
+                left_ml=request.POST.get('left_ml') or '',
+                right_ml=request.POST.get('right_ml') or '',
+                total_ml=request.POST.get('total_ml') or '',
+                total_seconds=_posted_duration(request),
+                idempotency_key=key,
+                event_id=event_id,
+                expected_version=expected,
+            )
+        else:
+            raise ValidationError({'action': 'Unknown pump action.'})
+    except VersionConflict:
+        record_functional_attributes(event_type='pump', outcome='conflict')
+        return render(
+            request,
+            'tracker/pump_sheet.html',
+            _pump_sheet_context(
+                request,
+                event=_pump_error_event(baby, event_id),
+                error='This entry changed. Reload and try again.',
+                mode=mode,
+                overrides=_pump_error_overrides(request),
+            ),
+            status=409,
+        )
+    except (ValidationError, ValueError) as exc:
+        record_functional_attributes(event_type='pump', outcome='failure')
+        message = (
+            ' '.join(exc.messages) if isinstance(exc, ValidationError) else str(exc)
+        )
+        return render(
+            request,
+            'tracker/pump_sheet.html',
+            _pump_sheet_context(
+                request,
+                event=_pump_error_event(baby, event_id),
+                error=message,
+                mode=mode,
+                overrides=_pump_error_overrides(request),
+            ),
+            status=400,
+        )
+    except Exception:
+        log_pump_failure()
+        record_functional_attributes(event_type='pump', outcome='save_failed')
+        return render(
+            request,
+            'tracker/pump_sheet.html',
+            _pump_sheet_context(
+                request,
+                event=_pump_error_event(baby, event_id),
+                error='Not saved',
+                mode=mode,
+                overrides=_pump_error_overrides(request),
+            ),
+            status=500,
+        )
+    record_functional_attributes(event_type='pump', outcome='success')
+    if action == 'save':
+        if not request.headers.get('HX-Request'):
+            return redirect('history')
+        response = render(
+            request,
+            'tracker/save_result.html',
+            {
+                'saved': True,
+                'replay': replay,
+                'label': 'Pump',
+                'when': when_label(event.occurred_at),
+            },
+        )
+        response['HX-Retarget'] = '#log-toast'
+        response['HX-Reswap'] = 'innerHTML'
+        response['HX-Trigger'] = '{"refresh-timeline": true, "close-pump": true}'
+        return response
+    return render(
+        request,
+        'tracker/pump_sheet.html',
+        _pump_sheet_context(request, event=event),
     )

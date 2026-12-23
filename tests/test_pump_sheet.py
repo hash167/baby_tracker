@@ -1,0 +1,303 @@
+"""Pump sheet timers, amounts, audit actor, and household isolation."""
+
+from datetime import timedelta
+
+import pytest
+from django.core.exceptions import ValidationError
+from django.utils import timezone
+
+from tests.helpers import add_member, login, make_household
+from tracker.extra_models import Role
+from tracker.models import Event
+from tracker.pumps import open_pump, press_pump, save_pump, set_pump_mode
+
+pytestmark = pytest.mark.django_db
+
+
+def _parent(client, *, username='synth_pump_parent'):
+    household, baby, admin = make_household(timezone='UTC')
+    parent, _membership = add_member(
+        household, Role.PARENT, actor=admin, username=username
+    )
+    login(client, parent)
+    return household, baby, parent
+
+
+def test_side_timers_sum_amounts_and_audit_actor():
+    _household, baby, actor = make_household()
+    start = timezone.now() - timedelta(minutes=5)
+    left, _replay = press_pump(
+        actor=actor,
+        baby=baby,
+        target='left',
+        idempotency_key='pump-left',
+        expected_version=None,
+        now=start,
+    )
+    assert left.feed_state == 'active'
+    assert left.history().get().actor_id == actor.pk
+    assert open_pump(baby).pk == left.pk
+    right, _replay = press_pump(
+        actor=actor,
+        baby=baby,
+        target='right',
+        idempotency_key='pump-right',
+        expected_version=left.version,
+        now=start + timedelta(seconds=60),
+    )
+    assert right.archive['running'] == 'right'
+    assert right.archive['left_seconds'] == 60
+    paused, _replay = press_pump(
+        actor=actor,
+        baby=baby,
+        target='right',
+        idempotency_key='pump-pause',
+        expected_version=right.version,
+        now=start + timedelta(seconds=90),
+    )
+    assert paused.feed_state == 'paused'
+    saved, _replay = save_pump(
+        actor=actor,
+        baby=baby,
+        occurred_at=start,
+        mode='sides',
+        notes='kept on the row',
+        left_ml='30',
+        right_ml='50',
+        total_ml='',
+        total_seconds=None,
+        idempotency_key='pump-save',
+        event_id=paused.pk,
+        expected_version=paused.version,
+        now=start + timedelta(seconds=90),
+    )
+    assert saved.feed_state == 'finished'
+    assert saved.notes == 'kept on the row'
+    assert saved.archive['volume_ml'] == 80
+    assert saved.left_seconds == 60
+    assert saved.right_seconds == 30
+    assert saved.history().filter(action='update').latest('seq').actor_id == actor.pk
+    assert open_pump(baby) is None
+    again, replayed = save_pump(
+        actor=actor,
+        baby=baby,
+        occurred_at=start,
+        mode='sides',
+        notes='ignored',
+        left_ml='1',
+        right_ml='1',
+        total_ml='',
+        total_seconds=None,
+        idempotency_key='pump-save',
+        event_id=paused.pk,
+        expected_version=saved.version,
+        now=start + timedelta(seconds=90),
+    )
+    assert replayed is True and again.pk == saved.pk
+
+
+def test_total_timer_edit_and_volume_validation():
+    _household, baby, actor = make_household()
+    start = timezone.now() - timedelta(minutes=2)
+    running, _replay = press_pump(
+        actor=actor,
+        baby=baby,
+        target='total',
+        idempotency_key='pump-total',
+        expected_version=None,
+        now=start,
+    )
+    paused, _replay = press_pump(
+        actor=actor,
+        baby=baby,
+        target='total',
+        idempotency_key='pump-total-pause',
+        expected_version=running.version,
+        now=start + timedelta(seconds=45),
+    )
+    saved, _replay = save_pump(
+        actor=actor,
+        baby=baby,
+        occurred_at=start,
+        mode='total',
+        notes='',
+        left_ml='',
+        right_ml='',
+        total_ml='40',
+        total_seconds=None,
+        idempotency_key='pump-total-save',
+        event_id=paused.pk,
+        expected_version=paused.version,
+        now=start + timedelta(seconds=45),
+    )
+    assert saved.archive['volume_ml'] == 40
+    edited, _replay = save_pump(
+        actor=actor,
+        baby=baby,
+        occurred_at=start,
+        mode='total',
+        notes='',
+        left_ml='',
+        right_ml='',
+        total_ml='55',
+        total_seconds=120,
+        idempotency_key='pump-edit',
+        event_id=saved.pk,
+        expected_version=saved.version,
+        now=timezone.now(),
+    )
+    assert edited.archive['volume_ml'] == 55
+    assert edited.archive['duration_seconds'] == 120
+    with pytest.raises(ValidationError):
+        save_pump(
+            actor=actor,
+            baby=baby,
+            occurred_at=start,
+            mode='total',
+            notes='',
+            left_ml='',
+            right_ml='',
+            total_ml='nan',
+            total_seconds=None,
+            idempotency_key='pump-nan',
+            now=start,
+        )
+    with pytest.raises(ValidationError):
+        save_pump(
+            actor=actor,
+            baby=baby,
+            occurred_at=start,
+            mode='sides',
+            notes='',
+            left_ml='-1',
+            right_ml='',
+            total_ml='',
+            total_seconds=None,
+            idempotency_key='pump-neg',
+            now=start,
+        )
+    switched, _replay = press_pump(
+        actor=actor,
+        baby=baby,
+        target='left',
+        idempotency_key='pump-mode-start',
+        expected_version=None,
+        now=start,
+    )
+    mode_event, _replay = set_pump_mode(
+        actor=actor,
+        baby=baby,
+        mode='total',
+        idempotency_key='pump-mode',
+        expected_version=switched.version,
+        now=start + timedelta(seconds=10),
+    )
+    assert mode_event.archive['mode'] == 'total'
+    assert mode_event.feed_state == 'paused'
+
+
+def test_pump_sheet_routes_audit_and_cross_household(client):
+    _household, baby, parent = _parent(client)
+    sheet = client.get('/pumps/sheet/')
+    assert sheet.status_code == 200
+    assert b'Pump' in sheet.content
+    assert b'Start Left' in sheet.content
+    when = timezone.now().strftime('%Y-%m-%dT%H:%M')
+    started = client.post(
+        '/pumps/',
+        {
+            'action': 'press',
+            'side': 'left',
+            'idempotency_key': 'http-pump-left',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert started.status_code == 200
+    pump = Event.objects.get(baby=baby, kind=Event.Kind.PUMP)
+    assert pump.history().get().actor_id == parent.pk
+    paused = client.post(
+        '/pumps/',
+        {
+            'action': 'press',
+            'side': 'left',
+            'version': pump.version,
+            'idempotency_key': 'http-pump-pause',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert paused.status_code == 200
+    pump.refresh_from_db()
+    saved = client.post(
+        '/pumps/',
+        {
+            'action': 'save',
+            'mode': 'sides',
+            'event_id': str(pump.pk),
+            'version': pump.version,
+            'occurred_at': when,
+            'left_ml': '25',
+            'right_ml': '15',
+            'notes': 'http pump',
+            'idempotency_key': 'http-pump-save',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert saved.status_code == 200
+    assert 'Saved Pump' in saved.content.decode()
+    pump.refresh_from_db()
+    assert pump.feed_state == 'finished'
+    assert pump.archive['volume_ml'] == 40
+    bad = client.post(
+        '/pumps/',
+        {
+            'action': 'save',
+            'mode': 'total',
+            'occurred_at': when,
+            'total_ml': 'inf',
+            'idempotency_key': 'http-pump-bad',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert bad.status_code == 400
+    other, other_baby, other_admin = make_household(baby_name='Other Synth')
+    outsider, _membership = add_member(
+        other, Role.PARENT, actor=other_admin, username='synth_pump_outsider'
+    )
+    foreign, _replay = save_pump(
+        actor=outsider,
+        baby=other_baby,
+        occurred_at=timezone.now() - timedelta(minutes=5),
+        mode='total',
+        notes='foreign pump',
+        left_ml='',
+        right_ml='',
+        total_ml='12',
+        total_seconds=30,
+        idempotency_key='foreign-pump',
+    )
+    login(client, parent)
+    assert client.get(f'/pumps/sheet/?event={foreign.pk}').status_code == 404
+    stolen = client.post(
+        '/pumps/',
+        {
+            'action': 'save',
+            'mode': 'total',
+            'event_id': str(foreign.pk),
+            'version': foreign.version,
+            'occurred_at': when,
+            'total_ml': '1',
+            'notes': 'stolen',
+            'idempotency_key': 'steal-pump',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert stolen.status_code == 400
+    foreign.refresh_from_db()
+    assert foreign.notes == 'foreign pump'
+    activity = client.get('/')
+    assert b'data-open-pump' in activity.content
+    history = client.get('/history/')
+    assert b'data-open-pump' in history.content
+    opened = client.get(f'/pumps/sheet/?event={pump.pk}')
+    assert opened.status_code == 200
+    assert b'http pump' in opened.content
