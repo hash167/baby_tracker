@@ -953,9 +953,17 @@ def _sleep_sheet_context(request, *, event=None, error=''):
         'running': running,
         'editable': editable,
         'zone': getattr(zone, 'key', str(zone)),
-        'server_now': now.isoformat(),
-        'start_iso': start_at.isoformat() if running or end_at else '',
-        'end_iso': end_at.isoformat() if end_at else '',
+        'server_now': now.isoformat(timespec='milliseconds'),
+        'start_iso': (
+            start_at.isoformat(timespec='milliseconds') if running or end_at else ''
+        ),
+        'end_iso': end_at.isoformat(timespec='milliseconds') if end_at else '',
+        'start_value': (
+            event.occurred_at.isoformat()
+            if event is not None
+            else _clock_parts(start_at, zone)['local_value']
+        ),
+        'end_value': end_at.isoformat() if end_at else '',
         'start': _clock_parts(start_at, zone),
         'end': _clock_parts(end_at, zone) if end_at else None,
         'start_label': when_label(start_at),
@@ -1038,6 +1046,7 @@ def sleep_act(request):
                 idempotency_key=request.POST.get('idempotency_key') or '',
                 expected_version=expected,
                 event_id=event_id,
+                occurred_at=_parse_optional_when(request, 'occurred_at'),
             )
         elif action in {'save', 'revise'}:
             if event_id:

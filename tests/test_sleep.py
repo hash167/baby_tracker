@@ -415,9 +415,50 @@ def test_sleep_review_fixes_zone_create_guard_start_now_and_failure_log(
     )
     monkeypatch.setattr('tracker.views.can_create', lambda _membership: False)
     readonly_new = client.get('/sleeps/sheet/').content.decode()
+    assert 'data-editable="0"' in readonly_new
     assert 'Start Timer' not in readonly_new
     assert 'class="sleep-save"' not in readonly_new
+    assert re.search(
+        r'<button[^>]*data-toggle-picker="start"[^>]*disabled', readonly_new
+    )
+    assert re.search(r'<button[^>]*data-clear-end[^>]*disabled', readonly_new)
     assert re.search(r'<textarea[^>]*id="sleep-notes"[^>]*disabled', readonly_new)
+    assert re.search(r'data-server-now="[^"]*\.\d{3}[+\-Z]', readonly_new)
+
+    event.refresh_from_db()
+    exact_html = client.get(f'/sleeps/sheet/?event={event.pk}').content.decode()
+    assert (
+        f'id="sleep-start-value" value="{event.occurred_at.isoformat()}"' in exact_html
+    )
+    assert f'id="sleep-end-value" value="{event.archive["ended_at"]}"' in exact_html
+    assert re.search(r'data-start="[^"]*\.\d{3}[+\-Z]', exact_html)
+
+    # Atomic stop with edited start time.
+    monkeypatch.undo()
+    run_start = dj_timezone.now() - timedelta(minutes=20)
+    edited_start = run_start - timedelta(minutes=15)
+    running, _replay = start_sleep(
+        actor=parent,
+        baby=event.baby,
+        occurred_at=run_start,
+        idempotency_key='run-for-stop-edit',
+        now=run_start,
+    )
+    stop_res = client.post(
+        '/sleeps/',
+        {
+            'action': 'stop',
+            'event_id': str(running.pk),
+            'version': running.version,
+            'occurred_at': edited_start.isoformat(),
+            'idempotency_key': 'stop-with-start-edit',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert stop_res.status_code == 200
+    running.refresh_from_db()
+    assert running.sleep_active is False
+    assert running.occurred_at == edited_start
 
     # Invalid stored timezone falls back to resolved zone key (UTC) in data-zone.
     from tracker.views import _sleep_sheet_context
@@ -429,7 +470,12 @@ def test_sleep_review_fixes_zone_create_guard_start_now_and_failure_log(
     fallback_html = client.get('/sleeps/sheet/').content.decode()
     assert 'data-zone="UTC"' in fallback_html
 
-    with caplog.at_level('WARNING', logger='tracker.sleeps'):
-        log_sleep_failure(RuntimeError('do-not-log-notes'))
+    secret = 'do-not-log-notes'
+    try:
+        raise RuntimeError(secret)
+    except RuntimeError as exc:
+        with caplog.at_level('ERROR', logger='tracker.sleeps'):
+            log_sleep_failure(exc)
     assert 'RuntimeError' in caplog.text
-    assert 'do-not-log-notes' not in caplog.text
+    assert 'test_sleep.py' in caplog.text
+    assert secret not in caplog.text

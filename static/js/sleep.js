@@ -93,7 +93,7 @@
     } else if (!Number.isNaN(start) && running && !chosen) {
       total = Math.round((Date.now() + offset - start) / 1000);
     }
-    if (total < 0) total = 0;
+    if (Number.isNaN(total) || total < 0) total = 0;
     var hours = Math.floor(total / 3600);
     var minutes = Math.floor((total % 3600) / 60);
     var seconds = total % 60;
@@ -106,28 +106,34 @@
     var startPicker = node.querySelector('.wheel[data-picker="start"]');
     var endPicker = node.querySelector('.wheel[data-picker="end"]');
     var zone = node.getAttribute('data-zone');
-    var startLocal = localValue(startPicker);
-    var startInput = node.querySelector('#sleep-start-value');
-    if (startInput) startInput.value = startLocal;
     var running = node.getAttribute('data-running') === '1';
     var chosen = node.getAttribute('data-end-chosen') === '1';
-    if (running || chosen) {
-      var startMs = epochFromLocal(startLocal, zone);
-      if (!Number.isNaN(startMs)) {
-        node.setAttribute('data-start', new Date(startMs).toISOString());
+    var startTouched = node.getAttribute('data-start-touched') === '1';
+    var endTouched = node.getAttribute('data-end-touched') === '1';
+    if (startTouched) {
+      var startLocal = localValue(startPicker);
+      var startInput = node.querySelector('#sleep-start-value');
+      if (startInput) startInput.value = startLocal;
+      if (running || chosen) {
+        var startMs = epochFromLocal(startLocal, zone);
+        if (!Number.isNaN(startMs)) {
+          node.setAttribute('data-start', new Date(startMs).toISOString());
+        }
       }
     }
-    var endInput = node.querySelector('#sleep-end-value');
-    if (chosen) {
-      var endLocal = localValue(endPicker);
-      if (endInput) endInput.value = endLocal;
-      var endMs = epochFromLocal(endLocal, zone);
-      if (!Number.isNaN(endMs)) {
-        node.setAttribute('data-end', new Date(endMs).toISOString());
+    if (endTouched) {
+      var endInput = node.querySelector('#sleep-end-value');
+      if (chosen) {
+        var endLocal = localValue(endPicker);
+        if (endInput) endInput.value = endLocal;
+        var endMs = epochFromLocal(endLocal, zone);
+        if (!Number.isNaN(endMs)) {
+          node.setAttribute('data-end', new Date(endMs).toISOString());
+        }
+      } else {
+        if (endInput) endInput.value = '';
+        node.setAttribute('data-end', '');
       }
-    } else if (endInput) {
-      endInput.value = '';
-      if (running) node.setAttribute('data-end', '');
     }
     var startLabel = node.querySelector('[data-start-label]');
     var endLabel = node.querySelector('[data-end-label]');
@@ -135,11 +141,11 @@
     var endOpen = node.querySelector('[data-row-action="end"]');
     if (startLabel) {
       startLabel.hidden = startOpen && !startOpen.hidden;
-      if (!startLabel.hidden) startLabel.textContent = phrase(startPicker);
+      if (!startLabel.hidden && startTouched) startLabel.textContent = phrase(startPicker);
     }
     if (endLabel) {
       endLabel.hidden = endOpen && !endOpen.hidden;
-      if (!endLabel.hidden) {
+      if (!endLabel.hidden && endTouched) {
         endLabel.textContent = chosen ? phrase(endPicker) : 'Add';
       }
     }
@@ -187,7 +193,8 @@
     if (clockTimer) window.clearInterval(clockTimer);
     var node = sheet();
     if (!node) return;
-    offset = Date.parse(node.getAttribute('data-server-now')) - Date.now();
+    var parsedNow = Date.parse(node.getAttribute('data-server-now') || '');
+    offset = Number.isNaN(parsedNow) ? 0 : parsedNow - Date.now();
     paint(node);
     clockTimer = window.setInterval(function () {
       var current = sheet();
@@ -199,13 +206,18 @@
     }, 250);
   }
 
-  function csrf() {
-    var node = document.querySelector('meta[name="csrf-token"]');
-    return node ? node.getAttribute('content') : '';
+  function csrf(node) {
+    var input = node && node.querySelector('input[name="csrfmiddlewaretoken"]');
+    if (input && input.value) return input.value;
+    var match = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
+    if (match) return decodeURIComponent(match[1]);
+    var meta = document.querySelector('meta[name="csrf-token"]');
+    return meta ? meta.getAttribute('content') : '';
   }
 
   function reviseRunningStart(node) {
     if (!window.htmx || reviseInFlight) return;
+    if (node.getAttribute('data-editable') !== '1') return;
     if (node.getAttribute('data-running') !== '1') return;
     if (node.getAttribute('data-start-touched') !== '1') return;
     if (node.getAttribute('data-end-chosen') === '1') return;
@@ -216,7 +228,7 @@
       target: '#sleep-sheet-host',
       swap: 'innerHTML',
       values: {
-        csrfmiddlewaretoken: csrf(),
+        csrfmiddlewaretoken: csrf(node),
         action: 'revise',
         occurred_at: node.querySelector('#sleep-start-value').value,
         ended_at: '',
@@ -236,7 +248,8 @@
     if (key && !key.value && window.crypto && crypto.randomUUID) {
       key.value = crypto.randomUUID();
     }
-    if (form.getAttribute('data-sleep-form') === 'start') {
+    var formType = form.getAttribute('data-sleep-form');
+    if (formType === 'start' || formType === 'stop') {
       var dest = form.querySelector('input[name="occurred_at"]');
       var source = node.querySelector('#sleep-start-value');
       if (dest) {
@@ -248,6 +261,7 @@
   }
 
   function setPicker(node, name) {
+    if (node.getAttribute('data-editable') !== '1') return;
     var panels = node.querySelectorAll('[data-picker]');
     var open = false;
     panels.forEach(function (panel) {
@@ -308,6 +322,7 @@
     }
     var node = sheet();
     if (!node || !node.contains(target)) return;
+    if (node.getAttribute('data-editable') !== '1') return;
     var toggle = target.closest('[data-toggle-picker]');
     if (toggle) {
       setPicker(node, toggle.getAttribute('data-toggle-picker'));
@@ -315,6 +330,7 @@
     }
     if (target.closest('[data-clear-end]')) {
       node.setAttribute('data-end-chosen', '0');
+      node.setAttribute('data-end-touched', '1');
       writeFields(node);
       return;
     }
@@ -327,6 +343,7 @@
     var picker = choice.closest('[data-picker]');
     if (picker && picker.getAttribute('data-picker') === 'end') {
       node.setAttribute('data-end-chosen', '1');
+      node.setAttribute('data-end-touched', '1');
     } else if (picker && picker.getAttribute('data-picker') === 'start') {
       node.setAttribute('data-start-touched', '1');
     }
@@ -351,10 +368,11 @@
     if (!params) return;
     var key = form.querySelector('input[name="idempotency_key"]');
     if (key) params.idempotency_key = key.value;
-    if (form.getAttribute('data-sleep-form') === 'start') {
+    var formType = form.getAttribute('data-sleep-form');
+    if (formType === 'start' || formType === 'stop') {
       var dest = form.querySelector('input[name="occurred_at"]');
       params.occurred_at = dest ? dest.value : '';
-    } else if (form.getAttribute('data-sleep-form') === 'save') {
+    } else if (formType === 'save') {
       var startInput = node.querySelector('#sleep-start-value');
       var endInput = node.querySelector('#sleep-end-value');
       if (startInput) params.occurred_at = startInput.value;
@@ -372,7 +390,7 @@
     var target = event.detail && event.detail.target;
     var xhr = event.detail && event.detail.xhr;
     if (!target || target.id !== 'sleep-sheet-host' || !xhr) return;
-    if (xhr.status === 400 || xhr.status === 403 || xhr.status === 409 || xhr.status === 500) {
+    if (xhr.status === 400 || xhr.status === 409 || xhr.status === 500) {
       event.detail.shouldSwap = true;
       event.detail.isError = false;
     }
@@ -420,7 +438,14 @@
     if (params && params.action === 'revise') {
       reviseInFlight = false;
     }
-    if (!event.detail.successful) return;
+    var target = event.detail && event.detail.target;
+    if (!event.detail.successful) {
+      if (pendingOpen && ((target && target.id === 'sleep-sheet-host')
+          || (event.detail.elt && event.detail.elt.id === 'sleep-dialog'))) {
+        pendingOpen = false;
+      }
+      return;
+    }
     var form = event.detail.elt;
     if (!form || !form.getAttribute || form.getAttribute('data-sleep-form') !== 'save') {
       return;

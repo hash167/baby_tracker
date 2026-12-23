@@ -7,6 +7,7 @@ both enforce that. Notes stay on the event and out of logs.
 from __future__ import annotations
 
 import logging
+import traceback
 from datetime import datetime
 
 from django.core.exceptions import ValidationError
@@ -96,10 +97,20 @@ def start_sleep(*, actor, baby, occurred_at, idempotency_key: str, now=None):
 
 
 def stop_sleep(
-    *, actor, baby, idempotency_key: str, expected_version, event_id=None, now=None
+    *,
+    actor,
+    baby,
+    idempotency_key: str,
+    expected_version,
+    event_id=None,
+    occurred_at=None,
+    now=None,
 ):
     key = require_key(idempotency_key)
     now = now or timezone.now()
+    if occurred_at is not None:
+        occurred_at = ensure_aware(occurred_at, 'occurred_at')
+        reject_if_too_far_future(occurred_at, now=now)
     with transaction.atomic():
         _lock_baby(baby)
         prior = _replay(actor, key, baby)
@@ -111,7 +122,10 @@ def stop_sleep(
         if event_id and str(event.pk) != str(event_id):
             raise ValidationError('That sleep is no longer running.')
         _check_version(event, expected_version)
-        _apply(event, event.occurred_at, now, event.notes)
+        start = occurred_at if occurred_at is not None else event.occurred_at
+        if now < start:
+            raise ValidationError({'occurred_at': 'Start is after the end.'})
+        _apply(event, start, now, event.notes)
         event.save(actor=actor, expected_version=event.version)
         _remember(actor, key, 'stop', event)
         event.refresh_from_db()
@@ -279,6 +293,10 @@ def _remember(actor, key, action, event):
 
 def log_sleep_failure(exc: BaseException | None = None) -> None:
     if exc is not None:
-        logger.warning('sleep save failed (%s)', type(exc).__name__)
+        frames = '\n'.join(
+            f'  {frame.filename}:{frame.lineno} in {frame.name}'
+            for frame in traceback.extract_tb(exc.__traceback__)
+        )
+        logger.error('sleep save failed (%s)\n%s', type(exc).__name__, frames)
     else:
         logger.warning('sleep save failed')

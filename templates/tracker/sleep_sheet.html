@@ -2,10 +2,12 @@
      class="sleep-sheet"
      data-zone="{{ zone }}"
      data-running="{% if running %}1{% else %}0{% endif %}"
+     data-editable="{% if editable %}1{% else %}0{% endif %}"
      data-start="{{ start_iso }}"
      data-end="{{ end_iso }}"
      data-end-chosen="{% if end %}1{% else %}0{% endif %}"
      data-start-touched="0"
+     data-end-touched="0"
      data-server-now="{{ server_now }}"
      data-act-url="{{ act_url }}"
      data-version="{{ event.version|default:'' }}"
@@ -40,6 +42,7 @@
         <input type="hidden" name="action" value="stop">
         <input type="hidden" name="version" value="{{ event.version }}">
         <input type="hidden" name="event_id" value="{{ event.pk }}">
+        <input type="hidden" name="occurred_at" value="">
         <button type="submit" class="sleep-pill">Stop Timer</button>
       </form>
     {% elif editable and not event %}
@@ -57,10 +60,10 @@
       <input type="hidden" name="action" value="save">
       <input type="hidden" name="version" value="{{ event.version|default:'' }}">
       <input type="hidden" name="event_id" value="{{ event.pk|default:'' }}">
-      <input type="hidden" name="occurred_at" id="sleep-start-value" value="{{ start.local_value }}">
-      <input type="hidden" name="ended_at" id="sleep-end-value" value="{% if end %}{{ end.local_value }}{% endif %}">
+      <input type="hidden" name="occurred_at" id="sleep-start-value" value="{{ start_value }}">
+      <input type="hidden" name="ended_at" id="sleep-end-value" value="{{ end_value }}">
       <div class="sleep-rows">
-        <button type="button" class="sleep-row" data-toggle-picker="start" aria-expanded="false">
+        <button type="button" class="sleep-row" data-toggle-picker="start" aria-expanded="false"{% if not editable %} disabled{% endif %}>
           <span>Start Time</span>
           <span class="sleep-row-value" data-start-label>{{ start_label }}</span>
           <span class="sleep-row-action" data-row-action="start" hidden>Done</span>
@@ -68,7 +71,7 @@
         <div class="wheel" data-picker="start" hidden>
           {% include "tracker/sleep_wheel.html" with picked=start %}
         </div>
-        <button type="button" class="sleep-row" data-toggle-picker="end" aria-expanded="false">
+        <button type="button" class="sleep-row" data-toggle-picker="end" aria-expanded="false"{% if not editable %} disabled{% endif %}>
           <span>End Time</span>
           <span class="sleep-row-value" data-end-label>{% if end_label %}{{ end_label }}{% else %}Add{% endif %}</span>
           <span class="sleep-row-action" data-row-action="end" hidden>Done</span>
@@ -81,7 +84,7 @@
           {% endif %}
         </div>
         <p class="sleep-clear-row" data-picker="end" hidden>
-          <button type="button" class="sleep-clear" data-clear-end>Clear</button>
+          <button type="button" class="sleep-clear" data-clear-end{% if not editable %} disabled{% endif %}>Clear</button>
         </p>
         <label class="sleep-notes" for="sleep-notes">Notes
           <textarea id="sleep-notes" name="notes" maxlength="2000" rows="3"{% if not editable %} disabled{% endif %}>{{ notes }}</textarea>
