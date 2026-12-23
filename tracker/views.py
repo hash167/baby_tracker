@@ -698,11 +698,27 @@ def _parse_when(request):
 def _day_from(request, day_text=None):
     if day_text:
         try:
-            return date.fromisoformat(day_text)
+            parsed = date.fromisoformat(day_text)
         except ValueError as exc:
             raise Http404() from exc
+        if parsed.year < 2 or parsed.year > 9998:
+            raise Http404()
+        return parsed
     zone = zone_or_utc(request.household.timezone)
     return timezone.now().astimezone(zone).date()
+
+
+def _etag_matches(header: str | None, etag: str) -> bool:
+    if not header:
+        return False
+    target = etag.removeprefix('W/').strip()
+    for raw in header.split(','):
+        candidate = raw.strip()
+        if candidate == '*':
+            return True
+        if candidate.removeprefix('W/').strip() == target:
+            return True
+    return False
 
 
 def _timeline_context(request, day):
@@ -724,15 +740,19 @@ def _timeline_context(request, day):
 
 
 def _save_error(request, message, status):
-    return render(
-        request,
-        'tracker/save_result.html',
-        {'error': message, 'saved': False},
-        status=status,
-    )
+    if request.headers.get('HX-Request'):
+        return render(
+            request,
+            'tracker/save_result.html',
+            {'error': message, 'saved': False},
+            status=status,
+        )
+    context = _timeline_context(request, _day_from(request))
+    context['save_error'] = message
+    return render(request, 'tracker/history.html', context, status=status)
 
 
-@require_GET
+@require_safe
 def timeline(request, day=None):
     denied = _require(request)
     if denied:
@@ -744,7 +764,7 @@ def timeline(request, day=None):
     )
 
 
-@require_GET
+@require_safe
 def timeline_partial(request):
     denied = _require(request)
     if denied:
@@ -755,18 +775,19 @@ def timeline_partial(request):
     )
 
 
-@require_GET
+@require_safe
 def timeline_marker(request):
     denied = _require(request)
     if denied:
         return denied
     baby = _baby(request)
     marker = change_marker(baby) if baby else '0'
-    if request.headers.get('If-None-Match') == marker:
+    etag = f'"{marker}"'
+    if _etag_matches(request.headers.get('If-None-Match'), etag):
         response = HttpResponse(status=304)
     else:
         response = JsonResponse({'marker': marker})
-    response['ETag'] = marker
+    response['ETag'] = etag
     response['Cache-Control'] = 'no-store'
     return response
 

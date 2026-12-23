@@ -14,6 +14,7 @@
 
   {% if nav_membership %}
   <h2>Diaper</h2>
+  {% if save_error %}<p class="error" role="alert">{{ save_error }}</p>{% endif %}
   <form method="post" action="{% url 'diaper-create' %}" hx-boost="false">
     {% csrf_token %}
     <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">

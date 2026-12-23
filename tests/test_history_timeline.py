@@ -45,6 +45,9 @@ def test_history_requires_login_and_lists_the_local_day(client):
         in client.get('/timeline/2026-01-01/').content.decode()
     )
     assert client.get('/timeline/not-a-day/').status_code == 404
+    assert client.get('/timeline/0001-01-01/').status_code == 404
+    assert client.get('/timeline/9999-12-31/').status_code == 404
+    assert client.head('/history/').status_code == 200
     event = Event.objects.get()
     trail = client.get(f'/events/{event.pk}/history/')
     assert trail.status_code == 200 and 'Entry history' in trail.content.decode()
@@ -73,8 +76,17 @@ def test_diaper_quick_log_replay_and_timeline_partial(client):
     assert partial.status_code == 200 and 'Wet + dirty' in partial.content.decode()
     marker = client.get('/timeline/marker/')
     assert marker.status_code == 200
+    etag = marker['ETag']
+    assert etag.startswith('"') and etag.endswith('"')
+    assert client.get('/timeline/marker/', HTTP_IF_NONE_MATCH=etag).status_code == 304
     assert (
-        client.get('/timeline/marker/', HTTP_IF_NONE_MATCH=marker['ETag']).status_code
+        client.get('/timeline/marker/', HTTP_IF_NONE_MATCH=f'W/{etag}').status_code
+        == 304
+    )
+    assert (
+        client.get(
+            '/timeline/marker/', HTTP_IF_NONE_MATCH=f'"other", {etag}'
+        ).status_code
         == 304
     )
     bad = client.post(
@@ -83,6 +95,16 @@ def test_diaper_quick_log_replay_and_timeline_partial(client):
         HTTP_HX_REQUEST='true',
     )
     assert bad.status_code == 400
+    assert 'id="history-tab"' not in bad.content.decode()
+
+    plain_bad = client.post(
+        '/diapers/',
+        {'diaper_type': 'nope', 'idempotency_key': 'plain-bad'},
+    )
+    assert plain_bad.status_code == 400
+    plain_body = plain_bad.content.decode()
+    assert 'id="history-tab"' in plain_body
+    assert 'role="alert"' in plain_body
 
 
 def test_history_hides_another_household_and_groups_by_zone(client):
@@ -125,3 +147,7 @@ def test_history_hides_another_household_and_groups_by_zone(client):
         late.pk,
         early.pk,
     }
+    page = client.get('/timeline/2026-06-15/').content.decode()
+    # 2026-06-15 23:59 UTC is 4:59 PM PDT; 2026-06-16 00:01 UTC is 5:01 PM PDT.
+    assert '4:59 PM' in page and '5:01 PM' in page
+    assert page.count('class="day-header"') == 1
