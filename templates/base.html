@@ -19,6 +19,7 @@
   <script src="{% static 'js/feed.js' %}" defer></script>
   <script src="{% static 'js/pump.js' %}" defer></script>
   <script src="{% static 'js/diaper.js' %}" defer></script>
+  {% block extra_js %}{% endblock %}
 </head>
 <body class="app-shell" hx-boost="true">
   {% if nav_membership %}

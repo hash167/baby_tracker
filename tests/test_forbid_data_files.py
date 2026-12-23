@@ -32,6 +32,7 @@ import forbid_data_files  # noqa: E402
         ('notes.txt', None),
         ('tests/fixtures/backup.sql', 'database dump'),
         ('backups/baby.sql.gz', 'database dump'),
+        ('backups/baby-tracker.sql.enc', 'database dump'),
         ('db/app.dump', 'database dump'),
         ('db/app.backup', 'database dump'),
         ('db/app.backup.gz', 'database dump'),

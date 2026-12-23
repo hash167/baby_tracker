@@ -128,4 +128,6 @@ def test_dockerfile_uses_two_workers_and_long_timeout():
     text = (ROOT / 'Dockerfile').read_text()
     assert '"--workers", "2"' in text
     assert '"--timeout", "120"' in text
-    assert 'migrate.py' in (ROOT / 'docker' / 'entrypoint.sh').read_text()
+    entrypoint = (ROOT / 'docker' / 'entrypoint.sh').read_text()
+    assert 'manage.py migrate' not in entrypoint
+    assert 'python /app/docker/migrate.py' not in entrypoint

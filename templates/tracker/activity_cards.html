@@ -65,7 +65,7 @@
       <li>
         <a class="act-line" href="{% url 'history' %}" data-open-pump data-pump-id="{{ row.pk }}">
           <span class="when">{{ row.clock }}</span>
-          <span class="meter"><span class="fill fill-pump" style="width: {{ row.bar_pct }}%"></span></span>
+          <span class="meter"><span class="fill fill-pump" data-bar-pct="{{ row.bar_pct }}"></span></span>
           {% if row.running %}<span class="value">{% include "tracker/live_timer.html" with timer=row %}</span>{% endif %}
           <span class="value">{{ row.value }}</span>
           <span class="chevron" aria-hidden="true">›</span>
@@ -152,7 +152,7 @@
         <a class="act-line" href="{% url 'history' %}" data-open-sleep data-sleep-id="{{ row.pk }}">
           {% if row.yesterday %}<span class="yd">YD</span>{% endif %}
           <span class="when">{{ row.span }}</span>
-          <span class="meter"><span class="fill fill-sleep" style="width: {{ row.bar_pct }}%"></span></span>
+          <span class="meter"><span class="fill fill-sleep" data-bar-pct="{{ row.bar_pct }}"></span></span>
           <span class="value">
             {% if row.running %}{% include "tracker/live_timer.html" with timer=row %}{% else %}{{ row.value }}{% endif %}
           </span>

@@ -47,7 +47,7 @@ if _behind_proxy:
     SECURE_SSL_REDIRECT = True
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
-    SECURE_REDIRECT_EXEMPT = [r'^healthz$']
+    SECURE_REDIRECT_EXEMPT = [r'^healthz$', r'^readyz$']
     # Short default until the public hostname is finalized in issue #36.
     # includeSubDomains and preload stay off unless explicitly enabled.
     SECURE_HSTS_SECONDS = int(os.environ.get('DJANGO_SECURE_HSTS_SECONDS', '3600'))
@@ -67,3 +67,11 @@ else:
     SECURE_SSL_REDIRECT = False
     SESSION_COOKIE_SECURE = False
     CSRF_COOKIE_SECURE = False
+
+CSRF_TRUSTED_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get('DJANGO_CSRF_TRUSTED_ORIGINS', '').split(',')
+    if origin.strip()
+]
+
+MIDDLEWARE += ['config.middleware.ContentSecurityPolicyMiddleware']

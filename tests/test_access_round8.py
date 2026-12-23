@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from django.contrib.auth import get_user_model
@@ -57,7 +58,12 @@ def test_bootstrap_reactivates_a_disabled_admin_user(monkeypatch):
 
 def test_invite_page_keeps_the_hash_until_continue():
     page = Client().get('/invite/accept/')
-    assert b'location.hash' in page.content
+    assert b'invite.js' in page.content
+    script = (
+        Path(__file__).resolve().parents[1] / 'static' / 'js' / 'invite.js'
+    ).read_text()
+    assert 'location.hash' in script
+    assert 'replaceState' not in script
     assert b'replaceState' not in page.content
     assert b'action="/invite/accept/"' in page.content
 

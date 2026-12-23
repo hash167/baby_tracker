@@ -41,6 +41,8 @@ EVENT_TYPES = frozenset(
         'export',
         'invite',
         'account',
+        'backup',
+        'heartbeat',
     }
 )
 OUTCOMES = frozenset(
@@ -503,9 +505,21 @@ def _instrument() -> None:
 
     django = DjangoInstrumentor()
     if not django.is_instrumented_by_opentelemetry:
+        # HealthzMiddleware must stay first. This instrumentor inserts itself
+        # at position 0 by default and then calls request.build_absolute_uri(),
+        # which rejects a kubelet Host (the pod IP) before the probe middleware
+        # can answer. Place it immediately after the probe middleware.
+        from django.conf import settings
+
+        probe = 'config.middleware.HealthzMiddleware'
+        try:
+            after_probe = list(settings.MIDDLEWARE).index(probe) + 1
+        except ValueError:
+            after_probe = 0
         django.instrument(
             is_sql_commentor_enabled=False,
             response_hook=_django_response_hook,
+            middleware_position=after_probe,
         )
     psycopg = PsycopgInstrumentor()
     if not psycopg.is_instrumented_by_opentelemetry:
@@ -588,8 +602,11 @@ def _rename_client_span(span, method: str) -> None:
 
 def _route_for_request(request) -> str | None:
     path = getattr(request, 'path', '') or ''
-    if path.rstrip('/') == '/healthz':
+    bare = path.rstrip('/')
+    if bare == '/healthz':
         candidate = '/healthz'
+    elif bare == '/readyz':
+        candidate = '/readyz'
     else:
         match = getattr(request, 'resolver_match', None)
         route = getattr(match, 'route', None) if match is not None else None
@@ -721,7 +738,7 @@ def known_django_route_templates() -> frozenset[str]:
     cached = _route_templates.get(urlconf)
     if cached is not None:
         return cached
-    found = {'/healthz'}
+    found = {'/healthz', '/readyz'}
     try:
         resolver = get_resolver(urlconf) if urlconf else get_resolver()
         _collect_routes(resolver.url_patterns, '', found)

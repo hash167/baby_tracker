@@ -92,17 +92,28 @@ export DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix libpq)/lib${DYLD_FALLBACK_LIB
 
 - `/` renders the skeleton home page, [`templates/tracker/home.html`](templates/tracker/home.html). The heading is "Home" and the document title is "Home · Baby Tracker".
 - `/healthz` returns plain text `ok` and does not query the database. Middleware answers this path before host and HTTPS checks.
+- `/readyz` returns `ok` when PostgreSQL answers `SELECT 1`, and `unavailable` with HTTP 503 otherwise. Neither probe includes connection details.
 - `/admin/` is Django's built-in admin. No baby-care models are registered. The planned admin screens for invitations, roles, and deactivation are separate work and are not built.
 
 `uv run python manage.py check` is Django's system check. It does not test product behavior.
 
 ## Container image
 
-The optional image uses production settings and requires a reachable PostgreSQL. It is not a k3s deploy.
+The image uses production settings and requires a reachable PostgreSQL. It does not migrate on startup.
 
 ```bash
 docker compose up -d --wait db
 docker build -t baby-tracker .
+docker run --rm --network host \
+  -e DJANGO_SECRET_KEY=change-me \
+  -e DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1 \
+  -e POSTGRES_HOST=127.0.0.1 \
+  -e POSTGRES_PORT=5432 \
+  -e POSTGRES_DB=baby_tracker \
+  -e POSTGRES_USER=baby_tracker \
+  -e POSTGRES_PASSWORD=baby_tracker \
+  --entrypoint python \
+  baby-tracker /app/docker/migrate.py
 docker run --rm -p 8000:8000 \
   --add-host=host.docker.internal:host-gateway \
   -e DJANGO_SECRET_KEY=change-me \
@@ -115,11 +126,11 @@ docker run --rm -p 8000:8000 \
   baby-tracker
 ```
 
-The [Dockerfile](Dockerfile) sets `DJANGO_SETTINGS_MODULE=config.settings.production` and installs `libpq5`. [`config/wsgi.py`](config/wsgi.py) and [`config/asgi.py`](config/asgi.py) default to that module as well. Production settings require `DJANGO_SECRET_KEY`, `DJANGO_ALLOWED_HOSTS`, and explicit `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_HOST`. [`docker/entrypoint.sh`](docker/entrypoint.sh) drops to the `app` user, then [`docker/migrate.py`](docker/migrate.py) waits for Postgres, takes a PostgreSQL advisory lock, runs migrations, and releases the lock before gunicorn starts (`config.wsgi:application`, port 8000, one worker).
+The [Dockerfile](Dockerfile) sets `DJANGO_SETTINGS_MODULE=config.settings.production` and installs `libpq5`, `postgresql-client-16`, and `openssl`. [`config/wsgi.py`](config/wsgi.py) and [`config/asgi.py`](config/asgi.py) default to that module as well. Production settings require `DJANGO_SECRET_KEY`, `DJANGO_ALLOWED_HOSTS`, and explicit `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_HOST`. [`docker/entrypoint.sh`](docker/entrypoint.sh) prepares the backup directory when it starts as root, drops to the `app` user, and starts gunicorn (`config.wsgi:application`, port 8000, `--workers 2 --timeout 120`). Schema changes stay in [`docker/migrate.py`](docker/migrate.py), which waits for Postgres, takes a PostgreSQL advisory lock, and runs migrations. The Kubernetes migrate Job is the process that calls that script.
 
-`GET /healthz` on the published port returns `ok`.
+`GET /healthz` on the published port returns `ok`. `GET /readyz` returns `ok` when the database answers.
 
-Set `DJANGO_BEHIND_PROXY=true` only when a TLS-terminating proxy overwrites `X-Forwarded-Proto` and clients cannot reach gunicorn's port directly. The flag turns on the secure proxy header, the HTTPS redirect, secure cookies, and HSTS together. `/healthz` is exempt from that redirect. HSTS defaults to `max-age=3600` without `includeSubDomains` or `preload`. Override `DJANGO_SECURE_HSTS_SECONDS`, `DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS`, and `DJANGO_SECURE_HSTS_PRELOAD` only after the public hostname is finalized. `check --deploy` silences `security.W005` and `security.W021` while those two flags stay off. The public hostname, `CSRF_TRUSTED_ORIGINS`, and a content security policy are still [issue #36](https://github.com/hash167/baby_tracker/issues/36).
+Set `DJANGO_BEHIND_PROXY=true` only when a TLS-terminating proxy overwrites `X-Forwarded-Proto` and clients cannot reach gunicorn's port directly. The flag turns on the secure proxy header, the HTTPS redirect, secure cookies, and HSTS together. `/healthz` and `/readyz` are exempt from that redirect. Set `DJANGO_CSRF_TRUSTED_ORIGINS` to the public HTTPS origin. Production responses include a content security policy. HSTS defaults to `max-age=3600` without `includeSubDomains` or `preload`. Override `DJANGO_SECURE_HSTS_SECONDS`, `DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS`, and `DJANGO_SECURE_HSTS_PRELOAD` only after the public hostname is finalized. `check --deploy` silences `security.W005` and `security.W021` while those two flags stay off.
 
 `./scripts/deploy_check.sh` runs `manage.py check --deploy --fail-level WARNING` with `DJANGO_SETTINGS_MODULE=config.settings.production` and `DJANGO_BEHIND_PROXY=true`. That command must pass. The plain-HTTP container command above does not set the proxy flag, and `./scripts/deploy_check.sh --without-proxy` is expected to fail those HTTPS checks.
 
@@ -132,7 +143,7 @@ Django requests, psycopg queries, and outbound HTTP made with `urllib` or `urlli
 - `OTEL_EXPORTER_OTLP_ENDPOINT` (base URL; `/v1/traces` is appended)
 - or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (full traces URL)
 
-The app does not read `OTEL_EXPORTER_OTLP_HEADERS` and does not send a vendor API key. Honeycomb, dashboards, and the collector deployment are still planned in the deployment epic.
+The app does not read `OTEL_EXPORTER_OTLP_HEADERS` and does not send a vendor API key. The in-cluster collector and the Honeycomb key are described in [docs/runbooks/observability.md](docs/runbooks/observability.md).
 
 Django span names are URLconf templates (`POST /events/{event_id}/`, `GET /healthz`). A request that does not match one of those patterns is named with the HTTP method only. Outbound HTTP has no route table in this app, so those spans are named with the method only and do not include the URL path. Database spans are named with the SQL operation (`SELECT`) and keep start and end timestamps. Query text and parameters are not exported.
 
@@ -140,13 +151,11 @@ Exported attributes are an allowlist: HTTP method, status, a URLconf route templ
 
 `record_functional_attributes` in `config.telemetry` is how later views can set event type, outcome, error class, and role. Values outside the allowlists are ignored. Accounts and the core models are separate work; this does not record a user id or a name.
 
-## Planned hosting and operations
+## Hosting and operations
 
-The hosting layout below is not configured in the repository.
+Kubernetes manifests are in [`deploy/k8s/`](deploy/k8s/). They create the `baby-tracker` namespace, a private PostgreSQL 16 StatefulSet, the app Deployment and NodePort Service, a migration Job, and a backup CronJob. The bootstrap Job is a separate one-off (`deploy/k8s/bootstrap-job.yaml`), not part of that kustomization. Node addresses are a separate overlay at [`deploy/overlays/nodeport/`](deploy/overlays/nodeport/). The collector manifest is optional. Secrets are referenced by name (`baby-tracker-app`, `baby-tracker-db`, `baby-tracker-backup`, `baby-tracker-bootstrap` for the bootstrap password only, and `baby-tracker-otel` only if you run the collector). The manifests do not contain secret values. Probes use `/readyz` for readiness and `/healthz` for liveness.
 
-The intended layout is a single app container and a private PostgreSQL database on k3s. Public HTTPS is planned through an existing Cloudflare Tunnel. The planned address is `https://baby.thewalawalas.com`. That hostname is a target in the deployment epic. It was not checked as a live site while writing this file.
-
-The app can export OTLP traces to a collector (see Telemetry above). Honeycomb, alarms for sustained failures, and a separate external availability check are not configured here. Dashboards, that external check, encrypted backups with a restore drill, and the launch checklist are tracked in [Epic: Deployment, observability & reliability](https://github.com/hash167/baby_tracker/issues/6).
+Public HTTPS is planned through an existing Cloudflare Tunnel at `https://baby.thewalawalas.com`, pointing at `http://baby-tracker.baby-tracker.svc.cluster.local:8000`. See [docs/runbooks/deploy-k3s.md](docs/runbooks/deploy-k3s.md), [docs/runbooks/cloudflare-tunnel.md](docs/runbooks/cloudflare-tunnel.md), [docs/runbooks/restore.md](docs/runbooks/restore.md), and [docs/runbooks/rollback.md](docs/runbooks/rollback.md). GitHub Actions publishes `ghcr.io/hash167/baby_tracker:<commit sha>` on a push to `main` and does not receive a kubeconfig. See [docs/decisions/0002-image-delivery.md](docs/decisions/0002-image-delivery.md).
 
 ## Tests
 
@@ -180,11 +189,13 @@ Playwright needs Node.js 22. It loads Django's admin login at `/admin/login/` an
 | `CI / bandit` | Bandit reports an issue in first-party Python |
 | `CI / deploy-check` | `manage.py check --deploy --fail-level WARNING` fails with production settings and `DJANGO_BEHIND_PROXY=true` |
 | `CI / secrets` | gitleaks finds a secret in the working tree or any commit in the clone, a CSV export sits outside `tests/fixtures/`, a database dump is tracked, or the pre-commit hooks fail |
-| `CI / ci-required` | any of the eight jobs above does not succeed |
+| `CI / manifests` | kubeconform rejects `deploy/k8s/` or the nodeport overlay |
+| `CI / image` | `docker build` fails, `pg_dump` is older than 16, the entrypoint runs migrations, or the migrate Job command fails |
+| `CI / ci-required` | any of the ten jobs above does not succeed |
 
 A pull request with a failing unit test, a missing migration, a failing Playwright test, a vulnerable locked dependency, a Bandit finding, a failing deploy check, or a secret / export / dump finding fails CI. Playwright uploads `e2e/test-results/` (traces and failure screenshots) only after a browser failure. Those artifacts are the login page, not household data. The secrets job checks out full history (`fetch-depth: 0`). Gitleaks then uses its default `git log --full-history --all`, so a secret introduced in an earlier commit of the branch still fails the job after it is deleted from the tip. A separate `--no-git` pass scans only tracked files and untracked files that are not gitignored.
 
-These names are the checks branch protection can require: `CI / lint`, `CI / pytest`, `CI / migrations`, `CI / playwright`, `CI / dependency-audit`, `CI / bandit`, `CI / deploy-check`, `CI / secrets`, and `CI / ci-required`. `CI / ci-required` succeeds only when the other eight jobs succeed, so requiring that one check covers the workflow. Enabling required checks is a repository setting and is not part of this change.
+These names are the checks branch protection can require: `CI / lint`, `CI / pytest`, `CI / migrations`, `CI / playwright`, `CI / dependency-audit`, `CI / bandit`, `CI / deploy-check`, `CI / secrets`, `CI / manifests`, `CI / image`, and `CI / ci-required`. `CI / ci-required` succeeds only when the other ten jobs succeed, so requiring that one check covers the workflow. Enabling required checks is a repository setting and is not part of this change.
 
 ## Security scanning
 

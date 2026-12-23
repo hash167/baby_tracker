@@ -145,3 +145,5 @@ EVENT_FUTURE_TOLERANCE_SECONDS = int(
 IMPORT_RETENTION_DAYS = int(os.environ.get('IMPORT_RETENTION_DAYS', '14'))
 IMPORT_MAX_BYTES = int(os.environ.get('IMPORT_MAX_BYTES', '5000000'))
 IMPORT_MAX_ROWS = int(os.environ.get('IMPORT_MAX_ROWS', '20000'))
+READY_TIMEOUT_SECONDS = float(os.environ.get('READY_TIMEOUT_SECONDS', '2'))
+BACKUP_DIR = Path(os.environ.get('BACKUP_DIR', BASE_DIR / 'data' / 'backups'))
