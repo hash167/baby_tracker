@@ -441,6 +441,8 @@ def _apply_amounts(
         volume = total_ml
         archive['left_ml'] = None
         archive['right_ml'] = None
+        archive['left'] = None
+        archive['right'] = None
         if total_seconds is not None:
             seconds = total_seconds
         elif keep_override:

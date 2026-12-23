@@ -542,3 +542,22 @@ def test_pump_review_fixes_finish_duration_auth_keys_and_bad_version(client):
     assert switched.totals_overridden is True
     assert switched.archive['duration_seconds'] == 900
     assert switched.feed_ended_at == manual_start + timedelta(seconds=900)
+
+    back_to_total, _r = save_pump(
+        actor=parent,
+        baby=baby,
+        occurred_at=manual_start,
+        mode='total',
+        notes='back to total',
+        left_ml='',
+        right_ml='',
+        total_ml='45',
+        total_seconds=None,
+        idempotency_key='rev-mode-back-total',
+        event_id=switched.pk,
+        expected_version=switched.version,
+        now=timezone.now(),
+    )
+    assert back_to_total.archive['left'] is None
+    assert back_to_total.archive['right'] is None
+    assert back_to_total.archive['duration_seconds'] == 900

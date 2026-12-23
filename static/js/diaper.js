@@ -128,17 +128,7 @@
     if (openDialog && openDialog.close) openDialog.close();
   }
 
-  function refreshHistory() {
-    var tab = document.getElementById('history-tab');
-    var timeline = document.getElementById('timeline');
-    if (!tab || !timeline || !window.htmx) return;
-    var url = tab.getAttribute('data-partial-url');
-    if (!url) return;
-    htmx.ajax('GET', url, { target: '#timeline', swap: 'innerHTML' });
-  }
-
   document.body.addEventListener('close-diaper', closeDiaper);
-  document.body.addEventListener('refresh-timeline', refreshHistory);
   document.body.addEventListener('htmx:afterRequest', function (event) {
     var xhr = event.detail && event.detail.xhr;
     var ok = Boolean(xhr && xhr.status >= 200 && xhr.status < 300);

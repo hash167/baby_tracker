@@ -275,15 +275,6 @@
     if (openDialog && openDialog.close) openDialog.close();
   }
 
-  function refreshHistory() {
-    var tab = document.getElementById('history-tab');
-    var timeline = document.getElementById('timeline');
-    if (!tab || !timeline || !window.htmx) return;
-    var url = tab.getAttribute('data-partial-url');
-    if (!url) return;
-    htmx.ajax('GET', url, { target: '#timeline', swap: 'innerHTML' });
-  }
-
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'visible') tick();
   });
