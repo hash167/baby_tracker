@@ -8,6 +8,7 @@ import uuid
 from datetime import date, datetime, timedelta
 from urllib.parse import quote, unquote, urlencode
 
+from django.conf import settings
 from django.contrib import admin, messages
 from django.contrib.admin.forms import AdminAuthenticationForm
 from django.contrib.auth import (
@@ -70,7 +71,13 @@ from tracker.diapers import (
     update_diaper,
 )
 from tracker.exceptions import DeletedRecord, RecordNotDeleted, VersionConflict
-from tracker.extra_models import Invitation, Membership, Role, TrackedSession
+from tracker.extra_models import (
+    ImportBatch,
+    Invitation,
+    Membership,
+    Role,
+    TrackedSession,
+)
 from tracker.feed_sheets import (
     press_side,
     save_bottle_sheet,
@@ -88,12 +95,24 @@ from tracker.feeds import (
     open_feed,
 )
 from tracker.models import Event
+from tracker.nara import (
+    RollbackNeedsDecision,
+    abandon,
+    commit_batch,
+    rollback_batch,
+    rollback_preview,
+    set_decisions,
+    set_name_map,
+    stage_upload,
+    stored_bytes,
+)
 from tracker.open_timers import clear_open_timer
 from tracker.policy import (
     can_admin,
     can_create,
     can_delete_event,
     can_edit_event,
+    can_import,
     can_restore_event,
     can_view,
 )
@@ -2400,3 +2419,330 @@ def pump_act(request):
         'tracker/pump_sheet.html',
         _pump_sheet_context(request, event=event),
     )
+
+
+CSV_CONTENT_TYPES = frozenset(
+    {
+        'text/csv',
+        'application/csv',
+        'text/plain',
+        'application/vnd.ms-excel',
+        'application/octet-stream',
+    }
+)
+
+
+def _import_or_deny(request):
+    denied = _require(request)
+    if denied:
+        return denied, None
+    if not can_import(request.membership):
+        return HttpResponseForbidden('You cannot do that.'), None
+    return None, _baby(request)
+
+
+def _import_batch(request, batch_id):
+    return ImportBatch.objects.filter(
+        pk=batch_id,
+        household=request.household,
+    ).first()
+
+
+def _import_home_context(request, baby, *, error=''):
+    batches = ImportBatch.objects.filter(household=request.household)[:20]
+    return {'batches': batches, 'baby': baby, 'error': error}
+
+
+def _import_preview_context(request, batch, *, error=''):
+    members = list(
+        request.household.memberships.filter(is_active=True).select_related('user')
+    )
+    name_map = batch.name_map or {}
+    names = sorted(
+        {
+            (row.mapped or {}).get('caregiver_name') or ''
+            for row in batch.rows.all()
+            if (row.mapped or {}).get('caregiver_name')
+        }
+    )
+    name_rows = [
+        {'name': name, 'mapped': str(name_map.get(name) or '')} for name in names
+    ]
+    return {
+        'batch': batch,
+        'rows': batch.rows.order_by('record_type', 'row_number'),
+        'members': members,
+        'name_rows': name_rows,
+        'error': error,
+        'has_file': stored_bytes(batch) is not None,
+    }
+
+
+def _upload_name(upload) -> str:
+    raw = (getattr(upload, 'name', None) or '').replace('\\', '/')
+    return raw.rsplit('/', 1)[-1]
+
+
+def _csv_upload_error(upload) -> str:
+    if upload is None:
+        return 'Choose a CSV file.'
+    name = _upload_name(upload)
+    if not name.lower().endswith('.csv'):
+        return 'Upload a .csv file.'
+    content_type = (upload.content_type or '').split(';')[0].strip().lower()
+    if content_type and content_type not in CSV_CONTENT_TYPES:
+        return 'Upload a CSV file.'
+    if upload.size > settings.IMPORT_MAX_BYTES:
+        return 'That file is too large.'
+    if upload.size == 0:
+        return 'The file is empty.'
+    return ''
+
+
+def _safe_csv_filename(name: str) -> str:
+    cleaned = (name or '').replace('"', '').replace('\\', '/').rsplit('/', 1)[-1]
+    if not cleaned.lower().endswith('.csv'):
+        return 'nara-import.csv'
+    return cleaned[:255]
+
+
+@require_GET
+def import_home(request):
+    denied, baby = _import_or_deny(request)
+    if denied:
+        return denied
+    return render(
+        request,
+        'tracker/import_home.html',
+        _import_home_context(request, baby),
+    )
+
+
+@require_POST
+def import_upload(request):
+    denied, baby = _import_or_deny(request)
+    if denied:
+        return denied
+    upload = request.FILES.get('export')
+    error = _csv_upload_error(upload)
+    if error or baby is None:
+        record_functional_attributes(
+            event_type='import',
+            outcome='failure',
+            role=request.membership.role,
+        )
+        return render(
+            request,
+            'tracker/import_home.html',
+            _import_home_context(
+                request,
+                baby,
+                error=error or 'Choose a CSV file.',
+            ),
+            status=400,
+        )
+    try:
+        text = upload.read().decode('utf-8')
+    except UnicodeDecodeError:
+        record_functional_attributes(
+            event_type='import',
+            outcome='failure',
+            role=request.membership.role,
+        )
+        return render(
+            request,
+            'tracker/import_home.html',
+            _import_home_context(
+                request,
+                baby,
+                error='The file could not be read.',
+            ),
+            status=400,
+        )
+    upload.seek(0)
+    upload.name = _upload_name(upload)
+    try:
+        batch = stage_upload(
+            actor=request.user,
+            household=request.household,
+            baby=baby,
+            uploaded=upload,
+            text=text,
+        )
+    except ValidationError as exc:
+        record_functional_attributes(
+            event_type='import',
+            outcome='failure',
+            role=request.membership.role,
+        )
+        return render(
+            request,
+            'tracker/import_home.html',
+            _import_home_context(request, baby, error=' '.join(exc.messages)),
+            status=400,
+        )
+    record_functional_attributes(
+        event_type='import',
+        outcome='success',
+        role=request.membership.role,
+    )
+    return redirect('import-preview', batch_id=batch.pk)
+
+
+@require_http_methods(['GET', 'POST'])
+def import_preview(request, batch_id):
+    denied, _baby_obj = _import_or_deny(request)
+    if denied:
+        return denied
+    batch = _import_batch(request, batch_id)
+    if batch is None:
+        raise Http404()
+    if request.method == 'POST':
+        decisions = {}
+        name_map = {}
+        for key, value in request.POST.items():
+            if key.startswith('decision-'):
+                decisions[key.removeprefix('decision-')] = value
+            elif key.startswith('map-'):
+                name_map[key.removeprefix('map-')] = value
+        set_decisions(batch, decisions)
+        member_ids = {
+            str(item.user_id)
+            for item in request.household.memberships.filter(is_active=True)
+        }
+        safe_map = {
+            name: (user_id if user_id in member_ids else '')
+            for name, user_id in name_map.items()
+        }
+        set_name_map(batch, safe_map)
+        return redirect('import-preview', batch_id=batch.pk)
+    return render(
+        request,
+        'tracker/import_preview.html',
+        _import_preview_context(request, batch),
+    )
+
+
+@require_POST
+def import_commit(request, batch_id):
+    denied, _baby_obj = _import_or_deny(request)
+    if denied:
+        return denied
+    batch = _import_batch(request, batch_id)
+    if batch is None:
+        raise Http404()
+    skip = request.POST.get('skip_errors') == '1'
+    try:
+        commit_batch(batch, actor=request.user, skip_errors=skip)
+    except ValidationError as exc:
+        record_functional_attributes(
+            event_type='import',
+            outcome='failure',
+            role=request.membership.role,
+        )
+        batch.refresh_from_db()
+        return render(
+            request,
+            'tracker/import_preview.html',
+            _import_preview_context(
+                request,
+                batch,
+                error=' '.join(exc.messages),
+            ),
+            status=400,
+        )
+    record_functional_attributes(
+        event_type='import',
+        outcome='success',
+        role=request.membership.role,
+    )
+    return redirect('history')
+
+
+@require_POST
+def import_abandon(request, batch_id):
+    denied, _baby_obj = _import_or_deny(request)
+    if denied:
+        return denied
+    batch = _import_batch(request, batch_id)
+    if batch is None:
+        raise Http404()
+    try:
+        abandon(batch, actor=request.user)
+    except ValidationError as exc:
+        batch.refresh_from_db()
+        return render(
+            request,
+            'tracker/import_preview.html',
+            _import_preview_context(
+                request,
+                batch,
+                error=' '.join(exc.messages),
+            ),
+            status=400,
+        )
+    return redirect('import-home')
+
+
+@require_http_methods(['GET', 'POST'])
+def import_rollback(request, batch_id):
+    denied, _baby_obj = _import_or_deny(request)
+    if denied:
+        return denied
+    batch = _import_batch(request, batch_id)
+    if batch is None:
+        raise Http404()
+    edited = rollback_preview(batch)
+    error = ''
+    status = 200
+    if request.method == 'POST':
+        decisions = {
+            key.removeprefix('choice-'): request.POST.get(key)
+            for key in request.POST
+            if key.startswith('choice-')
+        }
+        try:
+            rollback_batch(batch, actor=request.user, decisions=decisions)
+        except RollbackNeedsDecision as exc:
+            edited = exc.events
+            error = 'Choose keep or remove for each edited record.'
+            status = 400
+        except ValidationError as exc:
+            error = ' '.join(exc.messages)
+            status = 400
+        else:
+            record_functional_attributes(
+                event_type='import',
+                outcome='success',
+                role=request.membership.role,
+            )
+            return redirect('import-home')
+        record_functional_attributes(
+            event_type='import',
+            outcome='failure',
+            role=request.membership.role,
+        )
+    return render(
+        request,
+        'tracker/import_rollback.html',
+        {'batch': batch, 'edited': edited, 'error': error},
+        status=status,
+    )
+
+
+@require_GET
+def import_file(request, batch_id):
+    denied, _baby_obj = _import_or_deny(request)
+    if denied:
+        return denied
+    batch = _import_batch(request, batch_id)
+    if batch is None:
+        raise Http404()
+    payload = stored_bytes(batch)
+    if payload is None:
+        raise Http404()
+    filename = _safe_csv_filename(batch.original_name)
+    response = HttpResponse(payload, content_type='text/csv')
+    response['Content-Disposition'] = f'attachment; filename="{filename}"'
+    response['Cache-Control'] = 'no-store'
+    return response

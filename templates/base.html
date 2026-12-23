@@ -22,6 +22,7 @@
         <span>{{ nav_membership.household.name }} · {% if nav_baby %}{{ nav_baby.name }}{% else %}Baby{% endif %} · {{ nav_today }}</span>
         <span id="home-username">{{ request.user.username }}</span>
         <a href="{% url 'session-list' %}">Account</a>
+        {% if can_import %}<a href="{% url 'import-home' %}">Import</a>{% endif %}
         {% if can_admin_portal %}<a href="{% url 'portal' %}">Admin</a>{% endif %}
       </nav>
     {% else %}
