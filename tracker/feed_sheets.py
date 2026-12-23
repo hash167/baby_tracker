@@ -395,12 +395,14 @@ def save_bottle_sheet(
                 if prior is not None:
                     return prior, True
                 event = _kind(baby, event_id, Event.Kind.BOTTLE)
+                if expected_version is None:
+                    raise ValidationError(
+                        {'version': 'Reload this entry before saving.'}
+                    )
                 update_bottle(
                     actor=actor,
                     event=event,
-                    expected_version=expected_version
-                    if expected_version is not None
-                    else event.version,
+                    expected_version=expected_version,
                     bottle_type=bottle_type,
                     volume=volume,
                     unit=unit,
@@ -473,15 +475,17 @@ def save_solids(
                 if prior is not None:
                     return prior, True
                 event = _kind(baby, event_id, Event.Kind.SOLIDS)
+                if expected_version is None:
+                    raise ValidationError(
+                        {'version': 'Reload this entry before saving.'}
+                    )
                 previous = event.archive if isinstance(event.archive, dict) else {}
                 event.occurred_at = occurred_at
                 event.notes = notes
                 event.archive = {**previous, **archive}
                 event.save(
                     actor=actor,
-                    expected_version=expected_version
-                    if expected_version is not None
-                    else event.version,
+                    expected_version=expected_version,
                 )
                 _remember(actor, 'solids', key, 'save', event)
                 event.refresh_from_db()
