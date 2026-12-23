@@ -760,7 +760,18 @@ def fingerprint(mapped: dict) -> str:
 
 
 def _read_upload(uploaded) -> bytes:
-    return b''.join(uploaded.chunks())
+    limit = settings.IMPORT_MAX_BYTES
+    size = getattr(uploaded, 'size', None)
+    if size is not None and size > limit:
+        raise ValidationError('This CSV is too large to import.')
+    parts = []
+    total = 0
+    for chunk in uploaded.chunks():
+        total += len(chunk)
+        if total > limit:
+            raise ValidationError('This CSV is too large to import.')
+        parts.append(chunk)
+    return b''.join(parts)
 
 
 def stored_bytes(batch) -> bytes | None:
@@ -1008,17 +1019,22 @@ def commit_batch(batch, *, actor, skip_errors: bool = False):
     errors = locked.rows.filter(classification=ImportRow.Classification.ERROR)
     if errors.exists() and not skip_errors:
         raise ValidationError('Fix or skip rows with errors before committing.')
-    created = _commit_rows(locked, actor, skip_errors=skip_errors)
+    skipped: list[dict] = []
+    created = _commit_rows(locked, actor, skip_errors=skip_errors, skipped=skipped)
     locked.status = ImportBatch.Status.COMMITTED
     summary = dict(locked.summary or {})
     summary['committed'] = created
+    if skipped:
+        summary['skipped'] = skipped
     locked.summary = summary
     locked.save(actor=actor, expected_version=locked.version)
     logger.info('import committed batch=%s records=%s', locked.pk, created)
     return locked
 
 
-def _commit_rows(batch, actor, *, skip_errors: bool = False) -> int:
+def _commit_rows(
+    batch, actor, *, skip_errors: bool = False, skipped: list[dict] | None = None
+) -> int:
     """Insert and update events in batches, with one audit row per write.
 
     Field checks still run through full_clean. Uniqueness, including one open
@@ -1071,6 +1087,7 @@ def _commit_rows(batch, actor, *, skip_errors: bool = False) -> int:
     audits = []
     links = []
     touched = []
+    skipped_rows = []
     todo = []
     for row in rows:
         current = existing.get(row.source_activity_id)
@@ -1089,6 +1106,8 @@ def _commit_rows(batch, actor, *, skip_errors: bool = False) -> int:
             now,
             content_type,
             skip_errors=skip_errors,
+            skipped=skipped,
+            skipped_rows=skipped_rows,
         )
         if planned is None:
             continue
@@ -1110,6 +1129,12 @@ def _commit_rows(batch, actor, *, skip_errors: bool = False) -> int:
             ImportLink.objects.bulk_create(links, batch_size=BULK_BATCH)
         if touched:
             ImportRow.objects.bulk_update(touched, ['event'], batch_size=BULK_BATCH)
+        if skipped_rows:
+            ImportRow.objects.bulk_update(
+                skipped_rows,
+                ['classification', 'disposition', 'warnings'],
+                batch_size=BULK_BATCH,
+            )
     except IntegrityError as exc:
         raise ValidationError(
             {'__all__': 'This record conflicts with an existing one.'}
@@ -1147,7 +1172,32 @@ def _row_is_committed(row, *, disposition=None) -> bool:
     return True
 
 
-def _plan_row(batch, row, actor, existing, now, content_type, *, skip_errors=False):
+def _record_skipped_row(row, exc, skipped, skipped_rows):
+    messages = list(exc.messages)
+    detail = '; '.join(messages)
+    row.classification = ImportRow.Classification.ERROR
+    row.disposition = 'blocked'
+    warnings = list(row.warnings or [])
+    warnings.append({'code': 'validation_failed', 'message': detail})
+    row.warnings = warnings
+    if skipped is not None:
+        skipped.append({'row': row.row_number, 'errors': messages})
+    if skipped_rows is not None:
+        skipped_rows.append(row)
+
+
+def _plan_row(
+    batch,
+    row,
+    actor,
+    existing,
+    now,
+    content_type,
+    *,
+    skip_errors=False,
+    skipped=None,
+    skipped_rows=None,
+):
     fields = _event_fields(batch, row)
     if fields is None:
         return None
@@ -1173,9 +1223,11 @@ def _plan_row(batch, row, actor, existing, now, content_type, *, skip_errors=Fal
             )
         except ValidationError as exc:
             if skip_errors:
+                _record_skipped_row(row, exc, skipped, skipped_rows)
                 return None
+            detail = '; '.join(exc.messages)
             raise ValidationError(
-                {'__all__': f'Row {row.row_number} could not be imported.'}
+                {'__all__': f'Row {row.row_number} could not be imported: {detail}'}
             ) from exc
         audits = [
             _audit(
@@ -1228,9 +1280,11 @@ def _plan_row(batch, row, actor, existing, now, content_type, *, skip_errors=Fal
         )
     except ValidationError as exc:
         if skip_errors:
+            _record_skipped_row(row, exc, skipped, skipped_rows)
             return None
+        detail = '; '.join(exc.messages)
         raise ValidationError(
-            {'__all__': f'Row {row.row_number} could not be imported.'}
+            {'__all__': f'Row {row.row_number} could not be imported: {detail}'}
         ) from exc
     existing.version += 1
     existing.updated_by = actor
@@ -1634,6 +1688,7 @@ def purge_expired(*, now=None) -> int:
                     continue
                 ImportFile.objects.filter(batch=locked).delete()
                 locked.rows.update(raw={}, mapped={}, warnings=[])
+                locked.links.update(preimage={})
                 if locked.status == ImportBatch.Status.STAGED:
                     locked.status = ImportBatch.Status.ABANDONED
                 locked.stored_name = ''
