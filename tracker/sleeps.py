@@ -277,5 +277,8 @@ def _remember(actor, key, action, event):
     )
 
 
-def log_sleep_failure() -> None:
-    logger.warning('sleep save failed')
+def log_sleep_failure(exc: BaseException | None = None) -> None:
+    if exc is not None:
+        logger.warning('sleep save failed (%s)', type(exc).__name__)
+    else:
+        logger.warning('sleep save failed')

@@ -897,6 +897,8 @@ def _parse_optional_when(request, name):
         parsed = datetime.fromisoformat(raw)
     except ValueError as exc:
         raise ValidationError({name: 'Enter a valid time.'}) from exc
+    if parsed.year < 2 or parsed.year > 9998:
+        raise ValidationError({name: 'Enter a valid time.'})
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=zone_or_utc(request.household.timezone))
     return ensure_aware(parsed, name)
@@ -940,13 +942,17 @@ def _sleep_sheet_context(request, *, event=None, error=''):
     if event is not None and not event.sleep_active:
         end_at = sleep_end(event)
     running = bool(event and event.sleep_active)
-    editable = event is None or can_edit_event(request.membership, event)
+    editable = (
+        can_create(request.membership)
+        if event is None
+        else can_edit_event(request.membership, event)
+    )
     return {
         'event': event,
         'error': error,
         'running': running,
         'editable': editable,
-        'zone': request.household.timezone,
+        'zone': getattr(zone, 'key', str(zone)),
         'server_now': now.isoformat(),
         'start_iso': start_at.isoformat() if running or end_at else '',
         'end_iso': end_at.isoformat() if end_at else '',
@@ -1079,8 +1085,8 @@ def sleep_act(request):
             ),
             status=400,
         )
-    except Exception:
-        log_sleep_failure()
+    except Exception as exc:
+        log_sleep_failure(exc)
         record_functional_attributes(event_type='sleep', outcome='save_failed')
         return render(
             request,

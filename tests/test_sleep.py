@@ -380,3 +380,56 @@ def test_sleep_sheet_distinct_keys_old_overnight_days_and_readonly_notes(client)
     )
     assert invalid.status_code == 400
     assert f'data-event-id="{past.pk}"'.encode() in invalid.content
+
+
+def test_sleep_review_fixes_zone_create_guard_start_now_and_failure_log(
+    client, monkeypatch, caplog
+):
+    from tracker.sleeps import log_sleep_failure
+
+    _household, _baby, parent = _parent(client)
+    idle_html = client.get('/sleeps/sheet/').content.decode()
+    assert 'data-start-touched="0"' in idle_html
+    assert 'name="action" value="start"' in idle_html
+    assert 'name="occurred_at" value=""' in idle_html
+    assert client.get('/sleeps/sheet/?event=not-a-uuid').status_code == 404
+
+    before = dj_timezone.now()
+    started = client.post(
+        '/sleeps/',
+        {'action': 'start', 'occurred_at': '', 'idempotency_key': 'start-now'},
+        HTTP_HX_REQUEST='true',
+    )
+    after = dj_timezone.now()
+    assert started.status_code == 200
+    event = Event.objects.get(kind=Event.Kind.SLEEP)
+    assert before <= event.occurred_at <= after
+
+    # Reset open sleep and verify non-creator cannot see Start Timer / Save.
+    stop_sleep(
+        actor=parent,
+        baby=event.baby,
+        idempotency_key='stop-for-viewer',
+        expected_version=event.version,
+        now=after,
+    )
+    monkeypatch.setattr('tracker.views.can_create', lambda _membership: False)
+    readonly_new = client.get('/sleeps/sheet/').content.decode()
+    assert 'Start Timer' not in readonly_new
+    assert 'class="sleep-save"' not in readonly_new
+    assert re.search(r'<textarea[^>]*id="sleep-notes"[^>]*disabled', readonly_new)
+
+    # Invalid stored timezone falls back to resolved zone key (UTC) in data-zone.
+    from tracker.views import _sleep_sheet_context
+
+    monkeypatch.setattr('tracker.views.zone_or_utc', lambda _raw: UTC)
+    fallback_request = client.get('/sleeps/sheet/').wsgi_request
+    fallback_request.household.timezone = 'Not/A_Zone'
+    assert _sleep_sheet_context(fallback_request)['zone'] == 'UTC'
+    fallback_html = client.get('/sleeps/sheet/').content.decode()
+    assert 'data-zone="UTC"' in fallback_html
+
+    with caplog.at_level('WARNING', logger='tracker.sleeps'):
+        log_sleep_failure(RuntimeError('do-not-log-notes'))
+    assert 'RuntimeError' in caplog.text
+    assert 'do-not-log-notes' not in caplog.text

@@ -1,6 +1,6 @@
 (function () {
   var clockTimer = null;
-  var reviseTimer = null;
+  var reviseInFlight = false;
   var offset = 0;
   var pendingOpen = false;
 
@@ -183,13 +183,6 @@
     });
   }
 
-  function cancelRevise() {
-    if (reviseTimer) {
-      window.clearTimeout(reviseTimer);
-      reviseTimer = null;
-    }
-  }
-
   function bindClock() {
     if (clockTimer) window.clearInterval(clockTimer);
     var node = sheet();
@@ -211,32 +204,47 @@
     return node ? node.getAttribute('content') : '';
   }
 
-  function scheduleRevise(node) {
-    if (node.getAttribute('data-running') !== '1' || !window.htmx) return;
-    cancelRevise();
-    reviseTimer = window.setTimeout(function () {
-      reviseTimer = null;
-      var current = sheet();
-      if (!current || current.getAttribute('data-running') !== '1') return;
-      writeFields(current);
-      var notes = current.querySelector('#sleep-notes');
-      htmx.ajax('POST', current.getAttribute('data-act-url'), {
-        target: '#sleep-sheet-host',
-        swap: 'innerHTML',
-        values: {
-          csrfmiddlewaretoken: csrf(),
-          action: 'revise',
-          occurred_at: current.querySelector('#sleep-start-value').value,
-          ended_at: '',
-          notes: notes ? notes.value : '',
-          version: current.getAttribute('data-version') || '',
-          event_id: current.getAttribute('data-event-id') || '',
-          idempotency_key: window.crypto && crypto.randomUUID
-            ? crypto.randomUUID()
-            : String(Date.now()),
-        },
-      });
-    }, 150);
+  function reviseRunningStart(node) {
+    if (!window.htmx || reviseInFlight) return;
+    if (node.getAttribute('data-running') !== '1') return;
+    if (node.getAttribute('data-start-touched') !== '1') return;
+    if (node.getAttribute('data-end-chosen') === '1') return;
+    writeFields(node);
+    var notes = node.querySelector('#sleep-notes');
+    reviseInFlight = true;
+    htmx.ajax('POST', node.getAttribute('data-act-url'), {
+      target: '#sleep-sheet-host',
+      swap: 'innerHTML',
+      values: {
+        csrfmiddlewaretoken: csrf(),
+        action: 'revise',
+        occurred_at: node.querySelector('#sleep-start-value').value,
+        ended_at: '',
+        notes: notes ? notes.value : '',
+        version: node.getAttribute('data-version') || '',
+        event_id: node.getAttribute('data-event-id') || '',
+        idempotency_key: window.crypto && crypto.randomUUID
+          ? crypto.randomUUID()
+          : String(Date.now()),
+      },
+    });
+  }
+
+  function syncSleepForm(form, node) {
+    writeFields(node);
+    var key = form.querySelector('input[name="idempotency_key"]');
+    if (key && !key.value && window.crypto && crypto.randomUUID) {
+      key.value = crypto.randomUUID();
+    }
+    if (form.getAttribute('data-sleep-form') === 'start') {
+      var dest = form.querySelector('input[name="occurred_at"]');
+      var source = node.querySelector('#sleep-start-value');
+      if (dest) {
+        dest.value = node.getAttribute('data-start-touched') === '1' && source
+          ? source.value
+          : '';
+      }
+    }
   }
 
   function setPicker(node, name) {
@@ -268,13 +276,18 @@
       }
     }
     writeFields(node);
+    if (name === 'start' && !open) reviseRunningStart(node);
   }
 
   document.addEventListener('click', function (event) {
-    var opener = event.target.closest && event.target.closest('[data-open-sleep]');
+    var target = event.target;
+    if (target && target.id === 'sleep-dialog' && target.close) {
+      target.close();
+      return;
+    }
+    var opener = target && target.closest && target.closest('[data-open-sleep]');
     if (opener) {
       if (opener.tagName === 'A') event.preventDefault();
-      cancelRevise();
       var dialog = document.getElementById('sleep-dialog');
       if (!dialog || !window.htmx) return;
       pendingOpen = true;
@@ -288,25 +301,24 @@
       });
       return;
     }
-    if (event.target.closest && event.target.closest('[data-close-sleep]')) {
-      cancelRevise();
+    if (target && target.closest && target.closest('[data-close-sleep]')) {
       var openDialog = document.getElementById('sleep-dialog');
       if (openDialog && openDialog.close) openDialog.close();
       return;
     }
     var node = sheet();
-    if (!node || !node.contains(event.target)) return;
-    var toggle = event.target.closest('[data-toggle-picker]');
+    if (!node || !node.contains(target)) return;
+    var toggle = target.closest('[data-toggle-picker]');
     if (toggle) {
       setPicker(node, toggle.getAttribute('data-toggle-picker'));
       return;
     }
-    if (event.target.closest('[data-clear-end]')) {
+    if (target.closest('[data-clear-end]')) {
       node.setAttribute('data-end-chosen', '0');
       writeFields(node);
       return;
     }
-    var choice = event.target.closest('.wheel-col button');
+    var choice = target.closest('.wheel-col button');
     if (!choice) return;
     var column = choice.parentElement;
     column.querySelectorAll('button').forEach(function (button) {
@@ -315,45 +327,52 @@
     var picker = choice.closest('[data-picker]');
     if (picker && picker.getAttribute('data-picker') === 'end') {
       node.setAttribute('data-end-chosen', '1');
+    } else if (picker && picker.getAttribute('data-picker') === 'start') {
+      node.setAttribute('data-start-touched', '1');
     }
     writeFields(node);
-    if (picker && picker.getAttribute('data-picker') === 'start') scheduleRevise(node);
   });
 
   document.addEventListener('submit', function (event) {
     var form = event.target;
     if (!form.matches || !form.matches('[data-sleep-form]')) return;
-    cancelRevise();
     var node = sheet();
     if (!node) return;
-    writeFields(node);
+    syncSleepForm(form, node);
+  }, true);
+
+  document.addEventListener('htmx:configRequest', function (event) {
+    var form = event.detail && event.detail.elt;
+    if (!form || !form.matches || !form.matches('[data-sleep-form]')) return;
+    var node = sheet();
+    if (!node) return;
+    syncSleepForm(form, node);
+    var params = event.detail.parameters;
+    if (!params) return;
     var key = form.querySelector('input[name="idempotency_key"]');
-    if (key && !key.value && window.crypto && crypto.randomUUID) {
-      key.value = crypto.randomUUID();
-    }
+    if (key) params.idempotency_key = key.value;
     if (form.getAttribute('data-sleep-form') === 'start') {
       var dest = form.querySelector('input[name="occurred_at"]');
-      var source = node.querySelector('#sleep-start-value');
-      if (dest && source) dest.value = source.value;
+      params.occurred_at = dest ? dest.value : '';
+    } else if (form.getAttribute('data-sleep-form') === 'save') {
+      var startInput = node.querySelector('#sleep-start-value');
+      var endInput = node.querySelector('#sleep-end-value');
+      if (startInput) params.occurred_at = startInput.value;
+      if (endInput) params.ended_at = endInput.value;
     }
   });
 
-  var dialog = document.getElementById('sleep-dialog');
-  if (dialog) {
-    dialog.addEventListener('click', function (event) {
-      if (event.target === dialog && dialog.close) {
-        cancelRevise();
-        dialog.close();
-      }
-    });
-    dialog.addEventListener('close', cancelRevise);
-  }
+  document.addEventListener('close', function (event) {
+    if (event.target && event.target.id === 'sleep-dialog') {
+      reviseInFlight = false;
+    }
+  }, true);
 
   document.body.addEventListener('htmx:beforeSwap', function (event) {
     var target = event.detail && event.detail.target;
     var xhr = event.detail && event.detail.xhr;
     if (!target || target.id !== 'sleep-sheet-host' || !xhr) return;
-    if (xhr.status === 400 || xhr.status === 409 || xhr.status === 500) {
+    if (xhr.status === 400 || xhr.status === 403 || xhr.status === 409 || xhr.status === 500) {
       event.detail.shouldSwap = true;
       event.detail.isError = false;
     }
@@ -386,7 +405,7 @@
   });
 
   document.body.addEventListener('close-sleep', function () {
-    cancelRevise();
+    reviseInFlight = false;
     var openDialog = document.getElementById('sleep-dialog');
     if (openDialog && openDialog.close) openDialog.close();
   });
@@ -396,12 +415,17 @@
   });
 
   document.body.addEventListener('htmx:afterRequest', function (event) {
+    var config = event.detail && event.detail.requestConfig;
+    var params = config && config.parameters;
+    if (params && params.action === 'revise') {
+      reviseInFlight = false;
+    }
     if (!event.detail.successful) return;
     var form = event.detail.elt;
     if (!form || !form.getAttribute || form.getAttribute('data-sleep-form') !== 'save') {
       return;
     }
-    cancelRevise();
+    reviseInFlight = false;
     var openDialog = document.getElementById('sleep-dialog');
     if (openDialog && openDialog.close) openDialog.close();
   });

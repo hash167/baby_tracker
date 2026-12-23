@@ -5,6 +5,7 @@
      data-start="{{ start_iso }}"
      data-end="{{ end_iso }}"
      data-end-chosen="{% if end %}1{% else %}0{% endif %}"
+     data-start-touched="0"
      data-server-now="{{ server_now }}"
      data-act-url="{{ act_url }}"
      data-version="{{ event.version|default:'' }}"
@@ -46,7 +47,7 @@
         {% csrf_token %}
         <input type="hidden" name="idempotency_key" value="{{ start_key }}">
         <input type="hidden" name="action" value="start">
-        <input type="hidden" name="occurred_at" value="{{ start.local_value }}">
+        <input type="hidden" name="occurred_at" value="">
         <button type="submit" class="sleep-pill">Start Timer</button>
       </form>
     {% endif %}
