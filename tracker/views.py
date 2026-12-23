@@ -1008,7 +1008,11 @@ def _save_error(request, message, status):
         )
         response['X-Swap-Error'] = '1'
         return response
-    context = _range_context(request, _range_key(request))
+    day_raw = (request.POST.get('day') or '').strip()
+    if day_raw:
+        context = _timeline_context(request, _day_from(request, day_raw))
+    else:
+        context = _range_context(request, _range_key(request))
     context['save_error'] = message
     return render(request, 'tracker/history.html', context, status=status)
 

@@ -107,7 +107,7 @@ def range_bounds(household, key: str, *, now=None) -> tuple[datetime, datetime]:
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError('now must be timezone-aware')
     if key == RANGE_ALL:
-        return datetime(1970, 1, 1, tzinfo=timezone.UTC), now
+        return datetime(1970, 1, 1, tzinfo=UTC), now
     if key not in RANGE_WINDOWS:
         raise ValueError(key)
     utc_now = now.astimezone(UTC)
@@ -147,19 +147,20 @@ def slice_history(rows, *, before_pk=None, limit=None):
     ordered = rows.order_by('-occurred_at', '-recorded_at', '-id')
     if before_pk:
         cursor = ordered.filter(pk=before_pk).first()
-        if cursor is not None:
-            ordered = ordered.filter(
-                Q(occurred_at__lt=cursor.occurred_at)
-                | Q(
-                    occurred_at=cursor.occurred_at,
-                    recorded_at__lt=cursor.recorded_at,
-                )
-                | Q(
-                    occurred_at=cursor.occurred_at,
-                    recorded_at=cursor.recorded_at,
-                    id__lt=cursor.id,
-                )
+        if cursor is None:
+            return [], None
+        ordered = ordered.filter(
+            Q(occurred_at__lt=cursor.occurred_at)
+            | Q(
+                occurred_at=cursor.occurred_at,
+                recorded_at__lt=cursor.recorded_at,
             )
+            | Q(
+                occurred_at=cursor.occurred_at,
+                recorded_at=cursor.recorded_at,
+                id__lt=cursor.id,
+            )
+        )
     if limit is None:
         return list(ordered), None
     window = list(ordered[: limit + 1])
@@ -304,10 +305,16 @@ def range_summary(events) -> dict:
 
 
 def _collect_ml(bucket: list, event) -> None:
-    raw = (event.archive or {}).get('volume_ml')
-    if raw is None:
+    import math
+
+    from tracker.trends import _volume_ml
+
+    try:
+        amount = _volume_ml(event.archive or {})
+    except TypeError, ValueError, OverflowError:
         return
-    bucket.append(float(raw))
+    if amount and math.isfinite(amount):
+        bucket.append(amount)
 
 
 def latest_diaper(baby):
