@@ -239,6 +239,7 @@ def update_diaper(
     occurred_at = ensure_aware(occurred_at, 'occurred_at')
     reject_if_too_far_future(occurred_at, now=now)
     notes = _notes(notes)
+    previous_state = (event.diaper_type, event.occurred_at, event.notes, event.archive)
     event.diaper_type = diaper_type
     event.occurred_at = occurred_at
     event.notes = notes
@@ -251,7 +252,18 @@ def update_diaper(
             rash=rash,
             previous=event.archive,
         )
-    event.save(actor=actor, expected_version=expected_version)
+    elif diaper_type not in (Event.DiaperType.DIRTY, Event.DiaperType.BOTH):
+        event.archive = _clear_dirty_detail(event.archive)
+    try:
+        event.save(actor=actor, expected_version=expected_version)
+    except Exception:
+        (
+            event.diaper_type,
+            event.occurred_at,
+            event.notes,
+            event.archive,
+        ) = previous_state
+        raise
     return event
 
 
@@ -268,23 +280,42 @@ def _notes(notes: str) -> str:
     return notes
 
 
+_DIAPER_DETAIL_KEYS = ('dirty_texture', 'dirty_color', 'blowout', 'rash')
+
+
+def _clear_dirty_detail(previous):
+    if not isinstance(previous, dict):
+        return previous
+    data = dict(previous)
+    data['dirty_texture'] = ''
+    data['dirty_color'] = ''
+    return _prune_empty_detail(data)
+
+
+def _prune_empty_detail(data: dict):
+    detail = data.get('detail')
+    detail_text = detail.strip() if isinstance(detail, str) else ''
+    if (
+        not data.get('dirty_texture')
+        and not data.get('dirty_color')
+        and not data.get('blowout')
+        and not data.get('rash')
+        and not detail_text
+    ):
+        for key in _DIAPER_DETAIL_KEYS:
+            data.pop(key, None)
+        return data or None
+    return data
+
+
 def _detail_archive(diaper_type, *, texture, color, blowout, rash, previous):
     dirty = diaper_type in (Event.DiaperType.DIRTY, Event.DiaperType.BOTH)
-    data = dict(previous or {})
+    data = dict(previous) if isinstance(previous, dict) else {}
     data['dirty_texture'] = normalize_texture(texture) if dirty else ''
     data['dirty_color'] = normalize_color(color) if dirty else ''
     data['blowout'] = bool(blowout)
     data['rash'] = bool(rash)
-    detail = (data.get('detail') or '').strip()
-    if (
-        not data['dirty_texture']
-        and not data['dirty_color']
-        and not data['blowout']
-        and not data['rash']
-        and not detail
-    ):
-        return None
-    return data
+    return _prune_empty_detail(data)
 
 
 def log_save_failure() -> None:

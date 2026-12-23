@@ -10,7 +10,11 @@ from django.utils import timezone
 
 
 def ensure_aware(value: datetime, field: str) -> datetime:
-    if value is None or value.tzinfo is None or value.utcoffset() is None:
+    if (
+        not isinstance(value, datetime)
+        or value.tzinfo is None
+        or value.utcoffset() is None
+    ):
         raise ValidationError({field: 'Enter a time with a timezone.'})
     return value
 
@@ -25,6 +29,8 @@ def reject_if_too_far_future(value: datetime, *, now=None, field='occurred_at') 
 
 def require_key(key: str) -> str:
     cleaned = (key or '').strip()
-    if not cleaned or len(cleaned) > 80:
+    if not cleaned:
         raise ValidationError({'idempotency_key': 'Missing idempotency key.'})
+    if len(cleaned) > 80:
+        raise ValidationError({'idempotency_key': 'Idempotency key is too long.'})
     return cleaned

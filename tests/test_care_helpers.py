@@ -18,6 +18,7 @@ from tracker.diapers import (
     type_from_flags,
     update_diaper,
 )
+from tracker.exceptions import VersionConflict
 from tracker.models import AuditEntry, BabyProfile, Event
 from tracker.quicklog import create_pump, create_sleep, end_after
 
@@ -28,13 +29,14 @@ WHEN = datetime(2026, 6, 15, 15, tzinfo=UTC)
 
 def test_clock_and_local_day_helpers():
     assert require_key('  abc  ') == 'abc'
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match='Missing idempotency key'):
         require_key('')
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match='too long'):
         require_key('k' * 81)
     naive = datetime(2026, 6, 15, 15)
-    with pytest.raises(ValidationError):
-        ensure_aware(naive, 'occurred_at')
+    for bad_time in (naive, WHEN.date(), '2026-06-15T15:00:00Z', None):
+        with pytest.raises(ValidationError):
+            ensure_aware(bad_time, 'occurred_at')
     with pytest.raises(ValidationError):
         reject_if_too_far_future(naive, now=WHEN)
     reject_if_too_far_future(WHEN + timedelta(seconds=30), now=WHEN)
@@ -163,7 +165,103 @@ def test_diaper_create_replay_update_and_audit(caplog):
             now=WHEN,
         )
 
-    assert Event.objects.filter(kind=Event.Kind.DIAPER).count() == 1
+    # Non-dict archive does not crash replace_detail=True.
+    legacy = Event(
+        baby=baby,
+        kind=Event.Kind.DIAPER,
+        diaper_type='dirty',
+        occurred_at=WHEN,
+        archive=['legacy'],
+    )
+    legacy.save(actor=actor)
+    legacy = update_diaper(
+        actor=actor,
+        event=legacy,
+        diaper_type='wet',
+        occurred_at=WHEN,
+        notes='',
+        expected_version=legacy.version,
+        replace_detail=True,
+        now=WHEN,
+    )
+    assert legacy.archive is None
+
+    # Clearing diaper details preserves unrelated archive keys.
+    extra = Event(
+        baby=baby,
+        kind=Event.Kind.DIAPER,
+        diaper_type='dirty',
+        occurred_at=WHEN,
+        archive={
+            'legacy_key': 'keep',
+            'dirty_texture': 'solid',
+            'dirty_color': 'brown',
+        },
+    )
+    extra.save(actor=actor)
+    extra = update_diaper(
+        actor=actor,
+        event=extra,
+        diaper_type='wet',
+        occurred_at=WHEN,
+        notes='',
+        expected_version=extra.version,
+        replace_detail=True,
+        now=WHEN,
+    )
+    assert extra.archive == {'legacy_key': 'keep'}
+
+    # Switching away from dirty with replace_detail=False clears dirty details.
+    dirty_to_wet, _ = create_diaper(
+        actor=actor,
+        baby=baby,
+        diaper_type='dirty',
+        occurred_at=WHEN,
+        notes='',
+        idempotency_key='d-dirty-to-wet',
+        texture='solid',
+        color='brown',
+        now=WHEN,
+    )
+    dirty_to_wet = update_diaper(
+        actor=actor,
+        event=dirty_to_wet,
+        diaper_type='wet',
+        occurred_at=WHEN,
+        notes='',
+        expected_version=dirty_to_wet.version,
+        replace_detail=False,
+        now=WHEN,
+    )
+    assert dirty_to_wet.archive is None
+
+    # Failed save restores in-memory fields on the passed-in event.
+    before = (
+        dirty_to_wet.diaper_type,
+        dirty_to_wet.occurred_at,
+        dirty_to_wet.notes,
+        dirty_to_wet.archive,
+    )
+    with pytest.raises(VersionConflict):
+        update_diaper(
+            actor=actor,
+            event=dirty_to_wet,
+            diaper_type='dirty',
+            occurred_at=WHEN + timedelta(seconds=10),
+            notes='changed',
+            expected_version=dirty_to_wet.version + 99,
+            texture='runny',
+            replace_detail=True,
+            now=WHEN,
+        )
+    assert (
+        dirty_to_wet.diaper_type,
+        dirty_to_wet.occurred_at,
+        dirty_to_wet.notes,
+        dirty_to_wet.archive,
+    ) == before
+
+    assert Event.objects.filter(kind=Event.Kind.DIAPER).count() == 4
     assert note not in caplog.text
 
 
