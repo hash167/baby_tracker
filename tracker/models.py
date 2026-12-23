@@ -696,6 +696,13 @@ class Event(AuditableModel):
         on_delete=set_null_actor,
         related_name='+',
     )
+    import_batch = models.ForeignKey(
+        'tracker.ImportBatch',
+        null=True,
+        blank=True,
+        on_delete=set_null_actor,
+        related_name='events',
+    )
     import_fingerprint = models.CharField(max_length=64, blank=True, default='')
     photo_names = models.JSONField(default=list, blank=True)
     archive = models.JSONField(null=True, blank=True)
@@ -896,10 +903,11 @@ class Event(AuditableModel):
             return
         if self._state.adding:
             baby_changed = True
+            stored = None
         else:
             stored = (
                 Event.all_objects.filter(pk=self.pk)
-                .values('baby_id', 'household_id')
+                .values('baby_id', 'household_id', 'import_batch_id')
                 .first()
             )
             stored_household_id = (
@@ -936,6 +944,7 @@ class Event(AuditableModel):
                 raise ValidationError(
                     {'baby': 'Baby belongs to a different household.'}
                 )
+        self._clean_import_batch(baby['household_id'], stored=stored)
         if not baby_changed:
             return
         if baby['deleted_at'] is not None:
@@ -946,6 +955,41 @@ class Event(AuditableModel):
         ).exists()
         if household_deleted:
             raise ValidationError({'household': 'Household is deleted.'})
+
+    def _clean_import_batch(self, baby_household_id, *, stored=None):
+        if not self.import_batch_id:
+            return
+        from tracker.extra_models import ImportBatch
+
+        batch_id = _normalized_id(Event, 'import_batch', self.import_batch_id)
+        batch = (
+            ImportBatch.all_objects.filter(pk=batch_id)
+            .values('household_id', 'baby_id', 'deleted_at')
+            .first()
+        )
+        if batch is None:
+            raise ValidationError({'import_batch': 'Import batch does not exist.'})
+        if _normalized_id(Event, 'household', batch['household_id']) != _normalized_id(
+            Event, 'household', baby_household_id
+        ):
+            raise ValidationError(
+                {'import_batch': 'Import batch belongs to a different household.'}
+            )
+        if _normalized_id(Event, 'baby', batch['baby_id']) != _normalized_id(
+            Event, 'baby', self.baby_id
+        ):
+            raise ValidationError(
+                {'import_batch': 'Import batch belongs to a different baby.'}
+            )
+        if stored is None:
+            batch_changed = True
+        else:
+            stored_batch_id = _normalized_id(
+                Event, 'import_batch', stored['import_batch_id']
+            )
+            batch_changed = batch_id != stored_batch_id
+        if batch_changed and batch['deleted_at'] is not None:
+            raise ValidationError({'import_batch': 'Import batch is deleted.'})
 
     def _lock_parents_for_write(self, persisted_baby_id=None):
         baby_id = _normalized_id(Event, 'baby', self.baby_id)
