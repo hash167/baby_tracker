@@ -164,6 +164,32 @@
     });
   }
 
+  function refreshTimeline() {
+    var root = document.getElementById('history-tab');
+    var target = document.getElementById('timeline');
+    if (!root || !target || !window.htmx || !root.getAttribute('data-partial-url')) return;
+    var markerUrl = root.getAttribute('data-marker-url');
+    if (markerUrl) {
+      fetch(markerUrl, { credentials: 'same-origin' })
+        .then(function (response) { return response.ok ? response.json() : null; })
+        .then(function (body) {
+          if (body && body.marker && root) root.setAttribute('data-marker', body.marker);
+        })
+        .catch(function () {});
+    }
+    htmx.ajax('GET', root.getAttribute('data-partial-url'), {
+      target: '#timeline',
+      swap: 'innerHTML',
+    });
+  }
+
+  function cancelRevise() {
+    if (reviseTimer) {
+      window.clearTimeout(reviseTimer);
+      reviseTimer = null;
+    }
+  }
+
   function bindClock() {
     if (clockTimer) window.clearInterval(clockTimer);
     var node = sheet();
@@ -187,10 +213,11 @@
 
   function scheduleRevise(node) {
     if (node.getAttribute('data-running') !== '1' || !window.htmx) return;
-    window.clearTimeout(reviseTimer);
+    cancelRevise();
     reviseTimer = window.setTimeout(function () {
+      reviseTimer = null;
       var current = sheet();
-      if (!current) return;
+      if (!current || current.getAttribute('data-running') !== '1') return;
       writeFields(current);
       var notes = current.querySelector('#sleep-notes');
       htmx.ajax('POST', current.getAttribute('data-act-url'), {
@@ -247,6 +274,7 @@
     var opener = event.target.closest && event.target.closest('[data-open-sleep]');
     if (opener) {
       if (opener.tagName === 'A') event.preventDefault();
+      cancelRevise();
       var dialog = document.getElementById('sleep-dialog');
       if (!dialog || !window.htmx) return;
       pendingOpen = true;
@@ -261,6 +289,7 @@
       return;
     }
     if (event.target.closest && event.target.closest('[data-close-sleep]')) {
+      cancelRevise();
       var openDialog = document.getElementById('sleep-dialog');
       if (openDialog && openDialog.close) openDialog.close();
       return;
@@ -294,6 +323,7 @@
   document.addEventListener('submit', function (event) {
     var form = event.target;
     if (!form.matches || !form.matches('[data-sleep-form]')) return;
+    cancelRevise();
     var node = sheet();
     if (!node) return;
     writeFields(node);
@@ -311,9 +341,23 @@
   var dialog = document.getElementById('sleep-dialog');
   if (dialog) {
     dialog.addEventListener('click', function (event) {
-      if (event.target === dialog && dialog.close) dialog.close();
+      if (event.target === dialog && dialog.close) {
+        cancelRevise();
+        dialog.close();
+      }
     });
+    dialog.addEventListener('close', cancelRevise);
   }
+
+  document.body.addEventListener('htmx:beforeSwap', function (event) {
+    var target = event.detail && event.detail.target;
+    var xhr = event.detail && event.detail.xhr;
+    if (!target || target.id !== 'sleep-sheet-host' || !xhr) return;
+    if (xhr.status === 400 || xhr.status === 409 || xhr.status === 500) {
+      event.detail.shouldSwap = true;
+      event.detail.isError = false;
+    }
+  });
 
   document.body.addEventListener('htmx:afterSwap', function (event) {
     var target = event.detail && event.detail.target;
@@ -321,7 +365,9 @@
     bindClock();
     var config = event.detail.requestConfig || {};
     var verb = String(config.verb || '').toLowerCase();
-    if (verb && verb !== 'get') refreshActivity();
+    var xhr = event.detail.xhr;
+    var ok = !xhr || (xhr.status >= 200 && xhr.status < 400);
+    if (verb && verb !== 'get' && ok) refreshActivity();
     if (pendingOpen) {
       pendingOpen = false;
       var openDialog = document.getElementById('sleep-dialog');
@@ -340,8 +386,13 @@
   });
 
   document.body.addEventListener('close-sleep', function () {
+    cancelRevise();
     var openDialog = document.getElementById('sleep-dialog');
     if (openDialog && openDialog.close) openDialog.close();
+  });
+
+  document.body.addEventListener('refresh-timeline', function () {
+    refreshTimeline();
   });
 
   document.body.addEventListener('htmx:afterRequest', function (event) {
@@ -350,6 +401,7 @@
     if (!form || !form.getAttribute || form.getAttribute('data-sleep-form') !== 'save') {
       return;
     }
+    cancelRevise();
     var openDialog = document.getElementById('sleep-dialog');
     if (openDialog && openDialog.close) openDialog.close();
   });

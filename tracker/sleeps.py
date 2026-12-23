@@ -41,6 +41,14 @@ def sleep_end(event):
     return parsed
 
 
+def _is_open_sleep_conflict(exc: BaseException) -> bool:
+    cause = getattr(exc, '__cause__', None)
+    name = getattr(getattr(cause, 'diag', None), 'constraint_name', '') or ''
+    if name == 'one_open_sleep_per_baby':
+        return True
+    return 'one_open_sleep_per_baby' in str(exc)
+
+
 def start_sleep(*, actor, baby, occurred_at, idempotency_key: str, now=None):
     key = require_key(idempotency_key)
     occurred_at = ensure_aware(occurred_at, 'occurred_at')
@@ -66,7 +74,9 @@ def start_sleep(*, actor, baby, occurred_at, idempotency_key: str, now=None):
             )
             try:
                 event.save(actor=actor)
-            except ValidationError:
+            except ValidationError as exc:
+                if not _is_open_sleep_conflict(exc):
+                    raise
                 existing = open_sleep(baby)
                 if existing is None:
                     raise
@@ -74,17 +84,20 @@ def start_sleep(*, actor, baby, occurred_at, idempotency_key: str, now=None):
                 return existing, False
             _remember(actor, key, 'start', event)
             return event, False
-    except IntegrityError:
+    except IntegrityError as exc:
         prior = _replay(actor, key, baby)
         if prior is not None:
             return prior, True
-        existing = open_sleep(baby)
-        if existing is not None:
-            return existing, False
+        if _is_open_sleep_conflict(exc):
+            existing = open_sleep(baby)
+            if existing is not None:
+                return existing, False
         raise
 
 
-def stop_sleep(*, actor, baby, idempotency_key: str, expected_version, now=None):
+def stop_sleep(
+    *, actor, baby, idempotency_key: str, expected_version, event_id=None, now=None
+):
     key = require_key(idempotency_key)
     now = now or timezone.now()
     with transaction.atomic():
@@ -95,6 +108,8 @@ def stop_sleep(*, actor, baby, idempotency_key: str, expected_version, now=None)
         event = open_sleep(baby)
         if event is None:
             raise ValidationError('There is no active sleep.')
+        if event_id and str(event.pk) != str(event_id):
+            raise ValidationError('That sleep is no longer running.')
         _check_version(event, expected_version)
         _apply(event, event.occurred_at, now, event.notes)
         event.save(actor=actor, expected_version=event.version)
@@ -163,11 +178,13 @@ def save_sleep(
             _remember(actor, key, 'save', event)
             event.refresh_from_db()
             return event, False
-    except IntegrityError:
+    except IntegrityError as exc:
         prior = _replay(actor, key, baby)
         if prior is not None:
             return prior, True
-        raise ValidationError('A sleep is already running.')
+        if _is_open_sleep_conflict(exc):
+            raise ValidationError('A sleep is already running.') from exc
+        raise
 
 
 def _save_or_conflict(event, *, actor, expected_version=None):
@@ -177,7 +194,7 @@ def _save_or_conflict(event, *, actor, expected_version=None):
         else:
             event.save(actor=actor, expected_version=expected_version)
     except ValidationError as exc:
-        if open_sleep(event.baby) is not None:
+        if _is_open_sleep_conflict(exc):
             raise ValidationError('A sleep is already running.') from exc
         raise
 

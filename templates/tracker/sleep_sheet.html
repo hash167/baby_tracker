@@ -35,7 +35,7 @@
     {% if editable and running %}
       <form method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#sleep-sheet-host" hx-swap="innerHTML" data-idempotent data-sleep-form="stop">
         {% csrf_token %}
-        <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+        <input type="hidden" name="idempotency_key" value="{{ stop_key }}">
         <input type="hidden" name="action" value="stop">
         <input type="hidden" name="version" value="{{ event.version }}">
         <input type="hidden" name="event_id" value="{{ event.pk }}">
@@ -44,7 +44,7 @@
     {% elif editable and not event %}
       <form method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#sleep-sheet-host" hx-swap="innerHTML" data-idempotent data-sleep-form="start">
         {% csrf_token %}
-        <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+        <input type="hidden" name="idempotency_key" value="{{ start_key }}">
         <input type="hidden" name="action" value="start">
         <input type="hidden" name="occurred_at" value="{{ start.local_value }}">
         <button type="submit" class="sleep-pill">Start Timer</button>
@@ -83,7 +83,7 @@
           <button type="button" class="sleep-clear" data-clear-end>Clear</button>
         </p>
         <label class="sleep-notes" for="sleep-notes">Notes
-          <textarea id="sleep-notes" name="notes" maxlength="2000" rows="3">{{ notes }}</textarea>
+          <textarea id="sleep-notes" name="notes" maxlength="2000" rows="3"{% if not editable %} disabled{% endif %}>{{ notes }}</textarea>
         </label>
       </div>
     </form>

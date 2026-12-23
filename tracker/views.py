@@ -915,11 +915,12 @@ def _clock_parts(instant, zone):
     }
 
 
-def _sleep_days(today, extra=None):
+def _sleep_days(today, *extras):
     dates = [today - timedelta(days=offset) for offset in range(14, -1, -1)]
-    if extra is not None and extra not in dates:
-        dates.append(extra)
-        dates.sort()
+    for extra in extras:
+        if extra is not None and extra not in dates:
+            dates.append(extra)
+    dates.sort()
     days = []
     for day in dates:
         label = 'Today' if day == today else f'{day.strftime("%a %b")} {day.day}'
@@ -954,13 +955,30 @@ def _sleep_sheet_context(request, *, event=None, error=''):
         'start_label': when_label(start_at),
         'end_label': when_label(end_at) if end_at else '',
         'notes': event.notes if event is not None else '',
-        'days': _sleep_days(local_now.date(), start_at.astimezone(zone).date()),
+        'days': _sleep_days(
+            local_now.date(),
+            start_at.astimezone(zone).date(),
+            end_at.astimezone(zone).date() if end_at else None,
+        ),
         'hours': [str(hour) for hour in range(1, 13)],
         'minutes': [f'{minute:02d}' for minute in range(60)],
         'ampm': ('AM', 'PM'),
         'act_url': reverse('sleep-act'),
+        'start_key': str(uuid.uuid4()),
+        'stop_key': str(uuid.uuid4()),
         'idempotency_key': str(uuid.uuid4()),
     }
+
+
+def _sleep_error_event(baby, event_id):
+    if not event_id:
+        return None
+    try:
+        return Event.objects.filter(
+            pk=event_id, baby=baby, kind=Event.Kind.SLEEP
+        ).first()
+    except ValidationError, ValueError:
+        return None
 
 
 @require_GET
@@ -992,9 +1010,9 @@ def sleep_act(request):
     if baby is None:
         return HttpResponseForbidden('You cannot do that.')
     action = (request.POST.get('action') or '').strip()
+    event_id = (request.POST.get('event_id') or '').strip() or None
     record_functional_attributes(event_type='sleep', role=request.membership.role)
     try:
-        event_id = (request.POST.get('event_id') or '').strip() or None
         version_raw = (request.POST.get('version') or '').strip()
         expected = int(version_raw) if version_raw else None
         if action == 'start':
@@ -1013,6 +1031,7 @@ def sleep_act(request):
                 baby=baby,
                 idempotency_key=request.POST.get('idempotency_key') or '',
                 expected_version=expected,
+                event_id=event_id,
             )
         elif action in {'save', 'revise'}:
             if event_id:
@@ -1039,7 +1058,9 @@ def sleep_act(request):
             request,
             'tracker/sleep_sheet.html',
             _sleep_sheet_context(
-                request, error='This entry changed. Reload and try again.'
+                request,
+                event=_sleep_error_event(baby, event_id),
+                error='This entry changed. Reload and try again.',
             ),
             status=409,
         )
@@ -1051,7 +1072,11 @@ def sleep_act(request):
         return render(
             request,
             'tracker/sleep_sheet.html',
-            _sleep_sheet_context(request, error=message),
+            _sleep_sheet_context(
+                request,
+                event=_sleep_error_event(baby, event_id),
+                error=message,
+            ),
             status=400,
         )
     except Exception:
@@ -1060,7 +1085,11 @@ def sleep_act(request):
         return render(
             request,
             'tracker/sleep_sheet.html',
-            _sleep_sheet_context(request, error='Not saved'),
+            _sleep_sheet_context(
+                request,
+                event=_sleep_error_event(baby, event_id),
+                error='Not saved',
+            ),
             status=500,
         )
     record_functional_attributes(event_type='sleep', outcome='success')
