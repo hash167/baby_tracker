@@ -2497,11 +2497,7 @@ def _import_preview_context(request, batch, *, error=''):
         'members': members,
         'name_rows': name_rows,
         'error': error,
-        'has_file': bool(batch.stored_name)
-        and (
-            batch.stored_name == 'memory'
-            or ImportFile.objects.filter(batch=batch).exists()
-        ),
+        'has_file': ImportFile.objects.filter(batch=batch).exists(),
         'page': page,
         'page_count': page_count,
         'row_count': row_count,

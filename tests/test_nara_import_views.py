@@ -312,6 +312,7 @@ def test_abandon_leaves_timeline_unchanged(client):
     preview = client.get(f'/import/{batch.pk}/')
     assert preview.status_code == 200
     assert b'abandoned' in preview.content
+    assert b'Download original CSV' not in preview.content
 
 
 def test_upload_accepts_utf8_bom(client):
@@ -345,3 +346,39 @@ def test_preview_ignores_foreign_or_invalid_decisions(client):
     assert response.status_code == 302
     row.refresh_from_db()
     assert row.decision == 'pending'
+
+
+def test_commit_saves_posted_choices_before_importing(client):
+    household, baby, parent = _parent_client(
+        client, username='synth_import_commit_choices'
+    )
+    first = stage_text(
+        actor=parent,
+        household=household,
+        baby=baby,
+        text=FIXTURE.read_text(),
+    )
+    commit_batch(first, actor=parent, skip_errors=True)
+    changed = FIXTURE.read_text().replace('synthetic note', 'synthetic note changed')
+    batch = stage_text(
+        actor=parent,
+        household=household,
+        baby=baby,
+        text=changed,
+        filename='changed.csv',
+    )
+    row = batch.rows.get(source_activity_id='act-diaper-1')
+    assert row.disposition == 'changed'
+    committed = client.post(
+        f'/import/{batch.pk}/commit/',
+        {
+            f'decision-{row.pk}': 'apply',
+            'map-Caregiver One': str(parent.pk),
+        },
+    )
+    assert committed.status_code == 302
+    batch.refresh_from_db()
+    assert batch.status == ImportBatch.Status.COMMITTED
+    assert batch.name_map.get('Caregiver One') == str(parent.pk)
+    diaper = Event.objects.get(source_activity_id='act-diaper-1')
+    assert diaper.notes == 'synthetic note changed'
