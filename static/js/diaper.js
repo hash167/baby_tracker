@@ -135,8 +135,10 @@
   document.body.addEventListener('close-diaper', closeDiaper);
   document.body.addEventListener('refresh-timeline', refreshHistory);
   document.body.addEventListener('htmx:afterRequest', function (event) {
+    var xhr = event.detail && event.detail.xhr;
+    var ok = Boolean(xhr && xhr.status >= 200 && xhr.status < 300);
     var target = event.detail && event.detail.target;
-    if (!event.detail.successful) {
+    if (!ok) {
       if (pendingOpen && ((target && target.id === 'diaper-sheet-host')
           || (event.detail.elt && event.detail.elt.id === 'diaper-dialog'))) {
         pendingOpen = false;

@@ -167,3 +167,21 @@ def test_diaper_sheet_routes_create_edit_and_isolation(client):
     assert opened.status_code == 200
     assert b'edited diaper' in opened.content
     assert b'data-diaper-id="' + str(event.pk).encode() + b'"' in history.content
+
+    no_version = client.post(
+        '/diapers/',
+        {
+            'sheet': '1',
+            'event_id': str(event.pk),
+            'wet': '1',
+            'dirty': '0',
+            'dry': '0',
+            'occurred_at': when,
+            'notes': 'should conflict',
+            'idempotency_key': 'http-diaper-no-version',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert no_version.status_code == 409
+    event.refresh_from_db()
+    assert event.notes == 'edited diaper'

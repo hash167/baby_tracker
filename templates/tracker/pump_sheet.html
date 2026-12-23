@@ -4,6 +4,7 @@
      data-left="{{ left_seconds }}"
      data-right="{{ right_seconds }}"
      data-total="{{ total_seconds }}"
+     data-duration="{{ duration_seconds }}"
      data-running="{{ running }}"
      data-server-now="{{ server_now }}"
      data-zone="{{ zone }}"
@@ -27,7 +28,7 @@
     {% if editable %}
     <form id="pump-mode" method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#pump-sheet-host" hx-swap="innerHTML" data-idempotent hidden>
       {% csrf_token %}
-      <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+      <input type="hidden" name="idempotency_key" value="{{ mode_key }}">
       <input type="hidden" name="action" value="mode">
       <input type="hidden" name="mode" value="{{ mode }}">
       <input type="hidden" name="version" value="{{ event.version|default:'' }}">
@@ -42,7 +43,7 @@
             {% if running == 'left' %}
               <form method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#pump-sheet-host" hx-swap="innerHTML" data-idempotent>
                 {% csrf_token %}
-                <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+                <input type="hidden" name="idempotency_key" value="{{ left_key }}">
                 <input type="hidden" name="action" value="press">
                 <input type="hidden" name="side" value="left">
                 <input type="hidden" name="version" value="{{ event.version|default:'' }}">
@@ -51,7 +52,7 @@
             {% else %}
               <form method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#pump-sheet-host" hx-swap="innerHTML" data-idempotent>
                 {% csrf_token %}
-                <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+                <input type="hidden" name="idempotency_key" value="{{ left_key }}">
                 <input type="hidden" name="action" value="press">
                 <input type="hidden" name="side" value="left">
                 <input type="hidden" name="version" value="{{ event.version|default:'' }}">
@@ -64,7 +65,7 @@
             {% if running == 'right' %}
               <form method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#pump-sheet-host" hx-swap="innerHTML" data-idempotent>
                 {% csrf_token %}
-                <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+                <input type="hidden" name="idempotency_key" value="{{ right_key }}">
                 <input type="hidden" name="action" value="press">
                 <input type="hidden" name="side" value="right">
                 <input type="hidden" name="version" value="{{ event.version|default:'' }}">
@@ -73,7 +74,7 @@
             {% else %}
               <form method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#pump-sheet-host" hx-swap="innerHTML" data-idempotent>
                 {% csrf_token %}
-                <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+                <input type="hidden" name="idempotency_key" value="{{ right_key }}">
                 <input type="hidden" name="action" value="press">
                 <input type="hidden" name="side" value="right">
                 <input type="hidden" name="version" value="{{ event.version|default:'' }}">
@@ -90,7 +91,7 @@
           {% if running == 'total' %}
             <form method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#pump-sheet-host" hx-swap="innerHTML" data-idempotent>
               {% csrf_token %}
-              <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+              <input type="hidden" name="idempotency_key" value="{{ total_key }}">
               <input type="hidden" name="action" value="press">
               <input type="hidden" name="side" value="total">
               <input type="hidden" name="version" value="{{ event.version|default:'' }}">
@@ -99,7 +100,7 @@
           {% else %}
             <form method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#pump-sheet-host" hx-swap="innerHTML" data-idempotent>
               {% csrf_token %}
-              <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+              <input type="hidden" name="idempotency_key" value="{{ total_key }}">
               <input type="hidden" name="action" value="press">
               <input type="hidden" name="side" value="total">
               <input type="hidden" name="version" value="{{ event.version|default:'' }}">

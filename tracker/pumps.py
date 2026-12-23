@@ -216,23 +216,9 @@ def save_pump(
                 _remember(actor, key, 'save', event)
                 event.refresh_from_db()
                 return event, False
-            if session is not None and _archive(session).get('running'):
-                if not event_id or str(session.pk) == str(event_id):
-                    _expect(session, expected_version)
-                    _write_open(
-                        session,
-                        actor,
-                        occurred_at=occurred_at,
-                        mode=mode,
-                        notes=notes,
-                        left_ml=left_amount,
-                        right_ml=right_amount,
-                        total_ml=total_amount,
-                    )
-                    _remember(actor, key, 'save', session)
-                    session.refresh_from_db()
-                    return session, False
-            if session is not None:
+            if session is not None and (
+                not event_id or str(session.pk) == str(event_id)
+            ):
                 _expect(session, expected_version)
                 _write_finished(
                     session,
@@ -407,7 +393,6 @@ def _write_finished(
     if finish or event.feed_state in OPEN:
         _freeze(event, now)
         event.feed_state = Event.FeedState.FINISHED
-        event.feed_ended_at = now if now >= occurred_at else occurred_at
     event.occurred_at = occurred_at
     event.notes = notes
     _apply_amounts(
@@ -419,9 +404,8 @@ def _write_finished(
         total_seconds=total_seconds,
         overridden=total_seconds is not None,
     )
-    if event.feed_ended_at is not None and event.feed_ended_at < occurred_at:
-        seconds = shown_duration(event, now=now)
-        event.feed_ended_at = occurred_at + timedelta(seconds=max(seconds, 0))
+    seconds = max(shown_duration(event, now=now), 0)
+    event.feed_ended_at = occurred_at + timedelta(seconds=seconds)
     event.save(actor=actor, expected_version=event.version)
 
 

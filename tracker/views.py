@@ -983,13 +983,20 @@ def diaper_create(request):
                 raise Http404()
             if not can_edit_event(request.membership, event):
                 return HttpResponseForbidden('You cannot do that.')
+            if expected is None:
+                raise VersionConflict(
+                    model_label=Event._meta.label,
+                    pk=event.pk,
+                    expected_version=-1,
+                    current_version=event.version,
+                )
             event = update_diaper(
                 actor=request.user,
                 event=event,
                 diaper_type=diaper_type,
                 occurred_at=_parse_when(request),
                 notes=request.POST.get('notes') or '',
-                expected_version=expected if expected is not None else event.version,
+                expected_version=expected,
                 texture=request.POST.get('texture') or '',
                 color=request.POST.get('color') or '',
                 blowout=_posted_flag(request, 'blowout'),
@@ -1951,6 +1958,7 @@ def _pump_sheet_context(request, *, event=None, error='', mode=None, overrides=N
         'left_seconds': left,
         'right_seconds': right,
         'total_seconds': total,
+        'duration_seconds': int(seconds),
         'duration_hours': hours,
         'duration_minutes': minutes,
         'left_ml': left_ml,
@@ -1967,6 +1975,10 @@ def _pump_sheet_context(request, *, event=None, error='', mode=None, overrides=N
         'minutes': [f'{minute:02d}' for minute in range(60)],
         'ampm': ('AM', 'PM'),
         'act_url': reverse('pump-act'),
+        'mode_key': str(uuid.uuid4()),
+        'left_key': str(uuid.uuid4()),
+        'right_key': str(uuid.uuid4()),
+        'total_key': str(uuid.uuid4()),
         'idempotency_key': str(uuid.uuid4()),
     }
 
@@ -2019,17 +2031,24 @@ def pump_act(request):
     replay = False
     try:
         version_raw = (request.POST.get('version') or '').strip()
-        expected = int(version_raw) if version_raw else None
+        try:
+            expected = int(version_raw) if version_raw else None
+        except ValueError as exc:
+            raise ValidationError({'version': 'Enter a valid version.'}) from exc
         key = request.POST.get('idempotency_key') or ''
         current = open_pump(baby)
-        if event_id:
-            current = (
+        if action in {'press', 'mode'}:
+            target = current
+        elif event_id:
+            target = (
                 Event.objects.filter(
                     pk=event_id, baby=baby, kind=Event.Kind.PUMP
                 ).first()
                 or current
             )
-        if current is not None and not can_edit_event(request.membership, current):
+        else:
+            target = current
+        if target is not None and not can_edit_event(request.membership, target):
             return HttpResponseForbidden('You cannot do that.')
         if action == 'press':
             event, _replay = press_pump(

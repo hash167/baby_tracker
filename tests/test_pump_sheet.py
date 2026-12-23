@@ -301,3 +301,141 @@ def test_pump_sheet_routes_audit_and_cross_household(client):
     opened = client.get(f'/pumps/sheet/?event={pump.pk}')
     assert opened.status_code == 200
     assert b'http pump' in opened.content
+
+
+def test_pump_review_fixes_finish_duration_auth_keys_and_bad_version(client):
+    import re
+
+    household, baby, admin = make_household(timezone='UTC')
+    parent, _m = add_member(
+        household, Role.PARENT, actor=admin, username='synth_pump_rev_parent'
+    )
+    caregiver, _m = add_member(
+        household, Role.CAREGIVER, actor=admin, username='synth_pump_rev_caregiver'
+    )
+    login(client, parent)
+
+    start = timezone.now() - timedelta(hours=2)
+    running, _r = press_pump(
+        actor=parent,
+        baby=baby,
+        target='left',
+        idempotency_key='rev-run',
+        expected_version=None,
+        now=start,
+    )
+    finished, _r = save_pump(
+        actor=parent,
+        baby=baby,
+        occurred_at=start,
+        mode='sides',
+        notes='finished from running',
+        left_ml='20',
+        right_ml='10',
+        total_ml='',
+        total_seconds=600,
+        idempotency_key='rev-save-running',
+        expected_version=running.version,
+        now=timezone.now(),
+    )
+    assert finished.feed_state == Event.FeedState.FINISHED
+    assert finished.archive['running'] == ''
+    assert finished.archive['duration_seconds'] == 600
+    assert finished.feed_ended_at == start + timedelta(seconds=600)
+
+    # Paused pump saved hours later sets feed_ended_at = occurred_at + duration.
+    p_start = timezone.now() - timedelta(hours=3)
+    p_run, _r = press_pump(
+        actor=parent,
+        baby=baby,
+        target='total',
+        idempotency_key='rev-p-run',
+        expected_version=None,
+        now=p_start,
+    )
+    p_paused, _r = press_pump(
+        actor=parent,
+        baby=baby,
+        target='total',
+        idempotency_key='rev-p-pause',
+        expected_version=p_run.version,
+        now=p_start + timedelta(minutes=10),
+    )
+    p_saved, _r = save_pump(
+        actor=parent,
+        baby=baby,
+        occurred_at=p_start,
+        mode='total',
+        notes='',
+        left_ml='',
+        right_ml='',
+        total_ml='30',
+        total_seconds=None,
+        idempotency_key='rev-p-save',
+        expected_version=p_paused.version,
+        now=timezone.now(),
+    )
+    assert p_saved.feed_ended_at == p_start + timedelta(minutes=10)
+
+    # Sheet exposes data-duration and distinct idempotency keys across forms.
+    sheet_html = client.get(f'/pumps/sheet/?event={finished.pk}').content.decode()
+    assert 'data-duration="600"' in sheet_html
+    idle_html = client.get('/pumps/sheet/').content.decode()
+    keys = re.findall(r'name="idempotency_key" value="([^"]+)"', idle_html)
+    assert len(keys) == 5 and len(set(keys)) == 5
+
+    # Invalid version string returns friendly 400 (no int() literal leak).
+    bad_ver = client.post(
+        '/pumps/',
+        {
+            'action': 'save',
+            'mode': 'total',
+            'version': 'abc',
+            'occurred_at': start.strftime('%Y-%m-%dT%H:%M'),
+            'idempotency_key': 'rev-bad-ver',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert bad_ver.status_code == 400
+    assert b'Enter a valid version.' in bad_ver.content
+    assert b'invalid literal' not in bad_ver.content
+
+    # press/mode must check can_edit_event against open_pump, not spoofed event_id.
+    own_saved, _r = save_pump(
+        actor=caregiver,
+        baby=baby,
+        occurred_at=timezone.now() - timedelta(hours=4),
+        mode='total',
+        notes='caregiver own',
+        left_ml='',
+        right_ml='',
+        total_ml='15',
+        total_seconds=120,
+        idempotency_key='rev-cg-own',
+    )
+    other_run, _r = press_pump(
+        actor=parent,
+        baby=baby,
+        target='left',
+        idempotency_key='rev-parent-open',
+        expected_version=None,
+        now=timezone.now() - timedelta(minutes=5),
+    )
+    client.logout()
+    login(client, caregiver)
+    for act in ('press', 'mode'):
+        denied = client.post(
+            '/pumps/',
+            {
+                'action': act,
+                'side': 'right',
+                'mode': 'total',
+                'event_id': str(own_saved.pk),
+                'version': other_run.version,
+                'idempotency_key': f'rev-spoof-{act}',
+            },
+            HTTP_HX_REQUEST='true',
+        )
+        assert denied.status_code == 403
+    other_run.refresh_from_db()
+    assert other_run.archive['running'] == 'left'

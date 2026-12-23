@@ -70,7 +70,11 @@
     if (running === 'right') right += extra;
     if (running === 'total') total += extra;
     var mode = node.getAttribute('data-mode') || 'sides';
-    var shown = mode === 'total' ? total : left + right;
+    var overridden = node.getAttribute('data-duration');
+    var shown = !running && overridden !== null && overridden !== ''
+      ? Number(overridden)
+      : (mode === 'total' ? total : left + right);
+    if (Number.isNaN(shown) || shown < 0) shown = 0;
     var parts = clock(shown);
     var hours = node.querySelector('#pump-hours');
     var minutes = node.querySelector('#pump-minutes');
@@ -287,8 +291,10 @@
   document.body.addEventListener('close-pump', closePump);
   document.body.addEventListener('refresh-timeline', refreshHistory);
   document.body.addEventListener('htmx:afterRequest', function (event) {
+    var xhr = event.detail && event.detail.xhr;
+    var ok = Boolean(xhr && xhr.status >= 200 && xhr.status < 300);
     var target = event.detail && event.detail.target;
-    if (!event.detail.successful) {
+    if (!ok) {
       if (pendingOpen && ((target && target.id === 'pump-sheet-host')
           || (event.detail.elt && event.detail.elt.id === 'pump-dialog'))) {
         pendingOpen = false;
