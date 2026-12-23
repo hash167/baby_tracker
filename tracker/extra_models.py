@@ -214,10 +214,29 @@ class FeedingSegment(models.Model):
         return f'FeedingSegment {self.pk}'
 
 
+class ImportBatchStatus(models.TextChoices):
+    STAGED = 'staged', 'staged'
+    COMMITTED = 'committed', 'committed'
+    ROLLED_BACK = 'rolled_back', 'rolled_back'
+    ABANDONED = 'abandoned', 'abandoned'
+
+
+class ImportRowClassification(models.TextChoices):
+    OK = 'ok', 'ok'
+    WARNING = 'warning', 'warning'
+    ERROR = 'error', 'error'
+
+
+class ImportLinkAction(models.TextChoices):
+    CREATED = 'created', 'created'
+    UPDATED = 'updated', 'updated'
+    RESTORED = 'restored', 'restored'
+
+
 class RequestKey(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     actor = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='request_keys'
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='request_keys'
     )
     scope = models.CharField(max_length=32)
     key = models.CharField(max_length=80)
@@ -226,7 +245,7 @@ class RequestKey(models.Model):
         Event,
         null=True,
         blank=True,
-        on_delete=models.PROTECT,
+        on_delete=models.SET_NULL,
         related_name='request_keys',
     )
     created_at = models.DateTimeField(default=dj_timezone.now)
@@ -240,12 +259,10 @@ class RequestKey(models.Model):
 
 
 class ImportBatch(AuditableModel):
-    class Status(models.TextChoices):
-        STAGED = 'staged', 'staged'
-        COMMITTED = 'committed', 'committed'
-        ROLLED_BACK = 'rolled_back', 'rolled_back'
-        ABANDONED = 'abandoned', 'abandoned'
+    Status = ImportBatchStatus
 
+    # Match BabyProfile/Event: households and babies are soft-deleted, so
+    # PROTECT prevents accidental ORM hard-delete while retaining history.
     household = models.ForeignKey(
         Household, on_delete=models.PROTECT, related_name='import_batches'
     )
@@ -265,6 +282,74 @@ class ImportBatch(AuditableModel):
 
     class Meta:
         ordering = ['-created_at']
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(status__in=list(ImportBatchStatus.values)),
+                name='import_batch_status_valid',
+            ),
+        ]
+
+    def _prepare_for_write(self):
+        if not self.baby_id:
+            return
+        from tracker.models import BabyProfile
+
+        baby_household_id = (
+            BabyProfile.all_objects.filter(pk=self.baby_id)
+            .values_list('household_id', flat=True)
+            .first()
+        )
+        if baby_household_id is None:
+            raise ValidationError({'baby': 'Baby does not exist.'})
+        if self.household_id is None:
+            self.household_id = baby_household_id
+
+    def clean(self):
+        super().clean()
+        if not self.baby_id:
+            return
+        from tracker.models import BabyProfile
+
+        baby = (
+            BabyProfile.all_objects.filter(pk=self.baby_id)
+            .values('household_id', 'deleted_at')
+            .first()
+        )
+        if baby is None:
+            raise ValidationError({'baby': 'Baby does not exist.'})
+        if not self._state.adding:
+            stored = (
+                ImportBatch.all_objects.filter(pk=self.pk)
+                .values('household_id', 'baby_id')
+                .first()
+            )
+            if stored is not None:
+                if self.household_id is not None and str(self.household_id) != str(
+                    stored['household_id']
+                ):
+                    raise ValidationError(
+                        {
+                            'household': (
+                                'Household cannot be changed after the batch '
+                                'is created.'
+                            )
+                        }
+                    )
+                if str(self.baby_id) != str(stored['baby_id']):
+                    raise ValidationError(
+                        {'baby': 'Baby cannot be changed after the batch is created.'}
+                    )
+        if self.household_id is not None and str(self.household_id) != str(
+            baby['household_id']
+        ):
+            raise ValidationError({'baby': 'Baby belongs to a different household.'})
+        if self._state.adding:
+            if baby['deleted_at'] is not None:
+                raise ValidationError({'baby': 'Baby is deleted.'})
+            if Household.all_objects.filter(
+                pk=baby['household_id'], deleted_at__isnull=False
+            ).exists():
+                raise ValidationError({'household': 'Household is deleted.'})
 
 
 class ImportFile(models.Model):
@@ -275,10 +360,7 @@ class ImportFile(models.Model):
 
 
 class ImportRow(models.Model):
-    class Classification(models.TextChoices):
-        OK = 'ok', 'ok'
-        WARNING = 'warning', 'warning'
-        ERROR = 'error', 'error'
+    Classification = ImportRowClassification
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     batch = models.ForeignKey(
@@ -298,7 +380,7 @@ class ImportRow(models.Model):
         Event,
         null=True,
         blank=True,
-        on_delete=models.PROTECT,
+        on_delete=models.SET_NULL,
         related_name='import_rows',
     )
 
@@ -308,21 +390,28 @@ class ImportRow(models.Model):
             models.UniqueConstraint(
                 fields=['batch', 'row_number'], name='import_row_number_once'
             ),
+            models.CheckConstraint(
+                condition=models.Q(
+                    classification__in=list(ImportRowClassification.values)
+                ),
+                name='import_row_classification_valid',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(row_number__gte=1),
+                name='import_row_number_gte_1',
+            ),
         ]
 
 
 class ImportLink(models.Model):
-    class Action(models.TextChoices):
-        CREATED = 'created', 'created'
-        UPDATED = 'updated', 'updated'
-        RESTORED = 'restored', 'restored'
+    Action = ImportLinkAction
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     batch = models.ForeignKey(
         ImportBatch, on_delete=models.CASCADE, related_name='links'
     )
     event = models.ForeignKey(
-        Event, on_delete=models.PROTECT, related_name='import_links'
+        Event, on_delete=models.CASCADE, related_name='import_links'
     )
     action = models.CharField(max_length=16, choices=Action.choices)
     preimage = models.JSONField(default=dict, blank=True)
@@ -332,4 +421,12 @@ class ImportLink(models.Model):
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=['batch', 'event'], name='import_link_once'),
+            models.CheckConstraint(
+                condition=models.Q(action__in=list(ImportLinkAction.values)),
+                name='import_link_action_valid',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(imported_version__gte=1),
+                name='import_link_version_gte_1',
+            ),
         ]
