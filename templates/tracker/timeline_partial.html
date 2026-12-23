@@ -1,6 +1,8 @@
 {% load care %}
+{% if not range_mode %}
 <p>Since last diaper: {{ since_diaper|ago }}</p>
 <p>Diapers this day: Wet {{ diaper_counts.wet }}, Dirty {{ diaper_counts.dirty }}, Wet + dirty {{ diaper_counts.both }}, Dry {{ diaper_counts.dry }}.</p>
+{% endif %}
 {% regroup events by occurred_at|local_day as day_groups %}
 {% for group in day_groups %}
   <h3 class="day-header">{{ group.grouper|day_heading }}</h3>
@@ -50,5 +52,5 @@
     {% endfor %}
   </ul>
 {% empty %}
-  <p>Nothing recorded for this day.</p>
+  <p>{% if range_mode %}Nothing recorded for this range.{% else %}Nothing recorded for this day.{% endif %}</p>
 {% endfor %}

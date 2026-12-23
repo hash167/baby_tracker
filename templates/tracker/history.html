@@ -7,7 +7,12 @@
 <section id="history-tab" class="tab-panel card" data-tab="history"
          data-marker="{{ marker }}"
          data-marker-url="{% url 'timeline-marker' %}"
-         data-partial-url="{% url 'timeline-partial' %}?day={{ day|date:'Y-m-d' }}">
+         {% if range_mode %}
+         data-kind="{{ kind }}"
+         data-partial-url="{% url 'timeline-partial' %}?range={{ range_key }}{% if kind %}&amp;kind={{ kind }}{% endif %}"
+         {% else %}
+         data-partial-url="{% url 'timeline-partial' %}?day={{ day|date:'Y-m-d' }}"
+         {% endif %}>
   <h1>History</h1>
   {% if baby %}<p class="muted">{{ baby.name }}</p>{% endif %}
 
@@ -17,6 +22,7 @@
     <button type="button" data-open-sleep>Sleep</button>
     <button type="button" data-open-pump>Pump</button>
     <button type="button" data-open-diaper>Diaper</button>
+    <a href="{% url 'trends' %}">Trends</a>
   </p>
   <h2>Diaper</h2>
   {% if save_error %}<p class="error" role="alert">{{ save_error }}</p>{% endif %}
@@ -39,11 +45,18 @@
     <button type="submit">Log diaper</button>
   </form>
   {% endif %}
+
+  {% if range_mode %}
+    <div id="range-panel">
+      {% include "tracker/range_panel.html" %}
+    </div>
+  {% else %}
   <div class="row spread day-nav">
     <a href="{% url 'timeline-day' previous_day|date:'Y-m-d' %}">Previous day</a>
     <h2>{{ day|date:"l, N j, Y" }}</h2>
     <a href="{% url 'timeline-day' next_day|date:'Y-m-d' %}">Next day</a>
   </div>
   <div id="timeline">{% include "tracker/timeline_partial.html" %}</div>
+  {% endif %}
 </section>
 {% endblock %}

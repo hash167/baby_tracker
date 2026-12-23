@@ -141,13 +141,24 @@ from tracker.sleeps import (
     stop_sleep,
 )
 from tracker.summary import (
+    HISTORY_PAGE_SIZE,
+    KIND_CHOICES,
+    PAGED_RANGES,
+    RANGE_LABELS,
+    RANGE_LINKS,
     change_marker,
     diaper_counts,
+    empty_history_summary,
+    events_in_range,
     events_on_day,
+    history_kinds,
     latest_diaper,
+    slice_history,
+    summarize_history,
     time_since,
 )
 from tracker.templatetags.care import when_label
+from tracker.trends import TREND_LENGTHS, build_trends, empty_trends, trend_length
 
 
 def _login_url(request, *, next_url: str | None = None) -> str:
@@ -252,25 +263,35 @@ def history(request, day=None):
     # The tab shell stays public, matching Activity. Household rows need a login.
     if request.membership is None:
         today = timezone.localdate()
-        return render(
-            request,
-            'tracker/history.html',
+        context = _empty_range_context()
+        context.update(
             {
                 'active_tab': 'history',
                 'baby': None,
                 'day': today,
                 'previous_day': today - timedelta(days=1),
                 'next_day': today + timedelta(days=1),
-                'events': [],
                 'diaper_counts': {
                     choice: 0 for choice, _label in Event.DiaperType.choices
                 },
                 'since_diaper': None,
                 'marker': '0',
                 'idempotency_key': '',
-            },
+            }
         )
-    return timeline(request, day=day)
+        return render(request, 'tracker/history.html', context)
+    if day is not None:
+        return timeline(request, day=day)
+    denied = _require(request)
+    if denied:
+        return denied
+    if not can_view(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    return render(
+        request,
+        'tracker/history.html',
+        _range_context(request, _range_key(request)),
+    )
 
 
 def healthz(request):
@@ -862,11 +883,88 @@ def _etag_matches(header: str | None, etag: str) -> bool:
     return False
 
 
+def _range_key(request) -> str:
+    key = request.GET.get('range') or '24h'
+    if key not in RANGE_LABELS:
+        return '24h'
+    return key
+
+
+def _history_kind(request) -> str:
+    raw = (request.GET.get('kind') or '').strip().lower()
+    if history_kinds(raw) is None:
+        return ''
+    return raw
+
+
+def _before_pk(request):
+    raw = (request.GET.get('before') or '').strip()
+    if not raw:
+        return None
+    try:
+        return uuid.UUID(raw)
+    except ValueError:
+        return None
+
+
+def _empty_range_context() -> dict:
+    return {
+        'range_mode': True,
+        'range_key': '24h',
+        'kind': '',
+        'kind_choices': KIND_CHOICES,
+        'next_before': None,
+        'more_rows': False,
+        'range_label': RANGE_LABELS['24h'],
+        'range_choices': RANGE_LINKS,
+        'events': [],
+        'summary': empty_history_summary(),
+    }
+
+
+def _range_context(request, key):
+    baby = _baby(request)
+    now = timezone.now()
+    kind = _history_kind(request)
+    rows = (
+        events_in_range(baby, key, now=now, kinds=history_kinds(kind))
+        if baby
+        else Event.objects.none()
+    )
+    limit = HISTORY_PAGE_SIZE if key in PAGED_RANGES else None
+    events, next_before = slice_history(
+        rows, before_pk=_before_pk(request), limit=limit
+    )
+    more_rows = request.GET.get('more') == '1'
+    summary = empty_history_summary() if more_rows else summarize_history(rows)
+    last_diaper = latest_diaper(baby) if baby else None
+    return {
+        'active_tab': 'history',
+        'range_mode': True,
+        'range_key': key,
+        'kind': kind,
+        'kind_choices': KIND_CHOICES,
+        'next_before': next_before,
+        'more_rows': more_rows,
+        'range_label': RANGE_LABELS[key],
+        'range_choices': RANGE_LINKS,
+        'baby': baby,
+        'events': events,
+        'summary': summary,
+        'since_diaper': time_since(last_diaper.occurred_at, now=now)
+        if last_diaper
+        else None,
+        'marker': change_marker(baby) if baby else '0',
+        'idempotency_key': str(uuid.uuid4()),
+    }
+
+
 def _timeline_partial_context(request, day):
     baby = _baby(request)
     events = list(events_on_day(baby, day)) if baby is not None else []
     last_diaper = latest_diaper(baby) if baby else None
     return {
+        'range_mode': False,
         'baby': baby,
         'day': day,
         'events': events,
@@ -888,6 +986,18 @@ def _timeline_context(request, day):
     }
 
 
+def _trends_context(request):
+    days = trend_length(request.GET.get('days'))
+    baby = _baby(request)
+    if baby is None:
+        report = empty_trends(request.household, days)
+    else:
+        report = build_trends(baby, days)
+    report['lengths'] = TREND_LENGTHS
+    report['active_tab'] = 'trends'
+    return report
+
+
 def _save_error(request, message, status):
     if request.headers.get('HX-Request'):
         response = render(
@@ -898,7 +1008,7 @@ def _save_error(request, message, status):
         )
         response['X-Swap-Error'] = '1'
         return response
-    context = _timeline_context(request, _day_from(request))
+    context = _range_context(request, _range_key(request))
     context['save_error'] = message
     return render(request, 'tracker/history.html', context, status=status)
 
@@ -910,6 +1020,12 @@ def timeline(request, day=None):
         return denied
     if not can_view(request.membership):
         return HttpResponseForbidden('You cannot do that.')
+    if day is None:
+        return render(
+            request,
+            'tracker/history.html',
+            _range_context(request, _range_key(request)),
+        )
     return render(
         request,
         'tracker/history.html',
@@ -924,12 +1040,38 @@ def timeline_partial(request):
         return denied
     if not can_view(request.membership):
         return HttpResponseForbidden('You cannot do that.')
-    day = _day_from(request, request.GET.get('day'))
+    day_text = request.GET.get('day')
+    if not day_text:
+        context = _range_context(request, _range_key(request))
+        if request.GET.get('more') == '1':
+            return render(request, 'tracker/history_more.html', context)
+        return render(request, 'tracker/range_panel.html', context)
+    day = _day_from(request, day_text)
     return render(
         request,
         'tracker/timeline_partial.html',
         _timeline_partial_context(request, day),
     )
+
+
+@require_safe
+def trends(request):
+    denied = _require(request)
+    if denied:
+        return denied
+    if not can_view(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    return render(request, 'tracker/trends.html', _trends_context(request))
+
+
+@require_safe
+def trends_partial(request):
+    denied = _require(request)
+    if denied:
+        return denied
+    if not can_view(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    return render(request, 'tracker/trends_panel.html', _trends_context(request))
 
 
 @require_safe
