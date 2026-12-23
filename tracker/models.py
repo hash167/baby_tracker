@@ -696,6 +696,13 @@ class Event(AuditableModel):
         on_delete=set_null_actor,
         related_name='+',
     )
+    import_batch = models.ForeignKey(
+        'tracker.ImportBatch',
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name='events',
+    )
     import_fingerprint = models.CharField(max_length=64, blank=True, default='')
     photo_names = models.JSONField(default=list, blank=True)
     archive = models.JSONField(null=True, blank=True)

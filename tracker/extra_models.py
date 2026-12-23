@@ -212,3 +212,124 @@ class FeedingSegment(models.Model):
 
     def __str__(self):
         return f'FeedingSegment {self.pk}'
+
+
+class RequestKey(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='request_keys'
+    )
+    scope = models.CharField(max_length=32)
+    key = models.CharField(max_length=80)
+    action = models.CharField(max_length=32, blank=True, default='')
+    event = models.ForeignKey(
+        Event,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name='request_keys',
+    )
+    created_at = models.DateTimeField(default=dj_timezone.now)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['actor', 'scope', 'key'], name='request_key_once'
+            ),
+        ]
+
+
+class ImportBatch(AuditableModel):
+    class Status(models.TextChoices):
+        STAGED = 'staged', 'staged'
+        COMMITTED = 'committed', 'committed'
+        ROLLED_BACK = 'rolled_back', 'rolled_back'
+        ABANDONED = 'abandoned', 'abandoned'
+
+    household = models.ForeignKey(
+        Household, on_delete=models.PROTECT, related_name='import_batches'
+    )
+    baby = models.ForeignKey(
+        'tracker.BabyProfile', on_delete=models.PROTECT, related_name='import_batches'
+    )
+    status = models.CharField(
+        max_length=16, choices=Status.choices, default=Status.STAGED
+    )
+    original_name = models.CharField(max_length=255, blank=True, default='')
+    stored_name = models.CharField(max_length=255, blank=True, default='')
+    purge_after = models.DateTimeField(null=True, blank=True)
+    purged_at = models.DateTimeField(null=True, blank=True)
+    profile = models.JSONField(null=True, blank=True)
+    name_map = models.JSONField(default=dict, blank=True)
+    summary = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+
+class ImportFile(models.Model):
+    batch = models.OneToOneField(
+        ImportBatch, on_delete=models.CASCADE, related_name='upload'
+    )
+    content = models.BinaryField()
+
+
+class ImportRow(models.Model):
+    class Classification(models.TextChoices):
+        OK = 'ok', 'ok'
+        WARNING = 'warning', 'warning'
+        ERROR = 'error', 'error'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    batch = models.ForeignKey(
+        ImportBatch, on_delete=models.CASCADE, related_name='rows'
+    )
+    row_number = models.PositiveIntegerField()
+    record_type = models.CharField(max_length=64, blank=True, default='')
+    source_activity_id = models.CharField(max_length=128, blank=True, default='')
+    classification = models.CharField(max_length=16, choices=Classification.choices)
+    disposition = models.CharField(max_length=32, blank=True, default='')
+    decision = models.CharField(max_length=16, blank=True, default='pending')
+    warnings = models.JSONField(default=list, blank=True)
+    mapped = models.JSONField(default=dict, blank=True)
+    raw = models.JSONField(default=dict, blank=True)
+    fingerprint = models.CharField(max_length=64, blank=True, default='')
+    event = models.ForeignKey(
+        Event,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name='import_rows',
+    )
+
+    class Meta:
+        ordering = ['row_number']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['batch', 'row_number'], name='import_row_number_once'
+            ),
+        ]
+
+
+class ImportLink(models.Model):
+    class Action(models.TextChoices):
+        CREATED = 'created', 'created'
+        UPDATED = 'updated', 'updated'
+        RESTORED = 'restored', 'restored'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    batch = models.ForeignKey(
+        ImportBatch, on_delete=models.CASCADE, related_name='links'
+    )
+    event = models.ForeignKey(
+        Event, on_delete=models.PROTECT, related_name='import_links'
+    )
+    action = models.CharField(max_length=16, choices=Action.choices)
+    preimage = models.JSONField(default=dict, blank=True)
+    imported_version = models.PositiveIntegerField()
+    rollback_choice = models.CharField(max_length=16, blank=True, default='')
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['batch', 'event'], name='import_link_once'),
+        ]
