@@ -1357,6 +1357,9 @@ def _feed_sheet_context(
                 ),
             ),
         ),
+        'volume': overrides.get(
+            'volume', '' if volume.get('amount') is None else volume.get('amount')
+        ),
         'unit': overrides.get('unit', volume.get('unit') or 'ml'),
         'foods': overrides.get('foods', archive.get('foods') or ''),
         'reaction': overrides.get('reaction', archive.get('reaction') or ''),
@@ -1416,7 +1419,7 @@ def feed_sheet(request):
             'bottle': Event.Kind.BOTTLE,
             'solids': Event.Kind.SOLIDS,
         }.get(kind)
-        if expected is not None and event.kind != expected:
+        if expected is None or event.kind != expected:
             raise Http404()
     return render(
         request,

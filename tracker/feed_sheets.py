@@ -387,21 +387,35 @@ def save_bottle_sheet(
     now=None,
 ):
     if event_id:
-        event = _kind(baby, event_id, Event.Kind.BOTTLE)
-        update_bottle(
-            actor=actor,
-            event=event,
-            expected_version=expected_version
-            if expected_version is not None
-            else event.version,
-            bottle_type=bottle_type,
-            volume=volume,
-            unit=unit,
-            occurred_at=occurred_at,
-            notes=notes,
-            now=now,
-        )
-        return event, False
+        key = require_key(idempotency_key)
+        try:
+            with transaction.atomic():
+                _lock_baby(baby)
+                prior = _replay(actor, 'bottle', key, baby)
+                if prior is not None:
+                    return prior, True
+                event = _kind(baby, event_id, Event.Kind.BOTTLE)
+                update_bottle(
+                    actor=actor,
+                    event=event,
+                    expected_version=expected_version
+                    if expected_version is not None
+                    else event.version,
+                    bottle_type=bottle_type,
+                    volume=volume,
+                    unit=unit,
+                    occurred_at=occurred_at,
+                    notes=notes,
+                    now=now,
+                )
+                _remember(actor, 'bottle', key, 'save', event)
+                event.refresh_from_db()
+                return event, False
+        except IntegrityError:
+            prior = _replay(actor, 'bottle', key, baby)
+            if prior is None:
+                raise
+            return prior, True
     return create_bottle(
         actor=actor,
         baby=baby,
@@ -452,22 +466,31 @@ def save_solids(
     if prior is not None:
         return _replay_sheet(prior, baby), True
     if event_id:
-        event = _kind(baby, event_id, Event.Kind.SOLIDS)
-        previous = event.archive if isinstance(event.archive, dict) else {}
-        archive = {**previous, **archive}
-        event.occurred_at = occurred_at
-        event.notes = notes
-        event.archive = archive
-        event.save(
-            actor=actor,
-            expected_version=expected_version
-            if expected_version is not None
-            else event.version,
-        )
-        RequestKey.objects.create(
-            actor=actor, scope='solids', key=key, action='save', event=event
-        )
-        return event, False
+        try:
+            with transaction.atomic():
+                _lock_baby(baby)
+                prior = _replay(actor, 'solids', key, baby)
+                if prior is not None:
+                    return prior, True
+                event = _kind(baby, event_id, Event.Kind.SOLIDS)
+                previous = event.archive if isinstance(event.archive, dict) else {}
+                event.occurred_at = occurred_at
+                event.notes = notes
+                event.archive = {**previous, **archive}
+                event.save(
+                    actor=actor,
+                    expected_version=expected_version
+                    if expected_version is not None
+                    else event.version,
+                )
+                _remember(actor, 'solids', key, 'save', event)
+                event.refresh_from_db()
+                return event, False
+        except IntegrityError:
+            prior = _replay(actor, 'solids', key, baby)
+            if prior is None:
+                raise
+            return prior, True
     try:
         with transaction.atomic():
             event = Event(
