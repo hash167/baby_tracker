@@ -1357,12 +1357,23 @@ def _feed_sheet_context(
                 (
                     archive.get('amount') or ''
                     if kind == 'solids'
-                    else ('' if volume.get('amount') is None else volume.get('amount'))
+                    else (
+                        volume.get('amount')
+                        if volume.get('amount') is not None
+                        else (
+                            ''
+                            if archive.get('volume_ml') is None
+                            else archive.get('volume_ml')
+                        )
+                    )
                 ),
             ),
         ),
         'volume': overrides.get(
-            'volume', '' if volume.get('amount') is None else volume.get('amount')
+            'volume',
+            volume.get('amount')
+            if volume.get('amount') is not None
+            else ('' if archive.get('volume_ml') is None else archive.get('volume_ml')),
         ),
         'unit': overrides.get('unit', volume.get('unit') or 'ml'),
         'foods': overrides.get('foods', archive.get('foods') or ''),
