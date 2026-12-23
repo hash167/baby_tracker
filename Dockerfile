@@ -40,4 +40,6 @@ RUN uv sync --frozen --no-dev \
 EXPOSE 8000
 
 ENTRYPOINT ["/app/docker/entrypoint.sh"]
-CMD ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000", "--workers", "1", "--no-control-socket"]
+# Two workers. The 120s timeout covers a bulk import commit; the default 30s
+# does not.
+CMD ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000", "--workers", "2", "--timeout", "120", "--no-control-socket"]

@@ -13,7 +13,13 @@ test('app loads on the Activity tab and switches cleanly to History', async ({ p
   const nav = page.getByRole('navigation', { name: 'Primary' });
   const activityTab = nav.getByRole('link', { name: 'Activity' });
   const historyTab = nav.getByRole('link', { name: 'History' });
+  const trendsTab = nav.getByRole('link', { name: 'Trends' });
+  const accountTab = nav.getByRole('link', { name: 'Account' });
 
+  await expect(activityTab).toBeVisible();
+  await expect(historyTab).toBeVisible();
+  await expect(trendsTab).toBeVisible();
+  await expect(accountTab).toBeVisible();
   await expect(activityTab).toHaveAttribute('aria-current', 'page');
   await expect(historyTab).not.toHaveAttribute('aria-current', 'page');
 
@@ -30,4 +36,15 @@ test('app loads on the Activity tab and switches cleanly to History', async ({ p
   await expect(page.locator('#activity-tab')).toBeVisible();
   await expect(activityTab).toHaveAttribute('aria-current', 'page');
   await expect(historyTab).not.toHaveAttribute('aria-current', 'page');
+});
+
+test('manifest starts on Activity and the service worker is served', async ({ request }) => {
+  const manifest = await request.get('/manifest.webmanifest');
+  expect(manifest.ok()).toBeTruthy();
+  expect((await manifest.json()).start_url).toBe('/');
+
+  const worker = await request.get('/sw.js');
+  expect(worker.ok()).toBeTruthy();
+  expect(worker.headers()['service-worker-allowed']).toBe('/');
+  expect(await worker.text()).toContain('/static/');
 });
