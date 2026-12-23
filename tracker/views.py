@@ -1400,8 +1400,8 @@ def feed_act(request):
             ),
             status=400,
         )
-    except Exception:
-        log_timer_failure()
+    except Exception as exc:
+        log_timer_failure(exc)
         record_functional_attributes(event_type='feed', outcome='save_failed')
         return render(
             request,
@@ -1432,6 +1432,8 @@ def feed_act(request):
         response['HX-Reswap'] = 'innerHTML'
         response['HX-Trigger'] = '{"refresh-timeline": true, "close-feed": true}'
         return response
+    if not request.headers.get('HX-Request'):
+        return redirect('history')
     return render(
         request,
         'tracker/feed_breast.html',

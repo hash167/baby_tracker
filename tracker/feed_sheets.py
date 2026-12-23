@@ -193,12 +193,19 @@ def _update_existing_breast(
                 )
             left, right = _typed_or_stored(event, left_seconds, right_seconds, typed)
             left, right = _manual_durations(left, right)
-            event.left_seconds = left
-            event.right_seconds = right
-            event.totals_overridden = True
+            start_changed = occurred_at.replace(
+                second=0, microsecond=0
+            ) != event.occurred_at.replace(second=0, microsecond=0)
             event.notes = notes
-            event.occurred_at = occurred_at
-            event.feed_ended_at = occurred_at + timedelta(seconds=left + right)
+            if typed or start_changed or event.feed_ended_at is None:
+                event.left_seconds = left
+                event.right_seconds = right
+                event.totals_overridden = True
+                if start_changed:
+                    event.occurred_at = occurred_at
+                event.feed_ended_at = event.occurred_at + timedelta(
+                    seconds=left + right
+                )
             event.save(actor=actor, expected_version=event.version)
             _remember(actor, 'feed', key, 'save', event)
             event.refresh_from_db()
@@ -260,9 +267,11 @@ def _finish_open_breast(
                     else:
                         left = 1
                 overridden = False
-                first_segment = session.segments.order_by('started_at').first()
-                if first_segment is not None:
-                    session.occurred_at = first_segment.started_at
+                start_changed = occurred_at.replace(
+                    second=0, microsecond=0
+                ) != session.occurred_at.replace(second=0, microsecond=0)
+                if start_changed:
+                    session.occurred_at = occurred_at
                 last_segment = (
                     session.segments.filter(ended_at__isnull=False)
                     .order_by('-ended_at')

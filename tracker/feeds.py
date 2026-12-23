@@ -12,6 +12,7 @@ its own `save()` still runs `full_clean()` and the PR #62 check constraints.
 from __future__ import annotations
 
 import logging
+import traceback
 from datetime import timedelta
 
 from django.core.exceptions import ValidationError
@@ -243,8 +244,15 @@ def update_feed_totals(
     return event
 
 
-def log_timer_failure() -> None:
-    logger.warning('timer save failed')
+def log_timer_failure(exc: BaseException | None = None) -> None:
+    if exc is not None:
+        frames = '\n'.join(
+            f'  {frame.filename}:{frame.lineno} in {frame.name}'
+            for frame in traceback.extract_tb(exc.__traceback__)
+        )
+        logger.error('timer save failed (%s)\n%s', type(exc).__name__, frames)
+    else:
+        logger.warning('timer save failed')
 
 
 def _start(*, actor, baby, side, key, now):

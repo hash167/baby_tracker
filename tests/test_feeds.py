@@ -470,3 +470,60 @@ def test_feed_atomicity_concurrency_running_edit_error_echo_and_bounds(client):
     assert gap_done.occurred_at == gap_start
     assert gap_done.feed_ended_at == finish_now
     assert gap_done.left_seconds == 120 and gap_done.right_seconds == 0
+
+    # Notes-only edit on a finished timer feed keeps occurred_at and pause-gap end time.
+    notes_only, _r = save_breast(
+        actor=parent,
+        baby=baby,
+        occurred_at=gap_start.replace(second=0, microsecond=0),
+        left_seconds=None,
+        right_seconds=None,
+        notes='only notes changed',
+        idempotency_key='notes-only-gap',
+        event_id=gap_done.pk,
+        expected_version=gap_done.version,
+        now=finish_now,
+    )
+    assert notes_only.occurred_at == gap_start
+    assert notes_only.feed_ended_at == finish_now
+    assert notes_only.notes == 'only notes changed'
+    assert notes_only.totals_overridden is False
+
+    # User-picked start time on untyped finish is honored.
+    pick_start = dj_timezone.now() - timedelta(minutes=25)
+    p_act, _r = press_side(
+        actor=parent,
+        baby=baby,
+        side='left',
+        idempotency_key='pick-start',
+        expected_version=None,
+        now=pick_start,
+    )
+    p_pause, _r = press_side(
+        actor=parent,
+        baby=baby,
+        side='left',
+        idempotency_key='pick-pause',
+        expected_version=p_act.version,
+        now=pick_start + timedelta(minutes=2),
+    )
+    picked_when = (pick_start - timedelta(minutes=5)).replace(second=0, microsecond=0)
+    picked_done, _r = save_breast(
+        actor=parent,
+        baby=baby,
+        occurred_at=picked_when,
+        left_seconds=None,
+        right_seconds=None,
+        notes='picked start',
+        idempotency_key='pick-finish',
+        expected_version=p_pause.version,
+        now=pick_start + timedelta(minutes=6),
+    )
+    assert picked_done.occurred_at == picked_when
+
+    # Non-HTMX start redirects to /history/.
+    plain_start = client.post(
+        '/feeds/',
+        {'action': 'start', 'side': 'right', 'idempotency_key': 'plain-start'},
+    )
+    assert plain_start.status_code == 302 and plain_start['Location'] == '/history/'
