@@ -102,8 +102,19 @@ def update_bottle(
     notes = _notes(notes)
     archive = dict(event.archive) if isinstance(event.archive, dict) else {}
     new_ml = None if measurement is None else measurement.get('ml')
+    old_ml = archive.get('volume_ml')
     type_changed = archive.get('bottle_type') != bottle_type
-    volume_changed = archive.get('volume_ml') != new_ml
+    if new_ml is None and old_ml in (None, ''):
+        volume_changed = False
+    elif new_ml is None or old_ml in (None, ''):
+        volume_changed = True
+    else:
+        try:
+            volume_changed = not math.isclose(
+                float(old_ml), float(new_ml), rel_tol=1e-4, abs_tol=0.01
+            )
+        except TypeError, ValueError:
+            volume_changed = True
     if type_changed or volume_changed:
         for stale_key in ('breast_milk', 'formula', 'bottle_type_raw'):
             archive.pop(stale_key, None)

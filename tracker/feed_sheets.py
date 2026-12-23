@@ -543,6 +543,8 @@ def save_combo(
 ):
     """One breastfeed and one bottle that share a combo id."""
     key = require_key(idempotency_key)
+    if len(key) > 73:
+        raise ValidationError({'idempotency_key': 'Idempotency key is too long.'})
     prior = (
         RequestKey.objects.filter(actor=actor, scope='combo', key=key)
         .select_related('event')
