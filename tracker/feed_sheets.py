@@ -16,6 +16,7 @@ from django.utils import timezone
 from tracker.bottles import create_bottle, update_bottle
 from tracker.clock import ensure_aware, reject_if_too_far_future, require_key
 from tracker.exceptions import DeletedRecord, VersionConflict
+from tracker.extra_models import RequestKey
 from tracker.feeds import (
     _close_open_segment,
     _lock_baby,
@@ -28,7 +29,7 @@ from tracker.feeds import (
     open_feed,
     segment_seconds,
 )
-from tracker.models import Event
+from tracker.models import BabyProfile, Event
 
 
 def press_side(
