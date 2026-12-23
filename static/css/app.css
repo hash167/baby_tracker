@@ -369,7 +369,7 @@ button.hero-feed, button.hero-pump, button.hero-sleep { width: auto; margin: 0 0
 .range-switch { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0.75rem 0; padding: 0.3rem; background: #171b28; border-radius: 14px; }
 .range-switch a { display: flex; align-items: center; justify-content: center; flex: 1 1 30%; min-height: 48px; padding: 0.4rem 0.35rem; border-radius: 12px; color: #f4f6fb; font-weight: 700; text-align: center; text-decoration: none; }
 .range-switch a[aria-current="page"] { background: #1d4ed8; color: #ffffff; }
-.kind-switch { display: flex; gap: 0.35rem; overflow-x: auto; margin: 0.35rem 0 0.2rem; padding-bottom: 0.15rem; }
+.kind-switch { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0.35rem 0 0.2rem; padding-bottom: 0.15rem; }
 .kind-switch a { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0.35rem 0.85rem; border-radius: 999px; background: transparent; color: #f4f6fb; font-weight: 700; text-decoration: none; border: 1px solid #3d4558; }
 .kind-switch a[aria-current="page"] { background: #1d4ed8; border-color: #1d4ed8; color: #ffffff; }
 #history-more button { margin-top: 0.6rem; }
