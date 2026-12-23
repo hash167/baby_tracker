@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+from pathlib import Path
 
 from django.conf import settings
+from django.contrib.staticfiles import finders
 from django.templatetags.static import static
 
-CACHE_NAME = 'shell-static-v1'
+CACHE_PREFIX = 'shell-static-'
 SHELL_STATIC = (
     'css/app.css',
     'js/app.js',
@@ -30,6 +33,18 @@ def static_prefix() -> str:
 
 def shell_urls() -> list[str]:
     return [static(path) for path in SHELL_STATIC]
+
+
+def cache_name() -> str:
+    """Roll the cache when a shell URL or file body changes."""
+    digest = hashlib.sha256()
+    for path in SHELL_STATIC:
+        digest.update(path.encode())
+        digest.update(static(path).encode())
+        found = finders.find(path)
+        if found:
+            digest.update(Path(found).read_bytes())
+    return CACHE_PREFIX + digest.hexdigest()[:12]
 
 
 def manifest_payload() -> dict:
@@ -59,12 +74,14 @@ def manifest_payload() -> dict:
 
 
 def service_worker_script() -> str:
-    """Cache same-origin static files only. HTML, JSON, and exports stay network-only."""
+    """Cache the shell static files only. HTML, JSON, and exports stay network-only."""
     shell = json.dumps(shell_urls())
     prefix = json.dumps(static_prefix())
-    cache_name = json.dumps(CACHE_NAME)
+    cache = json.dumps(cache_name())
+    cache_prefix = json.dumps(CACHE_PREFIX)
     return f"""
-const CACHE = {cache_name};
+const CACHE = {cache};
+const CACHE_PREFIX = {cache_prefix};
 const STATIC_PREFIX = {prefix};
 const SHELL = {shell};
 self.addEventListener('install', (event) => {{
@@ -74,7 +91,11 @@ self.addEventListener('install', (event) => {{
 self.addEventListener('activate', (event) => {{
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key)))
+      Promise.all(
+        keys
+          .filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE)
+          .map((key) => caches.delete(key))
+      )
     ).then(() => self.clients.claim())
   );
 }});
@@ -89,26 +110,15 @@ self.addEventListener('fetch', (event) => {{
   if (!url.pathname.startsWith(STATIC_PREFIX)) {{
     return;
   }}
+  if (SHELL.indexOf(url.pathname) === -1) {{
+    return;
+  }}
   event.respondWith(
     caches.match(event.request).then((cached) => {{
       if (cached) {{
         return cached;
       }}
-      return fetch(event.request).then((response) => {{
-        const cacheControl = response.headers.get('Cache-Control') || '';
-        const contentType = response.headers.get('Content-Type') || '';
-        if (
-          !response.ok ||
-          cacheControl.includes('no-store') ||
-          contentType.includes('text/html') ||
-          contentType.includes('application/json')
-        ) {{
-          return response;
-        }}
-        const copy = response.clone();
-        caches.open(CACHE).then((cache) => cache.put(event.request, copy));
-        return response;
-      }});
+      return fetch(event.request);
     }})
   );
 }});

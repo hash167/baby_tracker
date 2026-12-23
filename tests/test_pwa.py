@@ -8,7 +8,12 @@ import pytest
 
 from tests.helpers import add_member, login, make_household
 from tracker.extra_models import Role
-from tracker.pwa import CACHE_NAME, manifest_payload, service_worker_script
+from tracker.pwa import (
+    CACHE_PREFIX,
+    cache_name,
+    manifest_payload,
+    service_worker_script,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -58,12 +63,13 @@ def test_service_worker_headers_and_static_only_cache(client):
     assert response['Service-Worker-Allowed'] == '/'
     assert response['Cache-Control'] == 'no-cache'
     script = response.content.decode()
-    assert CACHE_NAME in script
+    assert cache_name() in script
+    assert cache_name().startswith(CACHE_PREFIX)
     assert 'url.pathname.startsWith(STATIC_PREFIX)' in script
+    assert 'SHELL.indexOf(url.pathname)' in script
+    assert 'key.startsWith(CACHE_PREFIX)' in script
     assert "event.request.method !== 'GET'" in script
-    assert 'no-store' in script
-    assert 'text/html' in script
-    assert 'application/json' in script
+    assert 'cache.put' not in script
     for path in (
         '/login/',
         '/history/',
@@ -82,8 +88,19 @@ def test_service_worker_headers_and_static_only_cache(client):
 def test_service_worker_script_skips_non_static_paths():
     script = service_worker_script()
     assert 'STATIC_PREFIX = "/static/"' in script
+    assert 'cache.put' not in script
     payload = manifest_payload()
     assert payload['start_url'] == '/'
+
+
+def test_cache_name_tracks_shell_file_contents(tmp_path, monkeypatch):
+    first = cache_name()
+    css = tmp_path / 'app.css'
+    css.write_text('body { color: red; }')
+    monkeypatch.setattr('tracker.pwa.finders.find', lambda path: str(css))
+    changed = cache_name()
+    assert first != changed
+    assert changed.startswith(CACHE_PREFIX)
 
 
 def test_pwa_routes_reject_post(client):
