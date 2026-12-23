@@ -43,6 +43,8 @@
         <input type="hidden" name="version" value="{{ event.version }}">
         <input type="hidden" name="event_id" value="{{ event.pk }}">
         <input type="hidden" name="occurred_at" value="">
+        <input type="hidden" name="ended_at" value="">
+        <input type="hidden" name="notes" value="">
         <button type="submit" class="sleep-pill">Stop Timer</button>
       </form>
     {% elif editable and not event %}
@@ -51,6 +53,7 @@
         <input type="hidden" name="idempotency_key" value="{{ start_key }}">
         <input type="hidden" name="action" value="start">
         <input type="hidden" name="occurred_at" value="">
+        <input type="hidden" name="notes" value="">
         <button type="submit" class="sleep-pill">Start Timer</button>
       </form>
     {% endif %}

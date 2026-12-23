@@ -479,3 +479,40 @@ def test_sleep_review_fixes_zone_create_guard_start_now_and_failure_log(
     assert 'RuntimeError' in caplog.text
     assert 'test_sleep.py' in caplog.text
     assert sample_note not in caplog.text
+
+    # Start and Stop preserve typed notes and chosen ended_at.
+    monkeypatch.undo()
+    idle_form = client.get('/sleeps/sheet/').content.decode()
+    assert 'name="notes" value=""' in idle_form
+    draft_start = dj_timezone.now() - timedelta(minutes=25)
+    draft_end = draft_start + timedelta(minutes=12)
+    started_with_note = client.post(
+        '/sleeps/',
+        {
+            'action': 'start',
+            'occurred_at': draft_start.isoformat(),
+            'notes': 'start draft note',
+            'idempotency_key': 'start-with-note',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert started_with_note.status_code == 200
+    assert 'name="ended_at" value=""' in started_with_note.content.decode()
+    active_sleep = open_sleep(event.baby)
+    assert active_sleep.notes == 'start draft note'
+    stopped_with_draft = client.post(
+        '/sleeps/',
+        {
+            'action': 'stop',
+            'event_id': str(active_sleep.pk),
+            'version': active_sleep.version,
+            'ended_at': draft_end.isoformat(),
+            'notes': 'stop draft note',
+            'idempotency_key': 'stop-with-draft',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert stopped_with_draft.status_code == 200
+    active_sleep.refresh_from_db()
+    assert active_sleep.notes == 'stop draft note'
+    assert active_sleep.archive['ended_at'] == draft_end.isoformat()

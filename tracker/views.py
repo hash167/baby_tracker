@@ -1034,6 +1034,7 @@ def sleep_act(request):
                 actor=request.user,
                 baby=baby,
                 occurred_at=_parse_when(request),
+                notes=request.POST.get('notes') or '',
                 idempotency_key=request.POST.get('idempotency_key') or '',
             )
         elif action == 'stop':
@@ -1047,6 +1048,8 @@ def sleep_act(request):
                 expected_version=expected,
                 event_id=event_id,
                 occurred_at=_parse_optional_when(request, 'occurred_at'),
+                ended_at=_parse_optional_when(request, 'ended_at'),
+                notes=request.POST.get('notes'),
             )
         elif action in {'save', 'revise'}:
             if event_id:

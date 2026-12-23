@@ -50,11 +50,14 @@ def _is_open_sleep_conflict(exc: BaseException) -> bool:
     return 'one_open_sleep_per_baby' in str(exc)
 
 
-def start_sleep(*, actor, baby, occurred_at, idempotency_key: str, now=None):
+def start_sleep(
+    *, actor, baby, occurred_at, idempotency_key: str, notes: str = '', now=None
+):
     key = require_key(idempotency_key)
     occurred_at = ensure_aware(occurred_at, 'occurred_at')
     now = now or timezone.now()
     reject_if_too_far_future(occurred_at, now=now)
+    cleaned_notes = _notes(notes)
     try:
         with transaction.atomic():
             _lock_baby(baby)
@@ -70,6 +73,7 @@ def start_sleep(*, actor, baby, occurred_at, idempotency_key: str, now=None):
                 kind=Event.Kind.SLEEP,
                 occurred_at=occurred_at,
                 recorded_at=now,
+                notes=cleaned_notes,
                 sleep_active=True,
                 archive=_archive(occurred_at, None),
             )
@@ -104,6 +108,8 @@ def stop_sleep(
     expected_version,
     event_id=None,
     occurred_at=None,
+    ended_at=None,
+    notes: str | None = None,
     now=None,
 ):
     key = require_key(idempotency_key)
@@ -111,6 +117,10 @@ def stop_sleep(
     if occurred_at is not None:
         occurred_at = ensure_aware(occurred_at, 'occurred_at')
         reject_if_too_far_future(occurred_at, now=now)
+    if ended_at is not None:
+        ended_at = ensure_aware(ended_at, 'ended_at')
+        reject_if_too_far_future(ended_at, now=now, field='ended_at')
+    cleaned_notes = _notes(notes) if notes is not None else None
     with transaction.atomic():
         _lock_baby(baby)
         prior = _replay(actor, key, baby)
@@ -123,9 +133,11 @@ def stop_sleep(
             raise ValidationError('That sleep is no longer running.')
         _check_version(event, expected_version)
         start = occurred_at if occurred_at is not None else event.occurred_at
-        if now < start:
-            raise ValidationError({'occurred_at': 'Start is after the end.'})
-        _apply(event, start, now, event.notes)
+        end = ended_at if ended_at is not None else now
+        if end < start:
+            raise ValidationError({'ended_at': 'End is before the start.'})
+        final_notes = cleaned_notes if cleaned_notes is not None else event.notes
+        _apply(event, start, end, final_notes)
         event.save(actor=actor, expected_version=event.version)
         _remember(actor, key, 'stop', event)
         event.refresh_from_db()
