@@ -26,7 +26,10 @@ from django.http import Http404, HttpResponse, HttpResponseForbidden, JsonRespon
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
-from django.utils.http import url_has_allowed_host_and_scheme
+from django.utils.http import (
+    content_disposition_header,
+    url_has_allowed_host_and_scheme,
+)
 from django.views.decorators.http import (
     require_GET,
     require_http_methods,
@@ -2430,6 +2433,9 @@ CSV_CONTENT_TYPES = frozenset(
         'application/octet-stream',
     }
 )
+PREVIEW_PAGE_SIZE = 100
+UPLOAD_OVERHEAD_BYTES = 65536
+DECISION_CHOICES = frozenset({'keep', 'apply'})
 
 
 def _import_or_deny(request):
@@ -2453,6 +2459,14 @@ def _import_home_context(request, baby, *, error=''):
     return {'batches': batches, 'baby': baby, 'error': error}
 
 
+def _preview_page(request) -> int:
+    try:
+        page = int(request.GET.get('page') or '1')
+    except ValueError:
+        return 1
+    return max(page, 1)
+
+
 def _import_preview_context(request, batch, *, error=''):
     members = list(
         request.household.memberships.filter(is_active=True).select_related('user')
@@ -2460,27 +2474,43 @@ def _import_preview_context(request, batch, *, error=''):
     name_map = batch.name_map or {}
     names = sorted(
         {
-            (row.mapped or {}).get('caregiver_name') or ''
-            for row in batch.rows.all()
-            if (row.mapped or {}).get('caregiver_name')
+            (mapped or {}).get('caregiver_name') or ''
+            for mapped in batch.rows.values_list('mapped', flat=True)
+            if (mapped or {}).get('caregiver_name')
         }
     )
     name_rows = [
         {'name': name, 'mapped': str(name_map.get(name) or '')} for name in names
     ]
+    rows_qs = batch.rows.order_by('record_type', 'row_number')
+    row_count = rows_qs.count()
+    page_count = max((row_count + PREVIEW_PAGE_SIZE - 1) // PREVIEW_PAGE_SIZE, 1)
+    page = min(_preview_page(request), page_count)
+    start = (page - 1) * PREVIEW_PAGE_SIZE
     return {
         'batch': batch,
-        'rows': batch.rows.order_by('record_type', 'row_number'),
+        'rows': list(rows_qs[start : start + PREVIEW_PAGE_SIZE]),
         'members': members,
         'name_rows': name_rows,
         'error': error,
         'has_file': stored_bytes(batch) is not None,
+        'page': page,
+        'page_count': page_count,
+        'row_count': row_count,
     }
 
 
 def _upload_name(upload) -> str:
     raw = (getattr(upload, 'name', None) or '').replace('\\', '/')
-    return raw.rsplit('/', 1)[-1]
+    cleaned = ''.join(char for char in raw.rsplit('/', 1)[-1] if char.isprintable())
+    return cleaned.strip()
+
+
+def _request_too_large(request) -> bool:
+    raw = request.META.get('CONTENT_LENGTH') or ''
+    if not raw.isdigit():
+        return False
+    return int(raw) > settings.IMPORT_MAX_BYTES + UPLOAD_OVERHEAD_BYTES
 
 
 def _csv_upload_error(upload) -> str:
@@ -2500,10 +2530,15 @@ def _csv_upload_error(upload) -> str:
 
 
 def _safe_csv_filename(name: str) -> str:
-    cleaned = (name or '').replace('"', '').replace('\\', '/').rsplit('/', 1)[-1]
+    cleaned = ''.join(
+        char
+        for char in (name or '')
+        if char.isprintable() and char not in {'"', '\\', '/'}
+    ).strip()
     if not cleaned.lower().endswith('.csv'):
         return 'nara-import.csv'
-    return cleaned[:255]
+    stem = cleaned[:-4][:251]
+    return f'{stem}.csv'
 
 
 @require_GET
@@ -2523,9 +2558,7 @@ def import_upload(request):
     denied, baby = _import_or_deny(request)
     if denied:
         return denied
-    upload = request.FILES.get('export')
-    error = _csv_upload_error(upload)
-    if error or baby is None:
+    if baby is None:
         record_functional_attributes(
             event_type='import',
             outcome='failure',
@@ -2537,12 +2570,38 @@ def import_upload(request):
             _import_home_context(
                 request,
                 baby,
-                error=error or 'Choose a CSV file.',
+                error='Add a baby before importing.',
             ),
             status=400,
         )
+    if _request_too_large(request):
+        record_functional_attributes(
+            event_type='import',
+            outcome='failure',
+            role=request.membership.role,
+        )
+        return render(
+            request,
+            'tracker/import_home.html',
+            _import_home_context(request, baby, error='That file is too large.'),
+            status=400,
+        )
+    upload = request.FILES.get('export')
+    error = _csv_upload_error(upload)
+    if error:
+        record_functional_attributes(
+            event_type='import',
+            outcome='failure',
+            role=request.membership.role,
+        )
+        return render(
+            request,
+            'tracker/import_home.html',
+            _import_home_context(request, baby, error=error),
+            status=400,
+        )
     try:
-        text = upload.read().decode('utf-8')
+        text = upload.read().decode('utf-8-sig')
     except UnicodeDecodeError:
         record_functional_attributes(
             event_type='import',
@@ -2609,11 +2668,14 @@ def import_preview(request, batch_id):
                 ),
                 status=400,
             )
+        allowed_rows = {str(pk) for pk in batch.rows.values_list('pk', flat=True)}
         decisions = {}
         name_map = {}
         for key, value in request.POST.items():
             if key.startswith('decision-'):
-                decisions[key.removeprefix('decision-')] = value
+                row_id = key.removeprefix('decision-')
+                if row_id in allowed_rows and value in DECISION_CHOICES:
+                    decisions[row_id] = value
             elif key.startswith('map-'):
                 name_map[key.removeprefix('map-')] = value
         set_decisions(batch, decisions)
@@ -2754,6 +2816,9 @@ def import_file(request, batch_id):
         raise Http404()
     filename = _safe_csv_filename(batch.original_name)
     response = HttpResponse(payload, content_type='text/csv')
-    response['Content-Disposition'] = f'attachment; filename="{filename}"'
+    response['Content-Disposition'] = content_disposition_header(
+        True,
+        filename,
+    )
     response['Cache-Control'] = 'no-store'
     return response

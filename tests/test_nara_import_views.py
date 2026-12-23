@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
 
 import pytest
@@ -64,6 +65,8 @@ def test_parent_uploads_previews_commits_and_rolls_back(client):
     assert download.status_code == 200
     assert download['Cache-Control'] == 'no-store'
     assert download.content == FIXTURE.read_bytes()
+    assert 'attachment' in download['Content-Disposition']
+    assert 'synthetic_basic.csv' in download['Content-Disposition']
 
     committed = client.post(f'/import/{batch.pk}/commit/')
     assert committed.status_code == 302
@@ -309,3 +312,36 @@ def test_abandon_leaves_timeline_unchanged(client):
     preview = client.get(f'/import/{batch.pk}/')
     assert preview.status_code == 200
     assert b'abandoned' in preview.content
+
+
+def test_upload_accepts_utf8_bom(client):
+    _household, _baby, _parent = _parent_client(client, username='synth_import_bom')
+    bom = client.post(
+        '/import/upload/',
+        {'export': _csv_upload(content=b'\xef\xbb\xbf' + FIXTURE.read_bytes())},
+    )
+    assert bom.status_code == 302
+    staged = ImportBatch.objects.get()
+    assert staged.rows.filter(source_activity_id='act-diaper-1').exists()
+
+
+def test_preview_ignores_foreign_or_invalid_decisions(client):
+    household, baby, parent = _parent_client(client, username='synth_import_decisions')
+    batch = stage_text(
+        actor=parent,
+        household=household,
+        baby=baby,
+        text=FIXTURE.read_text().replace('synthetic note', 'synthetic note changed'),
+    )
+    row = batch.rows.get(source_activity_id='act-diaper-1')
+    response = client.post(
+        f'/import/{batch.pk}/',
+        {
+            f'decision-{row.pk}': 'drop-table',
+            'decision-not-a-uuid': 'apply',
+            f'decision-{uuid.uuid4()}': 'apply',
+        },
+    )
+    assert response.status_code == 302
+    row.refresh_from_db()
+    assert row.decision == 'pending'

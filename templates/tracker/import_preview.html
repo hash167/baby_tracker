@@ -37,6 +37,13 @@
       {% endfor %}
     {% endif %}
     <h2>Rows</h2>
+    {% if page_count > 1 %}
+      <p class="muted">Showing page {{ page }} of {{ page_count }} · {{ row_count }} rows.</p>
+      <p>
+        {% if page > 1 %}<a href="?page={{ page|add:'-1' }}">Previous rows</a>{% endif %}
+        {% if page < page_count %}<a href="?page={{ page|add:'1' }}">Next rows</a>{% endif %}
+      </p>
+    {% endif %}
     {% regroup rows by record_type as groups %}
     {% for group in groups %}
       <h3>{{ group.grouper|default:"blank" }} ({{ group.list|length }})</h3>
