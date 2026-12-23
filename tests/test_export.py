@@ -421,6 +421,77 @@ def test_parent_import_page_links_csv_export(client):
     assert 'href="/export.csv"' in home.content.decode()
 
 
+def test_csv_survives_unparseable_imported_numbers():
+    household, baby, actor = make_household()
+    bottle = Event(
+        baby=baby,
+        kind=Event.Kind.BOTTLE,
+        occurred_at=_when(12),
+        recorded_at=_when(12),
+        notes='bad bottle volume',
+        archive={
+            'bottle_type': 'formula',
+            'formula_name': 'Synth Formula',
+            'volume': {'amount': 'abc', 'unit': 'ml', 'ml': None},
+            'breast_milk': {'amount': '30', 'unit': 'ml', 'ml': 30},
+            'formula': {'amount': '60', 'unit': 'ml', 'ml': 60},
+        },
+    )
+    bottle.save(actor=actor)
+    sleep = Event(
+        baby=baby,
+        kind=Event.Kind.SLEEP,
+        occurred_at=_when(11),
+        recorded_at=_when(11),
+        notes='bad sleep duration',
+        archive={'duration_seconds': 'inf', 'ended_at': _when(10).isoformat()},
+    )
+    sleep.save(actor=actor)
+    text = csv_for_household(household)
+    rows = _rows(text)
+    bottle_row = next(row for row in rows if row['Note'] == 'bad bottle volume')
+    assert bottle_row['[Bottle Feed] Volume'] == 'abc'
+    assert bottle_row['[Bottle Feed] Formula Name'] == 'Synth Formula'
+    assert bottle_row['[Bottle Feed] Breast Milk Volume'] == '30'
+    assert bottle_row['[Bottle Feed] Breast Milk Volume Unit'] == 'ml'
+    assert bottle_row['[Bottle Feed] Formula Volume'] == '60'
+    assert bottle_row['[Bottle Feed] Formula Volume Unit'] == 'ml'
+    sleep_row = next(row for row in rows if row['Note'] == 'bad sleep duration')
+    assert sleep_row['[Sleep] Duration (Seconds)'] != 'inf'
+
+
+def test_csv_keeps_dash_activity_keys_and_round_trips_formula_notes():
+    household, baby, actor = make_household()
+    imported = Event(
+        baby=baby,
+        kind=Event.Kind.DIAPER,
+        diaper_type='wet',
+        occurred_at=_when(9),
+        recorded_at=_when(9),
+        notes='- spat up',
+        source_system='nara',
+        source_activity_id='-NxSynthKey1',
+    )
+    imported.save(actor=actor)
+    text = csv_for_household(household)
+    rows = _rows(text)
+    row = next(item for item in rows if item['_activityKey'] == '-NxSynthKey1')
+    assert row['Note'] == "'- spat up"
+    before = Event.objects.filter(household=household).count()
+    batch = stage_text(
+        actor=actor,
+        household=household,
+        baby=baby,
+        text=text,
+        filename='synthetic-dash-key.csv',
+    )
+    commit_batch(batch, actor=actor)
+    imported.refresh_from_db()
+    assert Event.objects.filter(household=household).count() == before
+    assert imported.notes == '- spat up'
+    assert imported.source_activity_id == '-NxSynthKey1'
+
+
 def test_csv_round_trip_does_not_duplicate_events():
     household, baby, actor = make_household(baby_name='Synth One')
     _fill(household, baby, actor)
