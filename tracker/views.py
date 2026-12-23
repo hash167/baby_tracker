@@ -2449,14 +2449,15 @@ def export_csv(request):
     denied = _export_or_deny(request)
     if denied:
         return denied
+    household = request.household
+    body = csv_for_household(household)
     record_functional_attributes(
         event_type='export',
         outcome='success',
         role=request.membership.role,
     )
-    household = request.household
     return _export_response(
-        csv_for_household(household),
+        body,
         'text/csv; charset=utf-8',
         export_filename(household, 'csv'),
     )
@@ -2467,14 +2468,15 @@ def export_json(request):
     denied = _export_or_deny(request)
     if denied:
         return denied
+    household = request.household
+    body = json_for_household(household)
     record_functional_attributes(
         event_type='export',
         outcome='success',
         role=request.membership.role,
     )
-    household = request.household
     return _export_response(
-        json_for_household(household),
+        body,
         'application/json',
         export_filename(household, 'json'),
     )

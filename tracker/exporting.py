@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -41,8 +42,13 @@ COLUMNS = (
     '[Breastfeed] Left Duration (Seconds)',
     '[Breastfeed] Right Duration (Seconds)',
     '[Bottle Feed] Type',
+    '[Bottle Feed] Formula Name',
     '[Bottle Feed] Volume',
     '[Bottle Feed] Volume Unit',
+    '[Bottle Feed] Breast Milk Volume',
+    '[Bottle Feed] Breast Milk Unit',
+    '[Bottle Feed] Formula Volume',
+    '[Bottle Feed] Formula Unit',
     '[Pump] Left Volume',
     '[Pump] Left Volume Unit',
     '[Pump] Right Volume',
@@ -73,6 +79,28 @@ COLUMNS = (
     '[Solids] Foods',
     '[Solids] Amount',
     '[Solids] Reaction',
+)
+
+# Round-trip identifier, epoch, and numeric columns must not get a formula apostrophe.
+UNESCAPED_COLUMNS = frozenset(
+    {
+        'Start Date/time (Epoch)',
+        'End Date/time (Epoch)',
+        '[Sleep] End Date/time (Epoch)',
+        '_familyKey',
+        '_profileKey',
+        '_activityKey',
+        '[Breastfeed] Left Duration (Seconds)',
+        '[Breastfeed] Right Duration (Seconds)',
+        '[Bottle Feed] Volume',
+        '[Bottle Feed] Breast Milk Volume',
+        '[Bottle Feed] Formula Volume',
+        '[Pump] Left Volume',
+        '[Pump] Right Volume',
+        '[Pump] Total Volume',
+        '[Pump] Duration (Seconds)',
+        '[Sleep] Duration (Seconds)',
+    }
 )
 
 TYPE_LABEL = {
@@ -181,7 +209,14 @@ def json_for_household(household) -> str:
 
 
 def _safe_row(row: dict) -> dict:
-    return {key: csv_safe(row.get(key, '')) for key in COLUMNS}
+    result = {}
+    for key in COLUMNS:
+        value = row.get(key, '')
+        if key in UNESCAPED_COLUMNS:
+            result[key] = '' if value is None else str(value)
+        else:
+            result[key] = csv_safe(value)
+    return result
 
 
 def _profile_row(baby, household, family: str) -> dict:
@@ -225,11 +260,18 @@ def _event_row(event, zone, family: str) -> dict:
         row['[Breastfeed] Right Duration (Seconds)'] = _seconds(right)
     elif kind == Event.Kind.BOTTLE:
         amount, unit = _bottle_volume(archive)
+        bm_amount, bm_unit = _volume(archive, 'breast_milk', '')
+        formula_amount, formula_unit = _volume(archive, 'formula', '')
         row['[Bottle Feed] Type'] = BOTTLE_LABEL.get(
             archive.get('bottle_type') or '', archive.get('bottle_type_raw') or ''
         )
+        row['[Bottle Feed] Formula Name'] = archive.get('formula_name') or ''
         row['[Bottle Feed] Volume'] = amount
         row['[Bottle Feed] Volume Unit'] = unit
+        row['[Bottle Feed] Breast Milk Volume'] = bm_amount
+        row['[Bottle Feed] Breast Milk Unit'] = bm_unit
+        row['[Bottle Feed] Formula Volume'] = formula_amount
+        row['[Bottle Feed] Formula Unit'] = formula_unit
     elif kind == Event.Kind.PUMP:
         left_amount, left_unit = _volume(archive, 'left', 'left_ml')
         right_amount, right_unit = _volume(archive, 'right', 'right_ml')
@@ -393,6 +435,8 @@ def _volume(archive, measured_key, ml_key):
     if isinstance(measured, dict) and measured.get('amount') not in (None, ''):
         unit = measured.get('unit') or 'ml'
         return _plain_number(measured.get('amount')), unit
+    if not ml_key:
+        return '', ''
     ml = archive.get(ml_key)
     if ml in (None, ''):
         return '', ''
@@ -400,21 +444,40 @@ def _volume(archive, measured_key, ml_key):
 
 
 def _plain_number(value) -> str:
-    number = float(value)
+    try:
+        number = float(value)
+    except TypeError, ValueError, OverflowError:
+        return '' if value is None else str(value)
+    if not math.isfinite(number):
+        return ''
     if number.is_integer():
         return str(int(number))
     return str(number)
 
 
+def _safe_seconds(raw) -> str | None:
+    try:
+        number = float(raw)
+    except TypeError, ValueError, OverflowError:
+        return None
+    if not math.isfinite(number):
+        return None
+    return str(int(number))
+
+
 def _pump_duration(event, archive) -> str:
     raw = archive.get('duration_seconds')
     if raw not in (None, ''):
-        return str(int(float(raw)))
+        parsed = _safe_seconds(raw)
+        if parsed is not None:
+            return parsed
     left = event.left_seconds or 0
     right = event.right_seconds or 0
     total = archive.get('total_seconds')
     if total not in (None, ''):
-        return str(int(float(total)))
+        parsed = _safe_seconds(total)
+        if parsed is not None:
+            return parsed
     if left or right:
         return str(int(left) + int(right))
     return ''
@@ -423,7 +486,9 @@ def _pump_duration(event, archive) -> str:
 def _sleep_duration(event, end_at, archive) -> str:
     raw = archive.get('duration_seconds')
     if raw not in (None, ''):
-        return str(int(float(raw)))
+        parsed = _safe_seconds(raw)
+        if parsed is not None:
+            return parsed
     if end_at is None:
         return ''
     return str(max(int((end_at - event.occurred_at).total_seconds()), 0))
