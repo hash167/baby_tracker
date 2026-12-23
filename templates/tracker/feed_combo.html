@@ -25,16 +25,16 @@
     <p class="side-name">Bottle</p>
     <div class="bottle-toggles" role="radiogroup" aria-label="Bottle type">
       <label class="bottle-toggle">
-        <input type="radio" name="bottle_type" value="breast_milk" checked>
+        <input type="radio" name="bottle_type" value="breast_milk"{% if bottle_type == 'breast_milk' or not bottle_type %} checked{% endif %}>
         <span>breast milk</span>
       </label>
       <label class="bottle-toggle">
-        <input type="radio" name="bottle_type" value="formula">
+        <input type="radio" name="bottle_type" value="formula"{% if bottle_type == 'formula' %} checked{% endif %}>
         <span>formula</span>
       </label>
     </div>
     <label>Amount mL
-      <input name="volume" inputmode="decimal" autocomplete="off">
+      <input name="volume" inputmode="decimal" value="{{ volume }}" autocomplete="off">
     </label>
     <input type="hidden" name="unit" value="ml">
     <button type="button" class="sleep-row" data-toggle-picker="start" aria-expanded="false">

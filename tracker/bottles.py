@@ -139,6 +139,9 @@ def _bottle_type(bottle_type: str) -> str:
     return bottle_type
 
 
+MAX_VOLUME_ML = 2000
+
+
 def _volume(volume: str, unit: str):
     text = (volume or '').strip()
     if text == '':
@@ -155,6 +158,8 @@ def _volume(volume: str, unit: str):
     if normalized is None:
         raise ValidationError({'unit': 'Choose ml or fl oz.'})
     ml = number if normalized == 'ml' else number * ML_PER_FLOZ
+    if not math.isfinite(ml) or ml > MAX_VOLUME_ML:
+        raise ValidationError({'volume': 'Volume cannot exceed 2000 mL.'})
     return {'amount': number, 'unit': normalized, 'ml': ml}
 
 

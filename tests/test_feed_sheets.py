@@ -299,3 +299,136 @@ def test_feed_menu_and_sheet_routes_audit_and_cross_household(client):
     opened = client.get(f'/feeds/sheet/?event={bottle.pk}')
     assert opened.status_code == 200
     assert b'Bottle Feed' in opened.content
+
+
+def test_feed_sheets_volume_bounds_edit_replay_combo_echo_and_404(client):
+    _household, baby, parent = _parent(client)
+    when = timezone.now() - timedelta(minutes=20)
+
+    for bad_volume, unit in (('1e307', 'floz'), ('2001', 'ml'), ('100', 'floz')):
+        with pytest.raises(ValidationError, match='2000'):
+            save_bottle_sheet(
+                actor=parent,
+                baby=baby,
+                bottle_type='formula',
+                volume=bad_volume,
+                unit=unit,
+                occurred_at=when,
+                notes='',
+                idempotency_key=f'bad-vol-{bad_volume}-{unit}',
+                now=when,
+            )
+
+    bottle, _r = save_bottle_sheet(
+        actor=parent,
+        baby=baby,
+        bottle_type='formula',
+        volume='90',
+        unit='ml',
+        occurred_at=when,
+        notes='orig',
+        idempotency_key='b-create-replay',
+        now=when,
+    )
+    edited, replay = save_bottle_sheet(
+        actor=parent,
+        baby=baby,
+        bottle_type='mixed',
+        volume='100',
+        unit='ml',
+        occurred_at=when,
+        notes='edited once',
+        idempotency_key='b-edit-replay',
+        event_id=bottle.pk,
+        expected_version=bottle.version,
+        now=when,
+    )
+    assert replay is False
+    edited_again, replay = save_bottle_sheet(
+        actor=parent,
+        baby=baby,
+        bottle_type='formula',
+        volume='120',
+        unit='ml',
+        occurred_at=when,
+        notes='should replay',
+        idempotency_key='b-edit-replay',
+        event_id=bottle.pk,
+        expected_version=bottle.version,
+        now=when,
+    )
+    assert replay is True and edited_again.pk == edited.pk
+    edited.refresh_from_db()
+    assert edited.notes == 'edited once'
+    assert edited.archive['volume_ml'] == 100
+
+    solids, _r = save_solids(
+        actor=parent,
+        baby=baby,
+        foods='avocado',
+        amount='1 tbsp',
+        reaction='',
+        occurred_at=when,
+        notes='s-orig',
+        idempotency_key='s-create-replay',
+        now=when,
+    )
+    s_edit, replay = save_solids(
+        actor=parent,
+        baby=baby,
+        foods='mango',
+        amount='2 tbsp',
+        reaction='',
+        occurred_at=when,
+        notes='s-edited',
+        idempotency_key='s-edit-replay',
+        event_id=solids.pk,
+        expected_version=solids.version,
+        now=when,
+    )
+    assert replay is False
+    s_replay, replay = save_solids(
+        actor=parent,
+        baby=baby,
+        foods='pear',
+        amount='3 tbsp',
+        reaction='',
+        occurred_at=when,
+        notes='s-should-replay',
+        idempotency_key='s-edit-replay',
+        event_id=solids.pk,
+        expected_version=solids.version,
+        now=when,
+    )
+    assert replay is True and s_replay.pk == s_edit.pk
+    s_edit.refresh_from_db()
+    assert s_edit.archive['foods'] == 'mango'
+
+    # Combo sheet rejects ?event=<any event> with 404.
+    assert client.get(f'/feeds/sheet/?kind=combo&event={bottle.pk}').status_code == 404
+    assert client.get(f'/feeds/sheet/?kind=combo&event={solids.pk}').status_code == 404
+
+    # Combo validation error echoes left_minutes, right_minutes, bottle_type, volume.
+    bad_combo = client.post(
+        '/feeds/',
+        {
+            'kind': 'combo',
+            'action': 'save',
+            'left_minutes': '7',
+            'right_minutes': '4',
+            'bottle_type': 'formula',
+            'volume': '2500',
+            'unit': 'ml',
+            'occurred_at': when.strftime('%Y-%m-%dT%H:%M'),
+            'notes': 'combo draft',
+            'idempotency_key': 'bad-combo-echo',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert bad_combo.status_code == 400
+    combo_html = bad_combo.content.decode()
+    assert 'name="left_minutes" inputmode="numeric" value="7"' in combo_html
+    assert 'name="right_minutes" inputmode="numeric" value="4"' in combo_html
+    assert 'name="volume" inputmode="decimal" value="2500"' in combo_html
+    assert 'value="formula" checked' in combo_html
+    assert 'combo draft' in combo_html
