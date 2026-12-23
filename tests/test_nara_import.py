@@ -130,6 +130,8 @@ def test_commit_creates_events_and_audit_rows():
     assert Event.objects.filter(kind=Event.Kind.SLEEP).exists()
     assert Event.objects.filter(kind=Event.Kind.GROWTH).exists()
     assert Event.objects.filter(kind=Event.Kind.MEDICAL).exists()
+    unknown = Event.objects.get(source_activity_id='act-unknown-diaper')
+    assert unknown.kind == Event.Kind.UNKNOWN
     assert ImportLink.objects.filter(batch=batch).count() == Event.objects.count()
     assert ImportRow.objects.filter(batch=batch, event__isnull=False).count() == (
         Event.objects.count()
@@ -392,6 +394,18 @@ def test_purge_and_backfill_commands(tmp_path):
     with pytest.raises(ValidationError, match='not staged'):
         commit_batch(staged, actor=actor, skip_errors=True)
 
+    committed = _stage(actor, household, baby)
+    commit_batch(committed, actor=actor, skip_errors=True)
+    committed.refresh_from_db()
+    committed.purge_after = timezone.now() - timedelta(days=1)
+    committed.save(actor=actor, expected_version=committed.version)
+    assert purge_expired() == 1
+    committed.refresh_from_db()
+    with pytest.raises(ValidationError, match='purged'):
+        rollback_batch(committed, actor=actor)
+    feed = Event.objects.get(source_activity_id='act-feed-1')
+    assert feed.deleted_at is None
+
 
 def test_parser_rejects_nonfinite_values_and_bad_zones():
     text = (
@@ -416,6 +430,17 @@ def test_parser_rejects_nonfinite_values_and_bad_zones():
     medical = parse_csv(FIXTURE.read_text().splitlines())
     med = next(row for row in medical if row.activity_id == 'act-med-1')
     assert not any(item['code'] == 'unknown_unit' for item in med.warnings)
+
+    bom = '\ufeff' + FIXTURE.read_text()
+    bom_rows = parse_csv(bom.splitlines())
+    assert any(row.activity_id == 'act-diaper-1' for row in bom_rows)
+
+    unknown_csv = (
+        'Type,Start Date/time,Time Zone,_activityKey,Note\n'
+        'Weird,2026-06-15 17:00:00,UTC,act-weird,kept\n'
+    )
+    unknown_row = parse_csv(unknown_csv.splitlines())[0]
+    assert unknown_row.mapped['archive']['original_type'] == 'Weird'
 
 
 def test_commit_does_not_overwrite_without_apply_or_move_sibling_events():

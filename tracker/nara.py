@@ -158,7 +158,7 @@ class ParsedRow:
 
 def parse_csv(stream) -> list[ParsedRow]:
     """Parse a text stream. Malformed rows keep their number, not their text."""
-    reader = csv.DictReader(stream)
+    reader = csv.DictReader(stream, strict=True)
     rows: list[ParsedRow] = []
     number = 1
     while True:
@@ -174,13 +174,22 @@ def parse_csv(stream) -> list[ParsedRow]:
             rows.append(broken)
             continue
         number += 1
+        if raw and None in raw:
+            broken = ParsedRow(row_number=number)
+            broken.fail('malformed')
+            rows.append(broken)
+            continue
         rows.append(_parse_raw(number, raw or {}))
+        if len(rows) > settings.IMPORT_MAX_ROWS:
+            raise ValidationError('This CSV has too many rows to import.')
     return rows
 
 
 def _parse_raw(number: int, raw: dict) -> ParsedRow:
     cleaned = {
-        (key or '').strip(): ('' if value is None else str(value).strip())
+        (key or '').lstrip('\ufeff').strip(): (
+            '' if value is None else str(value).strip()
+        )
         for key, value in raw.items()
         if key is not None
     }
@@ -199,6 +208,14 @@ def _parse_raw(number: int, raw: dict) -> ParsedRow:
             'note': cleaned.get('Note', ''),
             'caregiver_name': cleaned.get('Created By Caregiver', ''),
             'photo_names': _photos(cleaned),
+            'archive': {
+                'original_type': record_type,
+                **{
+                    key: value
+                    for key, value in cleaned.items()
+                    if key.startswith('[') and value
+                },
+            },
         }
         row.warn('unknown_type')
         if not row.activity_id:
@@ -362,12 +379,9 @@ def _compare_clocks(row, readable, epoch, label: str) -> None:
 def _choose_instant(readable, epoch):
     if epoch == 'invalid':
         epoch = None
-    if readable is not None and epoch is not None:
-        delta = abs((readable - epoch).total_seconds())
-        if delta > EPOCH_TOLERANCE_SECONDS:
-            return readable
+    if epoch is not None:
         return epoch
-    return readable or epoch
+    return readable
 
 
 def _duration(row: ParsedRow, raw: str, unit: str, label: str):
@@ -770,6 +784,8 @@ def stage_upload(*, actor, household, baby, uploaded, text: str, now=None):
 
     now = now or dj_timezone.now()
     content = _read_upload(uploaded)
+    if len(content) > settings.IMPORT_MAX_BYTES:
+        raise ValidationError('This CSV is too large to import.')
     batch = ImportBatch(
         household=household,
         baby=baby,
@@ -788,6 +804,8 @@ def stage_upload(*, actor, household, baby, uploaded, text: str, now=None):
 def stage_text(*, actor, household, baby, text: str, now=None, filename: str = ''):
     """Stage CSV text that is already in memory (tests)."""
     now = now or dj_timezone.now()
+    if len(text.encode()) > settings.IMPORT_MAX_BYTES:
+        raise ValidationError('This CSV is too large to import.')
     batch = ImportBatch(
         household=household,
         baby=baby,
@@ -806,6 +824,38 @@ def _fill_rows(batch, text: str) -> None:
     seen: dict[str, int] = {}
     profile = None
     counts: dict[str, int] = {}
+    activity_ids = [row.activity_id for row in parsed if row.activity_id]
+    existing = {}
+    if activity_ids:
+        existing = {
+            event.source_activity_id: event
+            for event in Event.all_objects.filter(
+                household_id=batch.household_id,
+                source_system=SOURCE,
+                source_activity_id__in=activity_ids,
+            )
+        }
+        native_ids = [
+            native_id
+            for activity_id in activity_ids
+            if activity_id not in existing
+            for native_id in [native_event_id(activity_id)]
+            if native_id is not None
+        ]
+        if native_ids:
+            native_events = {
+                event.pk: event
+                for event in Event.all_objects.filter(
+                    household_id=batch.household_id,
+                    pk__in=native_ids,
+                )
+            }
+            for activity_id in activity_ids:
+                native_id = native_event_id(activity_id)
+                event = native_events.get(native_id)
+                if event is not None:
+                    existing[activity_id] = event
+    staged_rows = []
     for row in parsed:
         if row.activity_id:
             if row.activity_id in seen:
@@ -821,23 +871,27 @@ def _fill_rows(batch, text: str) -> None:
                 'sex': row.mapped.get('sex', ''),
                 'profile_type': row.mapped.get('profile_type', ''),
             }
-        disposition = _disposition(batch, row)
-        ImportRow.objects.create(
-            batch=batch,
-            row_number=row.row_number,
-            record_type=row.record_type,
-            source_activity_id=row.activity_id,
-            classification=row.classification,
-            disposition=disposition,
-            decision='pending',
-            warnings=row.warnings,
-            mapped=row.mapped,
-            raw=row.raw,
-            fingerprint=row.mapped.get('fingerprint', ''),
+        disposition = _disposition(batch, row, existing=existing)
+        staged_rows.append(
+            ImportRow(
+                batch=batch,
+                row_number=row.row_number,
+                record_type=row.record_type,
+                source_activity_id=row.activity_id,
+                classification=row.classification,
+                disposition=disposition,
+                decision='pending',
+                warnings=row.warnings,
+                mapped=row.mapped,
+                raw=row.raw,
+                fingerprint=row.mapped.get('fingerprint', ''),
+            )
         )
         counts[row.record_type or 'blank'] = (
             counts.get(row.record_type or 'blank', 0) + 1
         )
+    if staged_rows:
+        ImportRow.objects.bulk_create(staged_rows, batch_size=BULK_BATCH)
     batch.profile = profile
     batch.summary = {'counts': counts, 'rows': len(parsed)}
     batch.save(actor=batch.created_by, expected_version=batch.version)
@@ -848,7 +902,7 @@ def _fill_rows(batch, text: str) -> None:
     )
 
 
-def _disposition(batch, row: ParsedRow) -> str:
+def _disposition(batch, row: ParsedRow, *, existing=None) -> str:
     if row.mapped.get('kind') == 'profile':
         return 'profile'
     if row.classification == ImportRow.Classification.ERROR:
@@ -857,9 +911,13 @@ def _disposition(batch, row: ParsedRow) -> str:
         return 'duplicate'
     if not row.activity_id:
         return 'new'
-    existing = _event_for_activity(batch.household, row.activity_id)
     if existing is None:
+        found = _event_for_activity(batch.household, row.activity_id)
+    else:
+        found = existing.get(row.activity_id)
+    if found is None:
         return 'new'
+    existing = found
     if existing.deleted_at is not None:
         return 'reimport'
     if existing.import_fingerprint and existing.import_fingerprint == row.mapped.get(
@@ -950,7 +1008,7 @@ def commit_batch(batch, *, actor, skip_errors: bool = False):
     errors = locked.rows.filter(classification=ImportRow.Classification.ERROR)
     if errors.exists() and not skip_errors:
         raise ValidationError('Fix or skip rows with errors before committing.')
-    created = _commit_rows(locked, actor)
+    created = _commit_rows(locked, actor, skip_errors=skip_errors)
     locked.status = ImportBatch.Status.COMMITTED
     summary = dict(locked.summary or {})
     summary['committed'] = created
@@ -960,7 +1018,7 @@ def commit_batch(batch, *, actor, skip_errors: bool = False):
     return locked
 
 
-def _commit_rows(batch, actor) -> int:
+def _commit_rows(batch, actor, *, skip_errors: bool = False) -> int:
     """Insert and update events in batches, with one audit row per write.
 
     Field checks still run through full_clean. Uniqueness, including one open
@@ -1030,6 +1088,7 @@ def _commit_rows(batch, actor) -> int:
             existing.get(row.source_activity_id),
             now,
             content_type,
+            skip_errors=skip_errors,
         )
         if planned is None:
             continue
@@ -1088,7 +1147,7 @@ def _row_is_committed(row, *, disposition=None) -> bool:
     return True
 
 
-def _plan_row(batch, row, actor, existing, now, content_type):
+def _plan_row(batch, row, actor, existing, now, content_type, *, skip_errors=False):
     fields = _event_fields(batch, row)
     if fields is None:
         return None
@@ -1113,6 +1172,8 @@ def _plan_row(batch, row, actor, existing, now, content_type):
                 validate_constraints=False,
             )
         except ValidationError as exc:
+            if skip_errors:
+                return None
             raise ValidationError(
                 {'__all__': f'Row {row.row_number} could not be imported.'}
             ) from exc
@@ -1166,6 +1227,8 @@ def _plan_row(batch, row, actor, existing, now, content_type):
             validate_constraints=False,
         )
     except ValidationError as exc:
+        if skip_errors:
+            return None
         raise ValidationError(
             {'__all__': f'Row {row.row_number} could not be imported.'}
         ) from exc
@@ -1335,6 +1398,7 @@ MUTABLE_REVERT = (
     'kind',
     'source_system',
     'source_activity_id',
+    'import_batch_id',
 )
 
 
@@ -1353,6 +1417,8 @@ def rollback_batch(batch, *, actor, decisions: dict | None = None):
     locked = ImportBatch.all_objects.select_for_update().get(pk=batch.pk)
     if locked.status != ImportBatch.Status.COMMITTED:
         raise ValidationError('Only a committed batch can be rolled back.')
+    if locked.purged_at is not None:
+        raise ValidationError('A purged batch cannot be rolled back.')
     pending = []
     links = list(locked.links.select_related('event'))
     for link in links:
@@ -1370,6 +1436,15 @@ def rollback_batch(batch, *, actor, decisions: dict | None = None):
             link.rollback_choice = 'keep'
             link.save(update_fields=['rollback_choice'])
             continue
+        if (
+            link.action
+            in {
+                ImportLink.Action.UPDATED,
+                ImportLink.Action.RESTORED,
+            }
+            and not link.preimage
+        ):
+            raise ValidationError('This import can no longer be rolled back.')
         if link.action == ImportLink.Action.UPDATED:
             _revert_update(event, link, actor)
         elif link.action == ImportLink.Action.RESTORED:
@@ -1391,6 +1466,8 @@ def _revert_update(event, link, actor):
     preimage = link.preimage or {}
     for name in MUTABLE_REVERT:
         source_name = 'attributed_to' if name == 'attributed_to_id' else name
+        if name == 'import_batch_id':
+            source_name = 'import_batch'
         if source_name not in preimage:
             continue
         value = preimage[source_name]
@@ -1557,7 +1634,6 @@ def purge_expired(*, now=None) -> int:
                     continue
                 ImportFile.objects.filter(batch=locked).delete()
                 locked.rows.update(raw={}, mapped={}, warnings=[])
-                locked.links.update(preimage={})
                 if locked.status == ImportBatch.Status.STAGED:
                     locked.status = ImportBatch.Status.ABANDONED
                 locked.stored_name = ''
