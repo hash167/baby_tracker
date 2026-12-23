@@ -26,7 +26,8 @@ def _parent(client, *, timezone='UTC'):
 
 def test_history_requires_login_and_lists_the_local_day(client):
     anon = client.get('/history/')
-    assert anon.status_code == 302 and '/login/' in anon['Location']
+    assert anon.status_code == 200 and 'id="history-tab"' in anon.content.decode()
+    assert client.get('/timeline/').status_code == 302
     _household, baby, parent = _parent(client)
     create_diaper(
         actor=parent,

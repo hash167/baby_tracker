@@ -112,6 +112,27 @@ def activity(request):
 
 @require_safe
 def history(request, day=None):
+    # The tab shell stays public, matching Activity. Household rows need a login.
+    if request.membership is None:
+        today = timezone.now().date()
+        return render(
+            request,
+            'tracker/history.html',
+            {
+                'active_tab': 'history',
+                'baby': None,
+                'day': today,
+                'previous_day': today - timedelta(days=1),
+                'next_day': today + timedelta(days=1),
+                'events': [],
+                'diaper_counts': {
+                    choice: 0 for choice, _label in Event.DiaperType.choices
+                },
+                'since_diaper': None,
+                'marker': '0',
+                'idempotency_key': '',
+            },
+        )
     return timeline(request, day=day)
 
 

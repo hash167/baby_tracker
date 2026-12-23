@@ -12,6 +12,7 @@
   {% if baby %}<p class="muted">{{ baby.name }}</p>{% endif %}
   <p>Since last diaper: {{ since_diaper|ago }}</p>
 
+  {% if nav_membership %}
   <h2>Diaper</h2>
   <form method="post" action="{% url 'diaper-create' %}" hx-boost="false">
     {% csrf_token %}
@@ -29,6 +30,7 @@
       <textarea name="notes" maxlength="2000" rows="2"></textarea>
     </label>
   </form>
+  {% endif %}
   <div class="row spread day-nav">
     <a href="{% url 'timeline-day' previous_day|date:'Y-m-d' %}">Previous day</a>
     <h2>{{ day|date:"l, N j, Y" }}</h2>

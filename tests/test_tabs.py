@@ -4,11 +4,7 @@ from __future__ import annotations
 
 import re
 
-import pytest
 from django.conf import settings
-
-from tests.helpers import add_member, login, make_household
-from tracker.extra_models import Role
 
 
 def _tabbar_html(response) -> str:
@@ -53,13 +49,7 @@ def test_activity_route_renders_activity_tab(client):
     assert 'aria-current="page"' not in tabs['History']
 
 
-@pytest.mark.django_db
 def test_history_route_renders_history_tab(client):
-    household, _baby, admin = make_household()
-    parent, _membership = add_member(
-        household, Role.PARENT, actor=admin, username='synth_tab_parent'
-    )
-    login(client, parent)
     response = client.get('/history/')
     assert response.status_code == 200
     assert response.context['active_tab'] == 'history'
