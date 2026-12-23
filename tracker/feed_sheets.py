@@ -9,20 +9,24 @@ from __future__ import annotations
 from datetime import timedelta
 
 from django.core.exceptions import ValidationError
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from tracker.clock import ensure_aware, reject_if_too_far_future, require_key
-from tracker.exceptions import VersionConflict
-from tracker.extra_models import RequestKey
+from tracker.exceptions import DeletedRecord, VersionConflict
 from tracker.feeds import (
+    _close_open_segment,
+    _lock_baby,
+    _manual_durations,
+    _remember,
+    _replay,
     apply_timer,
     create_manual_feed,
     current_side,
     open_feed,
-    update_feed_totals,
+    segment_seconds,
 )
-from tracker.models import BabyProfile, Event
+from tracker.models import Event
 
 
 def press_side(
@@ -62,9 +66,7 @@ def press_side(
         action=action,
         side=side,
         idempotency_key=idempotency_key,
-        expected_version=session.version
-        if expected_version is None
-        else expected_version,
+        expected_version=expected_version,
         now=now,
     )
 
@@ -93,6 +95,8 @@ def save_breast(
         and session.feed_state == Event.FeedState.ACTIVE
         and (not event_id or str(session.pk) == str(event_id))
     ):
+        if typed:
+            raise ValidationError('Pause the timer before editing side durations.')
         return _keep_running_breast(
             actor=actor,
             baby=baby,
@@ -105,56 +109,31 @@ def save_breast(
             else session.version,
         )
     if event_id and (session is None or str(session.pk) != str(event_id)):
-        event = _feed(baby, event_id)
-        left, right = _typed_or_stored(event, left_seconds, right_seconds, typed)
-        update_feed_totals(
-            actor=actor,
-            event=event,
-            expected_version=expected_version
-            if expected_version is not None
-            else event.version,
-            left_seconds=left,
-            right_seconds=right,
-            notes=notes,
-            occurred_at=occurred_at,
-        )
-        event.feed_ended_at = occurred_at + timedelta(seconds=left + right)
-        event.save(actor=actor, expected_version=event.version)
-        return event, False
-    if session is not None:
-        finished, replay = apply_timer(
+        return _update_existing_breast(
             actor=actor,
             baby=baby,
-            action='finish',
-            side='',
+            event_id=event_id,
+            occurred_at=occurred_at,
+            left_seconds=left_seconds,
+            right_seconds=right_seconds,
+            typed=typed,
+            notes=notes,
             idempotency_key=idempotency_key,
-            expected_version=session.version,
+            expected_version=expected_version,
+        )
+    if session is not None:
+        return _finish_open_breast(
+            actor=actor,
+            baby=baby,
+            occurred_at=occurred_at,
+            left_seconds=left_seconds,
+            right_seconds=right_seconds,
+            typed=typed,
+            notes=notes,
+            idempotency_key=idempotency_key,
+            expected_version=expected_version,
             now=now,
         )
-        if replay:
-            return finished, True
-        if typed:
-            left, right = _seconds_pair(left_seconds, right_seconds)
-        else:
-            left = int(finished.left_seconds or 0)
-            right = int(finished.right_seconds or 0)
-            if left + right == 0:
-                if finished.end_side == Event.Side.RIGHT:
-                    right = 1
-                else:
-                    left = 1
-        update_feed_totals(
-            actor=actor,
-            event=finished,
-            expected_version=finished.version,
-            left_seconds=left,
-            right_seconds=right,
-            notes=notes,
-            occurred_at=occurred_at,
-        )
-        finished.feed_ended_at = occurred_at + timedelta(seconds=left + right)
-        finished.save(actor=actor, expected_version=finished.version)
-        return finished, False
     left, right = _seconds_pair(left_seconds, right_seconds)
     side = Event.Side.LEFT if left >= right else Event.Side.RIGHT
     return create_manual_feed(
@@ -171,6 +150,122 @@ def save_breast(
     )
 
 
+def _update_existing_breast(
+    *,
+    actor,
+    baby,
+    event_id,
+    occurred_at,
+    left_seconds,
+    right_seconds,
+    typed: bool,
+    notes: str,
+    idempotency_key: str,
+    expected_version: int | None,
+):
+    key = require_key(idempotency_key)
+    notes = _short_notes(notes)
+    try:
+        with transaction.atomic():
+            _lock_baby(baby)
+            prior = _replay(actor, 'feed', key, baby)
+            if prior is not None:
+                return prior, True
+            event = _feed(baby, event_id)
+            if event.deleted_at is not None:
+                raise DeletedRecord(model_label=Event._meta.label, pk=event.pk)
+            if expected_version is not None and event.version != expected_version:
+                raise VersionConflict(
+                    model_label=Event._meta.label,
+                    pk=event.pk,
+                    expected_version=expected_version,
+                    current_version=event.version,
+                )
+            left, right = _typed_or_stored(event, left_seconds, right_seconds, typed)
+            left, right = _manual_durations(left, right)
+            event.left_seconds = left
+            event.right_seconds = right
+            event.totals_overridden = True
+            event.notes = notes
+            event.occurred_at = occurred_at
+            event.feed_ended_at = occurred_at + timedelta(seconds=left + right)
+            event.save(actor=actor, expected_version=event.version)
+            _remember(actor, 'feed', key, 'save', event)
+            event.refresh_from_db()
+            return event, False
+    except IntegrityError:
+        prior = _replay(actor, 'feed', key, baby)
+        if prior is not None:
+            return prior, True
+        raise
+
+
+def _finish_open_breast(
+    *,
+    actor,
+    baby,
+    occurred_at,
+    left_seconds,
+    right_seconds,
+    typed: bool,
+    notes: str,
+    idempotency_key: str,
+    expected_version: int | None,
+    now,
+):
+    key = require_key(idempotency_key)
+    notes = _short_notes(notes)
+    typed_pair = None
+    if typed:
+        typed_pair = _manual_durations(*_seconds_pair(left_seconds, right_seconds))
+    try:
+        with transaction.atomic():
+            _lock_baby(baby)
+            prior = _replay(actor, 'feed', key, baby)
+            if prior is not None:
+                return prior, True
+            session = open_feed(baby)
+            if session is None:
+                raise ValidationError('There is no active feed.')
+            if expected_version is not None and session.version != expected_version:
+                raise VersionConflict(
+                    model_label=Event._meta.label,
+                    pk=session.pk,
+                    expected_version=expected_version,
+                    current_version=session.version,
+                )
+            if session.feed_state == Event.FeedState.ACTIVE and typed:
+                raise ValidationError('Pause the timer before editing side durations.')
+            _close_open_segment(session, now)
+            if typed_pair is not None:
+                left, right = typed_pair
+                overridden = True
+            else:
+                left, right = segment_seconds(session, now=now)
+                if left + right == 0:
+                    if session.end_side == Event.Side.RIGHT:
+                        right = 1
+                    else:
+                        left = 1
+                overridden = False
+            session.feed_state = Event.FeedState.FINISHED
+            session.left_seconds = left
+            session.right_seconds = right
+            session.totals_overridden = overridden
+            session.notes = notes
+            session.occurred_at = occurred_at
+            session.feed_ended_at = occurred_at + timedelta(seconds=left + right)
+            session.save(actor=actor, expected_version=session.version)
+            _remember(actor, 'feed', key, 'save', session)
+            session.refresh_from_db()
+            return session, False
+    except IntegrityError:
+        prior = _replay(actor, 'feed', key, baby)
+        if prior is not None:
+            return prior, True
+        raise
+
+
 def _keep_running_breast(
     *,
     actor,
@@ -185,33 +280,10 @@ def _keep_running_breast(
     key = require_key(idempotency_key)
     notes = _short_notes(notes)
     with transaction.atomic():
-        BabyProfile.all_objects.select_for_update().get(pk=baby.pk)
-        prior = (
-            RequestKey.objects.filter(actor=actor, scope='feed', key=key)
-            .select_related('event')
-            .first()
-        )
+        _lock_baby(baby)
+        prior = _replay(actor, 'feed', key, baby)
         if prior is not None:
-            if prior.event_id is None or prior.event is None:
-                raise ValidationError(
-                    {
-                        'idempotency_key': (
-                            'This request key was already used for a deleted entry.'
-                        )
-                    }
-                )
-            if (
-                prior.event.household_id != baby.household_id
-                or prior.event.baby_id != baby.pk
-            ):
-                raise ValidationError(
-                    {
-                        'idempotency_key': (
-                            'This request key belongs to a different baby.'
-                        )
-                    }
-                )
-            return prior.event, True
+            return prior, True
         session.refresh_from_db()
         if session.feed_state != Event.FeedState.ACTIVE:
             raise ValidationError('The feed is not running.')
@@ -225,9 +297,7 @@ def _keep_running_breast(
         session.notes = notes
         session.occurred_at = occurred_at
         session.save(actor=actor, expected_version=session.version)
-        RequestKey.objects.create(
-            actor=actor, scope='feed', key=key, action='save', event=session
-        )
+        _remember(actor, 'feed', key, 'save', session)
         session.refresh_from_db()
         return session, False
 

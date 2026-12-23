@@ -3,6 +3,7 @@
      data-left="{{ left_seconds }}"
      data-right="{{ right_seconds }}"
      data-running-side="{{ running_side }}"
+     data-clock-edited="{{ clock_edited }}"
      data-server-now="{{ server_now }}"
      data-zone="{{ zone }}">
   <header class="feed-bar">
@@ -95,7 +96,7 @@
       <input type="hidden" name="action" value="save">
       <input type="hidden" name="version" value="{{ event.version|default:'' }}">
       <input type="hidden" name="event_id" value="{{ event.pk|default:'' }}">
-      <input type="hidden" name="clock_edited" value="" data-clock-edited>
+      <input type="hidden" name="clock_edited" value="{{ clock_edited }}" data-clock-edited>
       <input type="hidden" name="occurred_at" id="feed-start-value" value="{{ start.local_value }}">
       <button type="button" class="sleep-row" data-toggle-picker="start" aria-expanded="false">
         <span>Start Time</span>

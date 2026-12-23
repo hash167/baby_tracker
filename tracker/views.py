@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import uuid
 from datetime import date, datetime, timedelta
 from urllib.parse import quote, unquote, urlencode
@@ -59,6 +60,7 @@ from tracker.exceptions import VersionConflict
 from tracker.extra_models import Invitation, Membership, Role, TrackedSession
 from tracker.feed_sheets import press_side, save_breast
 from tracker.feeds import (
+    MAX_SIDE_SECONDS,
     apply_timer,
     current_side,
     display_totals,
@@ -1144,9 +1146,12 @@ def sleep_act(request):
 
 def _clock_number(text, field):
     try:
-        return float(text)
+        value = float(text)
     except ValueError as exc:
         raise ValidationError({field: 'Enter a number.'}) from exc
+    if not math.isfinite(value):
+        raise ValidationError({field: 'Enter a finite number.'})
+    return value
 
 
 def _posted_side_seconds(request, side):
@@ -1159,13 +1164,17 @@ def _posted_side_seconds(request, side):
         text = (minutes_raw or '').strip()
         if text == '':
             return None
-        try:
-            minutes = float(text)
-        except ValueError as exc:
+        minutes = _clock_number(text, f'{side}_minutes')
+        if minutes < 0:
             raise ValidationError(
-                {f'{side}_minutes': 'Enter a number of minutes.'}
-            ) from exc
-        return int(round(minutes * 60))
+                {f'{side}_minutes': 'Enter a time that is not negative.'}
+            )
+        total = minutes * 60
+        if not math.isfinite(total) or total > MAX_SIDE_SECONDS:
+            raise ValidationError(
+                {f'{side}_minutes': 'Side durations cannot exceed 24 hours.'}
+            )
+        return int(round(total))
     minutes_text = (minutes_raw or '').strip()
     seconds_text = (request.POST.get(seconds_key) or '').strip()
     if minutes_text == '' and seconds_text == '':
@@ -1176,10 +1185,44 @@ def _posted_side_seconds(request, side):
     seconds = 0.0 if seconds_text == '' else _clock_number(seconds_text, seconds_key)
     if minutes < 0 or seconds < 0:
         raise ValidationError({f'{side}_minutes': 'Enter a time that is not negative.'})
-    return int(round(minutes * 60 + seconds))
+    total = minutes * 60 + seconds
+    if not math.isfinite(total) or total > MAX_SIDE_SECONDS:
+        raise ValidationError(
+            {f'{side}_minutes': 'Side durations cannot exceed 24 hours.'}
+        )
+    return int(round(total))
 
 
-def _feed_sheet_context(request, *, event=None, error=''):
+def _feed_error_event(baby, event_id):
+    if not event_id:
+        return None
+    try:
+        return Event.objects.filter(
+            pk=event_id, baby=baby, kind=Event.Kind.FEED
+        ).first()
+    except ValidationError, ValueError:
+        return None
+
+
+def _feed_error_overrides(request):
+    overrides = {'notes': request.POST.get('notes') or ''}
+    if request.POST.get('clock_edited') == '1':
+        overrides['clock_edited'] = '1'
+        for key, target in (
+            ('left_minutes', 'left_minutes'),
+            ('left_seconds', 'left_remainder'),
+            ('right_minutes', 'right_minutes'),
+            ('right_seconds', 'right_remainder'),
+        ):
+            if key in request.POST:
+                overrides[target] = (request.POST.get(key) or '').strip()
+    raw_when = (request.POST.get('occurred_at') or '').strip()
+    if raw_when:
+        overrides['occurred_at'] = raw_when
+    return overrides
+
+
+def _feed_sheet_context(request, *, event=None, error='', overrides=None):
     baby = _baby(request)
     now = timezone.now()
     zone = zone_or_utc(request.household.timezone)
@@ -1195,29 +1238,44 @@ def _feed_sheet_context(request, *, event=None, error=''):
         right = int(shown_right or 0)
         if editing.feed_state == Event.FeedState.ACTIVE:
             running_side = current_side(editing, now=now)
-    editable = editing is None or can_edit_event(request.membership, editing)
+    editable = (
+        can_create(request.membership)
+        if editing is None
+        else can_edit_event(request.membership, editing)
+    )
     show_timer = editing is None or editing.feed_state in (
         Event.FeedState.ACTIVE,
         Event.FeedState.PAUSED,
     )
+    overrides = overrides or {}
+    if overrides.get('occurred_at'):
+        try:
+            parsed = datetime.fromisoformat(overrides['occurred_at'])
+            if 2 <= parsed.year <= 9998:
+                start_at = (
+                    parsed.replace(tzinfo=zone) if parsed.tzinfo is None else parsed
+                )
+        except ValueError:
+            pass
     return {
         'event': editing,
         'error': error,
         'editable': editable,
         'show_timer': show_timer,
         'running_side': running_side,
+        'clock_edited': overrides.get('clock_edited', ''),
         'left_seconds': left,
         'right_seconds': right,
-        'left_minutes': left // 60,
-        'right_minutes': right // 60,
-        'left_remainder': left % 60,
-        'right_remainder': right % 60,
+        'left_minutes': overrides.get('left_minutes', left // 60),
+        'right_minutes': overrides.get('right_minutes', right // 60),
+        'left_remainder': overrides.get('left_remainder', left % 60),
+        'right_remainder': overrides.get('right_remainder', right % 60),
         'total_minutes': (left + right) // 60,
         'total_remainder': (left + right) % 60,
         'last_side': last_side_used(baby) if baby is not None else '',
-        'notes': editing.notes if editing is not None else '',
-        'zone': request.household.timezone,
-        'server_now': now.isoformat(),
+        'notes': overrides.get('notes', editing.notes if editing is not None else ''),
+        'zone': getattr(zone, 'key', str(zone)),
+        'server_now': now.isoformat(timespec='milliseconds'),
         'start': _clock_parts(start_at, zone),
         'start_label': when_label(start_at),
         'days': _sleep_days(local_now.date(), start_at.astimezone(zone).date()),
@@ -1260,10 +1318,10 @@ def feed_act(request):
     if baby is None:
         return HttpResponseForbidden('You cannot do that.')
     action = (request.POST.get('action') or 'save').strip()
+    event_id = (request.POST.get('event_id') or '').strip() or None
     record_functional_attributes(event_type='feed', role=request.membership.role)
     event = None
     try:
-        event_id = (request.POST.get('event_id') or '').strip() or None
         version_raw = (request.POST.get('version') or '').strip()
         expected = int(version_raw) if version_raw else None
         key = request.POST.get('idempotency_key') or ''
@@ -1316,7 +1374,10 @@ def feed_act(request):
             request,
             'tracker/feed_breast.html',
             _feed_sheet_context(
-                request, error='This entry changed. Reload and try again.'
+                request,
+                event=_feed_error_event(baby, event_id),
+                error='This entry changed. Reload and try again.',
+                overrides=_feed_error_overrides(request),
             ),
             status=409,
         )
@@ -1328,7 +1389,12 @@ def feed_act(request):
         return render(
             request,
             'tracker/feed_breast.html',
-            _feed_sheet_context(request, error=message),
+            _feed_sheet_context(
+                request,
+                event=_feed_error_event(baby, event_id),
+                error=message,
+                overrides=_feed_error_overrides(request),
+            ),
             status=400,
         )
     except Exception:
@@ -1337,7 +1403,12 @@ def feed_act(request):
         return render(
             request,
             'tracker/feed_breast.html',
-            _feed_sheet_context(request, error='Not saved'),
+            _feed_sheet_context(
+                request,
+                event=_feed_error_event(baby, event_id),
+                error='Not saved',
+                overrides=_feed_error_overrides(request),
+            ),
             status=500,
         )
     record_functional_attributes(event_type='feed', outcome='success')

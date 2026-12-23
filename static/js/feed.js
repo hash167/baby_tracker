@@ -115,8 +115,15 @@
     paintTotal(node, left, right);
   }
 
+  function stopTick() {
+    if (tickTimer) {
+      window.clearInterval(tickTimer);
+      tickTimer = null;
+    }
+  }
+
   function bindTick() {
-    if (tickTimer) window.clearInterval(tickTimer);
+    stopTick();
     tickBreast();
     tickTimer = window.setInterval(tickBreast, 250);
   }
@@ -140,7 +147,13 @@
   }
 
   document.addEventListener('click', function (event) {
-    var opener = event.target.closest && event.target.closest('[data-open-feed]');
+    var target = event.target;
+    if (target && target.id === 'feed-dialog' && target.close) {
+      stopTick();
+      target.close();
+      return;
+    }
+    var opener = target && target.closest && target.closest('[data-open-feed]');
     if (opener) {
       if (opener.tagName === 'A') event.preventDefault();
       var dialog = hostDialog();
@@ -151,14 +164,15 @@
       load(sheetUrl);
       return;
     }
-    if (event.target.closest && event.target.closest('[data-close-feed]')) {
+    if (target && target.closest && target.closest('[data-close-feed]')) {
+      stopTick();
       var openDialog = hostDialog();
       if (openDialog && openDialog.close) openDialog.close();
       return;
     }
     var node = document.querySelector('#feed-sheet-host .feed-sheet');
-    if (!node || !node.contains(event.target)) return;
-    var toggle = event.target.closest('[data-toggle-picker]');
+    if (!node || !node.contains(target)) return;
+    var toggle = target.closest('[data-toggle-picker]');
     if (toggle) {
       var name = toggle.getAttribute('data-toggle-picker');
       var picker = node.querySelector('[data-picker="' + name + '"]');
@@ -175,7 +189,7 @@
       writeStart(node);
       return;
     }
-    var wheelButton = event.target.closest('.wheel-col button');
+    var wheelButton = target.closest('.wheel-col button');
     if (!wheelButton) return;
     var column = wheelButton.parentElement;
     column.querySelectorAll('button').forEach(function (button) {
@@ -218,12 +232,21 @@
     syncEditedClock(node);
   });
 
-  var dialog = hostDialog();
-  if (dialog) {
-    dialog.addEventListener('click', function (event) {
-      if (event.target === dialog && dialog.close) dialog.close();
-    });
-  }
+  document.addEventListener('close', function (event) {
+    if (event.target && event.target.id === 'feed-dialog') {
+      stopTick();
+    }
+  }, true);
+
+  document.body.addEventListener('htmx:beforeSwap', function (event) {
+    var target = event.detail && event.detail.target;
+    var xhr = event.detail && event.detail.xhr;
+    if (!target || target.id !== 'feed-sheet-host' || !xhr) return;
+    if (xhr.status === 400 || xhr.status === 409 || xhr.status === 500) {
+      event.detail.shouldSwap = true;
+      event.detail.isError = false;
+    }
+  });
 
   document.body.addEventListener('htmx:afterSwap', function (event) {
     var target = event.detail && event.detail.target;
@@ -237,6 +260,7 @@
   });
 
   function closeFeed() {
+    stopTick();
     var openDialog = hostDialog();
     if (openDialog && openDialog.close) openDialog.close();
   }
@@ -247,7 +271,14 @@
   window.addEventListener('pageshow', tickBreast);
   document.body.addEventListener('close-feed', closeFeed);
   document.body.addEventListener('htmx:afterRequest', function (event) {
-    if (!event.detail.successful) return;
+    var target = event.detail && event.detail.target;
+    if (!event.detail.successful) {
+      if (pendingOpen && ((target && target.id === 'feed-sheet-host')
+          || (event.detail.elt && event.detail.elt.id === 'feed-dialog'))) {
+        pendingOpen = false;
+      }
+      return;
+    }
     var form = event.detail.elt;
     if (!form || !form.matches || !form.matches('[data-feed-form]')) return;
     closeFeed();

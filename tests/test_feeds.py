@@ -256,3 +256,163 @@ def test_breastfeed_sheet_routes_audit_actor_and_cross_household(client):
     assert foreign.notes == ''
     activity = client.get('/')
     assert b'data-open-feed' in activity.content
+
+
+def test_feed_atomicity_concurrency_running_edit_error_echo_and_bounds(client):
+    _household, baby, parent = _parent(client)
+    start = dj_timezone.now() - timedelta(minutes=10)
+
+    # Stale press_side with expected_version=None while a session is open conflicts.
+    active, _replay = press_side(
+        actor=parent,
+        baby=baby,
+        side='left',
+        idempotency_key='active-1',
+        expected_version=None,
+        now=start,
+    )
+    with pytest.raises(VersionConflict):
+        press_side(
+            actor=parent,
+            baby=baby,
+            side='right',
+            idempotency_key='stale-start',
+            expected_version=None,
+            now=start + timedelta(minutes=1),
+        )
+
+    # Editing side durations while the timer is running is rejected.
+    with pytest.raises(ValidationError, match='Pause the timer'):
+        save_breast(
+            actor=parent,
+            baby=baby,
+            occurred_at=start,
+            left_seconds=120,
+            right_seconds=60,
+            notes='edited while running',
+            idempotency_key='running-clock-edit',
+            expected_version=active.version,
+            now=start + timedelta(minutes=2),
+        )
+
+    # Paused feed finish is atomic: invalid 0/0 totals leave it PAUSED with no key consumed.
+    paused, _replay = press_side(
+        actor=parent,
+        baby=baby,
+        side='left',
+        idempotency_key='pause-1',
+        expected_version=active.version,
+        now=start + timedelta(minutes=2),
+    )
+    with pytest.raises(ValidationError, match='longer than zero'):
+        save_breast(
+            actor=parent,
+            baby=baby,
+            occurred_at=start,
+            left_seconds=0,
+            right_seconds=0,
+            notes='must not lose',
+            idempotency_key='atomic-finish-key',
+            expected_version=paused.version,
+            now=start + timedelta(minutes=3),
+        )
+    paused.refresh_from_db()
+    assert paused.feed_state == Event.FeedState.PAUSED
+    assert paused.notes == ''
+
+    # Retrying with the SAME key and valid totals finishes atomically in one save.
+    finished, replay = save_breast(
+        actor=parent,
+        baby=baby,
+        occurred_at=start,
+        left_seconds=180,
+        right_seconds=60,
+        notes='kept note',
+        idempotency_key='atomic-finish-key',
+        expected_version=paused.version,
+        now=start + timedelta(minutes=3),
+    )
+    assert replay is False
+    assert finished.feed_state == Event.FeedState.FINISHED
+    assert finished.notes == 'kept note'
+    assert finished.left_seconds == 180 and finished.right_seconds == 60
+    assert finished.feed_ended_at == start + timedelta(seconds=240)
+    assert finished.history().filter(action='update').count() == 2  # pause + finish
+
+    # Existing-feed edit is atomic (1 update row) and replays on duplicate key.
+    edited, replay = save_breast(
+        actor=parent,
+        baby=baby,
+        occurred_at=start,
+        left_seconds=240,
+        right_seconds=120,
+        notes='updated note',
+        idempotency_key='edit-existing-1',
+        event_id=finished.pk,
+        expected_version=finished.version,
+        now=start + timedelta(minutes=4),
+    )
+    assert replay is False
+    assert edited.feed_ended_at == start + timedelta(seconds=360)
+    assert edited.history().filter(action='update').count() == 3
+    replayed, replay = save_breast(
+        actor=parent,
+        baby=baby,
+        occurred_at=start,
+        left_seconds=240,
+        right_seconds=120,
+        notes='updated note',
+        idempotency_key='edit-existing-1',
+        event_id=finished.pk,
+        expected_version=finished.version,
+        now=start + timedelta(minutes=4),
+    )
+    assert replay is True and replayed.pk == edited.pk
+    assert replayed.history().filter(action='update').count() == 3
+
+    # HTTP error re-renders keep target event_id and echo submitted values.
+    conflict = client.post(
+        '/feeds/',
+        {
+            'action': 'save',
+            'event_id': str(edited.pk),
+            'version': edited.version + 99,
+            'clock_edited': '1',
+            'left_minutes': '5',
+            'left_seconds': '30',
+            'right_minutes': '2',
+            'right_seconds': '0',
+            'notes': 'echoed draft',
+            'occurred_at': start.strftime('%Y-%m-%dT%H:%M'),
+            'idempotency_key': 'echo-conflict',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert conflict.status_code == 409
+    body = conflict.content.decode()
+    assert f'name="event_id" value="{edited.pk}"' in body
+    assert 'echoed draft' in body
+    assert 'data-minutes="left" value="5"' in body
+    assert 'data-clock-edited="1"' in body
+
+    # Non-finite and excessive clock numbers return 400 (never 500 OverflowError).
+    for bad_minutes in ('inf', 'nan', '1e309', '2000', '-1'):
+        res = client.post(
+            '/feeds/',
+            {
+                'action': 'save',
+                'event_id': str(edited.pk),
+                'version': edited.version,
+                'clock_edited': '1',
+                'left_minutes': bad_minutes,
+                'left_seconds': '0',
+                'right_minutes': '0',
+                'right_seconds': '0',
+                'notes': 'bad number',
+                'occurred_at': start.strftime('%Y-%m-%dT%H:%M'),
+                'idempotency_key': f'bad-num-{bad_minutes}',
+            },
+            HTTP_HX_REQUEST='true',
+        )
+        assert res.status_code == 400
+        assert f'name="event_id" value="{edited.pk}"' in res.content.decode()

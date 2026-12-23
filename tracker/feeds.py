@@ -334,6 +334,9 @@ def _open_segment(session, side, when):
     FeedingSegment.objects.create(session=session, side=side, started_at=when)
 
 
+MAX_SIDE_SECONDS = 24 * 3600
+
+
 def _manual_durations(left, right):
     if left is None or right is None:
         raise ValidationError(
@@ -341,6 +344,8 @@ def _manual_durations(left, right):
         )
     if left < 0 or right < 0:
         raise ValidationError('Durations cannot be negative.')
+    if left > MAX_SIDE_SECONDS or right > MAX_SIDE_SECONDS:
+        raise ValidationError('Side durations cannot exceed 24 hours.')
     if left == 0 and right == 0:
         raise ValidationError('At least one side must be longer than zero.')
     return int(left), int(right)
