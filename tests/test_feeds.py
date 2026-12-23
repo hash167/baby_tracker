@@ -136,6 +136,7 @@ def test_press_side_and_save_breast_keep_one_open_feed():
         right_seconds=None,
         notes='timer feed',
         idempotency_key='side-save',
+        expected_version=paused.version,
         now=start + timedelta(minutes=3),
     )
     assert saved.feed_state == Event.FeedState.FINISHED
@@ -527,3 +528,161 @@ def test_feed_atomicity_concurrency_running_edit_error_echo_and_bounds(client):
         {'action': 'start', 'side': 'right', 'idempotency_key': 'plain-start'},
     )
     assert plain_start.status_code == 302 and plain_start['Location'] == '/history/'
+
+
+@pytest.mark.django_db
+def test_breast_review_round_fixes(client):
+    _household, baby, parent = _parent(client, username='synth_feed_review')
+
+    start = (dj_timezone.now() - timedelta(minutes=10)).replace(
+        second=37, microsecond=0
+    )
+    active, _r = press_side(
+        actor=parent,
+        baby=baby,
+        side='right',
+        idempotency_key='r-start',
+        expected_version=None,
+        now=start,
+    )
+
+    # Missing expected_version on an active open feed must raise VersionConflict.
+    with pytest.raises(VersionConflict):
+        save_breast(
+            actor=parent,
+            baby=baby,
+            occurred_at=start.replace(second=0),
+            left_seconds=None,
+            right_seconds=None,
+            notes='should not overwrite',
+            idempotency_key='r-active-no-ver',
+            expected_version=None,
+            now=start + timedelta(minutes=1),
+        )
+
+    # Saving while running keeps seconds when the minute is unchanged.
+    kept, _r = save_breast(
+        actor=parent,
+        baby=baby,
+        occurred_at=start.replace(second=0),
+        left_seconds=None,
+        right_seconds=None,
+        notes='keep seconds',
+        idempotency_key='r-keep-sec',
+        expected_version=active.version,
+        now=start + timedelta(minutes=1),
+    )
+    assert kept.occurred_at == start
+
+    # Moving start time past the first segment while running is rejected.
+    with pytest.raises(ValidationError):
+        save_breast(
+            actor=parent,
+            baby=baby,
+            occurred_at=(start + timedelta(minutes=2)).replace(second=0),
+            left_seconds=None,
+            right_seconds=None,
+            notes='too late',
+            idempotency_key='r-late-start',
+            expected_version=kept.version,
+            now=start + timedelta(minutes=3),
+        )
+
+    # apply_timer finish on a 0/0 session records at least 1s on the last side.
+    zero_done, _r = apply_timer(
+        actor=parent,
+        baby=baby,
+        action='finish',
+        side='',
+        idempotency_key='r-zero-finish',
+        expected_version=kept.version,
+        now=start,
+    )
+    assert zero_done.left_seconds == 0 and zero_done.right_seconds == 1
+
+    # Missing expected_version on a paused open feed must raise VersionConflict.
+    p_start = (dj_timezone.now() - timedelta(minutes=5)).replace(microsecond=0)
+    p_act, _r = press_side(
+        actor=parent,
+        baby=baby,
+        side='left',
+        idempotency_key='r-p-start',
+        expected_version=None,
+        now=p_start,
+    )
+    paused, _r = press_side(
+        actor=parent,
+        baby=baby,
+        side='left',
+        idempotency_key='r-p-pause',
+        expected_version=p_act.version,
+        now=p_start,
+    )
+    with pytest.raises(VersionConflict):
+        save_breast(
+            actor=parent,
+            baby=baby,
+            occurred_at=p_start.replace(second=0),
+            left_seconds=60,
+            right_seconds=0,
+            notes='should not steal',
+            idempotency_key='r-paused-no-ver',
+            expected_version=None,
+            now=p_start + timedelta(seconds=10),
+        )
+    # Finish cleanly for subsequent tests.
+    apply_timer(
+        actor=parent,
+        baby=baby,
+        action='finish',
+        side='',
+        idempotency_key='r-p-done',
+        expected_version=paused.version,
+        now=p_start,
+    )
+
+    # Notes-only edit on a finished feed with null/0/0 durations succeeds.
+    null_feed = Event(
+        baby=baby,
+        kind=Event.Kind.FEED,
+        feed_source=Event.FeedSource.MANUAL,
+        feed_state=Event.FeedState.FINISHED,
+        occurred_at=start - timedelta(hours=1),
+        feed_ended_at=start - timedelta(hours=1),
+        left_seconds=None,
+        right_seconds=None,
+        notes='old',
+    )
+    null_feed.save(actor=parent)
+    edited_null, _r = save_breast(
+        actor=parent,
+        baby=baby,
+        occurred_at=null_feed.occurred_at.replace(second=0, microsecond=0),
+        left_seconds=None,
+        right_seconds=None,
+        notes='updated note',
+        idempotency_key='r-null-notes',
+        event_id=null_feed.pk,
+        expected_version=null_feed.version,
+        now=dj_timezone.now(),
+    )
+    assert edited_null.notes == 'updated note'
+    assert edited_null.left_seconds is None and edited_null.right_seconds is None
+
+    # Soft-deleted feed edit returns 409 instead of 500.
+    deleted_ver = edited_null.version
+    edited_null.delete(actor=parent, expected_version=edited_null.version)
+    res = client.post(
+        '/feeds/',
+        {
+            'action': 'save',
+            'event_id': str(edited_null.pk),
+            'version': str(deleted_ver),
+            'occurred_at': edited_null.occurred_at.strftime('%Y-%m-%dT%H:%M'),
+            'notes': 'after delete',
+            'idempotency_key': 'r-edit-deleted',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert res.status_code == 409
+    assert 'deleted' in res.content.decode().lower()

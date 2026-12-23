@@ -315,6 +315,11 @@ def _switch(session, actor, now):
 def _finish(session, actor, now):
     _close_open_segment(session, now)
     left, right = segment_seconds(session, now=now)
+    if left + right == 0:
+        if session.end_side == Event.Side.RIGHT:
+            right = 1
+        else:
+            left = 1
     session.feed_state = Event.FeedState.FINISHED
     session.feed_ended_at = now
     session.left_seconds = left

@@ -56,7 +56,7 @@ from tracker.access import (
 from tracker.clock import ensure_aware, reject_if_too_far_future
 from tracker.days import validate_iana_timezone, zone_or_utc
 from tracker.diapers import DIAPER_LABELS, create_diaper, log_save_failure
-from tracker.exceptions import VersionConflict
+from tracker.exceptions import DeletedRecord, VersionConflict
 from tracker.extra_models import Invitation, Membership, Role, TrackedSession
 from tracker.feed_sheets import press_side, save_breast
 from tracker.feeds import (
@@ -1354,7 +1354,7 @@ def feed_act(request):
             current = open_feed(baby)
             if target_id:
                 current = (
-                    Event.objects.filter(pk=target_id, baby=baby).first() or current
+                    Event.all_objects.filter(pk=target_id, baby=baby).first() or current
                 )
             if current is not None and not can_edit_event(request.membership, current):
                 return HttpResponseForbidden('You cannot do that.')
@@ -1399,6 +1399,19 @@ def feed_act(request):
                 overrides=_feed_error_overrides(request),
             ),
             status=400,
+        )
+    except DeletedRecord:
+        record_functional_attributes(event_type='feed', outcome='conflict')
+        return render(
+            request,
+            'tracker/feed_breast.html',
+            _feed_sheet_context(
+                request,
+                event=None,
+                error='This entry was deleted.',
+                overrides=_feed_error_overrides(request),
+            ),
+            status=409,
         )
     except Exception as exc:
         log_timer_failure(exc)

@@ -105,6 +105,13 @@ def save_breast(
         and session.feed_state == Event.FeedState.ACTIVE
         and (not event_id or str(session.pk) == str(event_id))
     ):
+        if expected_version is None:
+            raise VersionConflict(
+                model_label=Event._meta.label,
+                pk=session.pk,
+                expected_version=-1,
+                current_version=session.version,
+            )
         if typed:
             raise ValidationError('Pause the timer before editing side durations.')
         return _keep_running_breast(
@@ -114,9 +121,7 @@ def save_breast(
             occurred_at=occurred_at,
             notes=notes,
             idempotency_key=idempotency_key,
-            expected_version=expected_version
-            if expected_version is not None
-            else session.version,
+            expected_version=expected_version,
         )
     if event_id and (session is None or str(session.pk) != str(event_id)):
         return _update_existing_breast(
@@ -191,13 +196,15 @@ def _update_existing_breast(
                     expected_version=expected_version,
                     current_version=event.version,
                 )
-            left, right = _typed_or_stored(event, left_seconds, right_seconds, typed)
-            left, right = _manual_durations(left, right)
             start_changed = occurred_at.replace(
                 second=0, microsecond=0
             ) != event.occurred_at.replace(second=0, microsecond=0)
             event.notes = notes
-            if typed or start_changed or event.feed_ended_at is None:
+            if typed or start_changed:
+                left, right = _typed_or_stored(
+                    event, left_seconds, right_seconds, typed
+                )
+                left, right = _manual_durations(left, right)
                 event.left_seconds = left
                 event.right_seconds = right
                 event.totals_overridden = True
@@ -244,11 +251,13 @@ def _finish_open_breast(
             session = open_feed(baby)
             if session is None:
                 raise ValidationError('There is no active feed.')
-            if expected_version is not None and session.version != expected_version:
+            if expected_version is None or session.version != expected_version:
                 raise VersionConflict(
                     model_label=Event._meta.label,
                     pk=session.pk,
-                    expected_version=expected_version,
+                    expected_version=expected_version
+                    if expected_version is not None
+                    else -1,
                     current_version=session.version,
                 )
             if session.feed_state == Event.FeedState.ACTIVE and typed:
@@ -330,7 +339,16 @@ def _keep_running_breast(
                 current_version=session.version,
             )
         session.notes = notes
-        session.occurred_at = occurred_at
+        start_changed = occurred_at.replace(
+            second=0, microsecond=0
+        ) != session.occurred_at.replace(second=0, microsecond=0)
+        if start_changed:
+            earliest = session.segments.order_by('started_at').first()
+            if earliest is not None and occurred_at > earliest.started_at:
+                raise ValidationError(
+                    {'occurred_at': 'Start time cannot be after the first segment.'}
+                )
+            session.occurred_at = occurred_at
         session.save(actor=actor, expected_version=session.version)
         _remember(actor, 'feed', key, 'save', session)
         session.refresh_from_db()
@@ -338,7 +356,9 @@ def _keep_running_breast(
 
 
 def _feed(baby, event_id):
-    event = Event.objects.filter(pk=event_id, baby=baby, kind=Event.Kind.FEED).first()
+    event = Event.all_objects.filter(
+        pk=event_id, baby=baby, kind=Event.Kind.FEED
+    ).first()
     if event is None:
         raise ValidationError('That entry is no longer available.')
     return event
