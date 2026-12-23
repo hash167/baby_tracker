@@ -88,6 +88,14 @@ def _raise_integrity(exc: IntegrityError):
     raise
 
 
+def open_invite_email_conflict(exc: IntegrityError) -> bool:
+    """True when the open-invitation email unique index rejected the write."""
+    cause = exc.__cause__
+    name = getattr(getattr(cause, 'diag', None), 'constraint_name', '') or ''
+    text = f'{name} {exc}'
+    return 'invite_open_email_ci' in text or 'invite_open_email_global' in text
+
+
 def validate_aware_datetime(value):
     if value is None:
         return
@@ -188,7 +196,7 @@ def _mutable_fields(model):
         yield field
 
 
-def _audit_actor_id_field():
+def _audit_actor_id_field(*, null=False):
     """Match the user primary-key column without a foreign-key constraint."""
     internal_type = get_user_model()._meta.pk.get_internal_type()
     field_class = {
@@ -200,7 +208,7 @@ def _audit_actor_id_field():
         'BigIntegerField': models.BigIntegerField,
         'UUIDField': models.UUIDField,
     }.get(internal_type, models.IntegerField)
-    return field_class(db_index=True)
+    return field_class(db_index=True, null=null, blank=null)
 
 
 def _version_check(name: str) -> models.CheckConstraint:
@@ -248,7 +256,13 @@ class AuditableModel(models.Model):
         default_manager_name = 'objects'
         base_manager_name = 'all_objects'
 
-    def save(self, *args, actor=None, expected_version=None, **kwargs):
+    def save(
+        self,
+        *args,
+        actor=None,
+        expected_version=None,
+        **kwargs,
+    ):
         if args or kwargs:
             raise TypeError(
                 'Use save(actor=..., expected_version=...) so the version '
@@ -346,6 +360,8 @@ class AuditableModel(models.Model):
         except IntegrityError as exc:
             if inserted:
                 self._mark_unsaved()
+            if open_invite_email_conflict(exc):
+                raise
             _raise_integrity(exc)
         except Exception:
             if inserted:
@@ -376,7 +392,7 @@ class AuditableModel(models.Model):
                 return None
             now = dj_timezone.now()
             assignments['version'] = expected + 1
-            assignments['updated_by_id'] = actor_.pk
+            assignments['updated_by_id'] = None if actor_ is None else actor_.pk
             assignments['updated_at'] = now
             return assignments
 
@@ -445,6 +461,8 @@ class AuditableModel(models.Model):
                 )
                 self.refresh_from_db()
         except IntegrityError as exc:
+            if open_invite_email_conflict(exc):
+                raise
             _raise_integrity(exc)
 
     def _lock_current(self, expected_version):
@@ -916,3 +934,8 @@ class AuditEntry(models.Model):
         )
         entry.save()
         return entry
+
+
+# Imported for Django model discovery. Lives at the bottom so Household and
+# AuditEntry exist before the membership tables are defined.
+from tracker import extra_models as _extra_models  # noqa: E402, F401

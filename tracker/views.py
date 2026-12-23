@@ -1,10 +1,95 @@
-from django.http import HttpResponse
-from django.shortcuts import render
-from django.views.decorators.http import require_safe
+"""Server-rendered pages. Authorization is checked again in each view."""
+
+from __future__ import annotations
+
+from urllib.parse import quote, unquote, urlencode
+
+from django.contrib import admin, messages
+from django.contrib.admin.forms import AdminAuthenticationForm
+from django.contrib.auth import (
+    authenticate,
+    get_user_model,
+    login,
+    logout,
+    update_session_auth_hash,
+)
+from django.contrib.auth.forms import PasswordChangeForm
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.forms.utils import ErrorDict
+from django.http import Http404, HttpResponse, HttpResponseForbidden
+from django.shortcuts import redirect, render
+from django.urls import reverse
+from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
+from django.views.decorators.http import (
+    require_GET,
+    require_http_methods,
+    require_POST,
+    require_safe,
+)
+
+from config.telemetry import record_functional_attributes
+from tracker.access import (
+    accept_invitation,
+    bind_session,
+    clear_login_failures,
+    client_ip,
+    create_invitation,
+    drop_tracked_session,
+    invitation_from_token,
+    invite_token,
+    lock_login_attempt,
+    login_subject,
+    membership_for_login,
+    record_login_failure,
+    reissue_invitation,
+    revoke_invitation,
+    revoke_other_sessions,
+    sign_out_everywhere,
+    update_membership,
+    user_for_login,
+)
+from tracker.days import validate_iana_timezone
+from tracker.extra_models import Invitation, Membership, Role, TrackedSession
+from tracker.policy import can_admin
+
+
+def _login_url(request, *, next_url: str | None = None) -> str:
+    login_url = reverse('login')
+    target = request.get_full_path() if next_url is None else next_url
+    if target:
+        query = urlencode({'next': target})
+        return f'{login_url}?{query}'
+    return login_url
+
+
+def _require(request, *, next_url: str | None = None):
+    if not request.user.is_authenticated:
+        target = _login_url(request, next_url=next_url)
+        if request.headers.get('HX-Request'):
+            response = HttpResponse(status=401)
+            response['HX-Redirect'] = target
+            return response
+        return redirect(target)
+    if request.membership is None:
+        return HttpResponseForbidden('You cannot do that.')
+    return None
+
+
+def _safe_next(request, value: str | None) -> str:
+    if value and url_has_allowed_host_and_scheme(
+        value,
+        allowed_hosts={request.get_host()},
+        require_https=request.is_secure(),
+    ):
+        return value
+    return reverse('home')
 
 
 @require_safe
 def home(request):
+    # The site root stays a 200 for anonymous requests and opens Activity.
     return activity(request)
 
 
@@ -20,3 +105,541 @@ def history(request):
 
 def healthz(request):
     return HttpResponse('ok', content_type='text/plain')
+
+
+@require_http_methods(['GET', 'POST'])
+def login_view(request):
+    if request.user.is_authenticated and request.membership is not None:
+        return redirect('home')
+    error = ''
+    status = 200
+    if request.method == 'POST':
+        identifier = (request.POST.get('username') or '').strip()
+        password = request.POST.get('password') or ''
+        ip = client_ip(request)
+        account = user_for_login(identifier)
+        subject = login_subject(identifier, account)
+        with transaction.atomic():
+            blocked = lock_login_attempt(subject, ip)
+            if blocked:
+                error = 'Too many attempts. Try again later.'
+                status = 429
+            else:
+                account = user_for_login(identifier)
+                user = None
+                if account is not None:
+                    user = authenticate(
+                        request,
+                        username=account.username,
+                        password=password,
+                    )
+                else:
+                    # Hash even when the account is missing so the failure
+                    # does not return faster than a wrong password.
+                    get_user_model()().set_password(password)
+                if user is None:
+                    record_login_failure(subject, ip)
+                    error = 'Those credentials were not accepted.'
+                    status = 400
+                else:
+                    membership = membership_for_login(user)
+                    if membership is None:
+                        # Same response as a bad password, so a correct password
+                        # does not reveal that the account is deactivated.
+                        record_login_failure(subject, ip)
+                        error = 'Those credentials were not accepted.'
+                        status = 400
+                    else:
+                        login(request, user)
+                        bind_session(request, user, membership)
+                        clear_login_failures(subject, ip)
+                        record_functional_attributes(
+                            event_type='account',
+                            outcome='success',
+                            role=membership.role,
+                        )
+                        return redirect(_safe_next(request, request.POST.get('next')))
+        record_functional_attributes(event_type='account', outcome='failure')
+    return render(
+        request,
+        'tracker/login.html',
+        {
+            'error': error,
+            'next': _safe_next(
+                request, request.GET.get('next') or request.POST.get('next')
+            ),
+        },
+        status=status,
+    )
+
+
+class _LockedAdminLoginForm(AdminAuthenticationForm):
+    """Display the lockout error without authenticating or checking passwords."""
+
+    def full_clean(self):
+        self._errors = ErrorDict()
+        self.cleaned_data = {}
+        self.add_error(None, 'Too many attempts. Try again later.')
+
+
+def _admin_next(request) -> str:
+    candidate = request.POST.get('next') or request.GET.get('next')
+    if candidate and url_has_allowed_host_and_scheme(
+        candidate,
+        allowed_hosts={request.get_host()},
+        require_https=request.is_secure(),
+    ):
+        return candidate
+    return reverse('admin:index', current_app=admin.site.name)
+
+
+def _admin_login_locked_response(request, identifier: str):
+    form = _LockedAdminLoginForm(request, data={'username': identifier})
+    context = {
+        **admin.site.each_context(request),
+        'title': 'Log in',
+        'subtitle': None,
+        'app_path': request.get_full_path(),
+        'username': request.user.get_username(),
+        'next': _admin_next(request),
+        'form': form,
+    }
+    response = render(request, 'admin/login.html', context, status=429)
+    response['Cache-Control'] = 'no-store'
+    return response
+
+
+@require_http_methods(['GET', 'HEAD', 'POST'])
+def admin_login_view(request):
+    """Apply the same account and IP login throttles to Django admin login."""
+    if request.method != 'POST':
+        return admin.site.login(request)
+    identifier = (request.POST.get('username') or '').strip()
+    ip = client_ip(request)
+    account = user_for_login(identifier)
+    subject = login_subject(identifier, account)
+    with transaction.atomic():
+        if lock_login_attempt(subject, ip):
+            record_functional_attributes(event_type='account', outcome='failure')
+            return _admin_login_locked_response(request, identifier)
+        response = admin.site.login(request)
+        if (
+            response.status_code == 302
+            and request.user.is_authenticated
+            and request.user.is_staff
+        ):
+            clear_login_failures(subject, ip)
+            record_functional_attributes(
+                event_type='account',
+                outcome='success',
+                role='admin',
+            )
+            return response
+        record_login_failure(subject, ip)
+        record_functional_attributes(event_type='account', outcome='failure')
+        return response
+
+
+@require_POST
+def logout_view(request):
+    session_key = request.session.session_key
+    next_url = request.POST.get('next')
+    logout(request)
+    drop_tracked_session(session_key)
+    if next_url and url_has_allowed_host_and_scheme(
+        next_url,
+        allowed_hosts={request.get_host()},
+        require_https=request.is_secure(),
+    ):
+        return redirect(next_url)
+    return redirect('login')
+
+
+def signup_closed(_request):
+    raise Http404()
+
+
+def _invite_response(response):
+    # same-origin keeps the invite URL on this site and lets the browser
+    # send this origin on the accept-form POST so Django CSRF can accept it.
+    response['Referrer-Policy'] = 'same-origin'
+    response['Cache-Control'] = 'no-store'
+    return response
+
+
+@require_http_methods(['GET', 'POST'])
+def accept_invite(request):
+    posted_token = unquote((request.POST.get('token') or '').strip())
+    token = posted_token or unquote(request.session.get('invite_token') or '')
+    invitation = invitation_from_token(token) if token else None
+    problem = ''
+    if token and invitation is None:
+        problem = 'This invitation link is not valid.'
+    elif invitation is not None and invitation.accepted_at is not None:
+        problem = 'This invitation was already used.'
+    elif invitation is not None and invitation.revoked_at is not None:
+        problem = 'This invitation was revoked.'
+    elif invitation is not None and invitation.expires_at <= timezone.now():
+        problem = 'This invitation has expired.'
+    elif invitation is not None:
+        request.session['invite_token'] = token
+    usable = invitation is not None and not problem
+    signed_in = request.user.is_authenticated
+    if signed_in:
+        problem = 'Sign out before accepting an invitation.'
+        usable = False
+    wants_password = bool(
+        request.POST.get('new_password1') or request.POST.get('new_password2')
+    )
+    if request.method == 'POST' and wants_password and usable:
+        password = request.POST.get('new_password1') or ''
+        confirm = request.POST.get('new_password2') or ''
+        if password != confirm:
+            problem = 'The two passwords did not match.'
+        else:
+            try:
+                user, membership = accept_invitation(token=token, password=password)
+            except ValidationError as exc:
+                problem = ' '.join(exc.messages)
+            else:
+                request.session.pop('invite_token', None)
+                login(request, user)
+                bind_session(request, user, membership)
+                messages.success(
+                    request,
+                    f'Your username is {user.username}. You can also sign in with this email.',
+                )
+                record_functional_attributes(
+                    event_type='invite',
+                    outcome='success',
+                    role=membership.role,
+                )
+                return _invite_response(redirect('home'))
+    elif request.method == 'POST' and wants_password:
+        record_functional_attributes(event_type='invite', outcome='failure')
+    return _invite_response(
+        render(
+            request,
+            'tracker/invite.html',
+            {
+                'problem': problem,
+                'invitation': invitation,
+                'token': token if usable else '',
+                'ask_for_token': not usable and not signed_in,
+                'signed_in': signed_in,
+            },
+        )
+    )
+
+
+@require_http_methods(['GET', 'POST'])
+def password_change(request):
+    denied = _require(request)
+    if denied:
+        return denied
+    form = PasswordChangeForm(user=request.user, data=request.POST or None)
+    error = ''
+    status = 200
+    if request.method == 'POST':
+        ip = client_ip(request)
+        subject = login_subject(request.user.username, request.user)
+        with transaction.atomic():
+            if lock_login_attempt(subject, ip):
+                error = 'Too many attempts. Try again later.'
+                status = 429
+            elif form.is_valid():
+                previous_key = request.session.session_key
+                user = form.save()
+                update_session_auth_hash(request, user)
+                drop_tracked_session(previous_key)
+                bind_session(request, user, request.membership)
+                clear_login_failures(subject, ip)
+                revoke_other_sessions(
+                    request,
+                    user,
+                    actor=user,
+                    membership=request.membership,
+                )
+                return redirect('home')
+            elif 'old_password' in form.errors:
+                record_login_failure(subject, ip)
+    return render(
+        request,
+        'tracker/password.html',
+        {'form': form, 'error': error},
+        status=status,
+    )
+
+
+@require_GET
+def session_list(request):
+    denied = _require(request)
+    if denied:
+        return denied
+    _drop_stale_tracked_sessions(request)
+    rows = TrackedSession.objects.filter(user=request.user).order_by('-created_at')
+    return render(
+        request,
+        'tracker/sessions.html',
+        {'rows': rows, 'current': request.session.session_key},
+    )
+
+
+@require_POST
+def revoke_other_sessions_view(request):
+    denied = _require(request, next_url=reverse('session-list'))
+    if denied:
+        return denied
+    revoke_other_sessions(
+        request,
+        request.user,
+        actor=request.user,
+        membership=request.membership,
+    )
+    return redirect('session-list')
+
+
+@require_http_methods(['GET', 'POST'])
+def portal(request):
+    denied = _require(request)
+    if denied:
+        return denied
+    if not can_admin(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    error = ''
+    if request.method == 'POST' and request.POST.get('form') == 'dismiss-invite':
+        pending = list(request.session.get('pending_invite_ids') or [])
+        invitation_id = request.POST.get('invitation_id') or ''
+        if invitation_id:
+            pending = [item for item in pending if item != invitation_id]
+        else:
+            pending = []
+        request.session['pending_invite_ids'] = pending
+        request.session.pop('pending_invite_links', None)
+        return redirect('portal')
+    if request.method == 'POST' and request.POST.get('form') == 'invite':
+        try:
+            invitation, _token = create_invitation(
+                actor=request.user,
+                household=request.household,
+                email=request.POST.get('email') or '',
+                role=request.POST.get('role') or '',
+            )
+        except ValidationError as exc:
+            error = ' '.join(exc.messages)
+        else:
+            pending = list(request.session.get('pending_invite_ids') or [])
+            invitation_id = str(invitation.pk)
+            if invitation_id not in pending:
+                pending.append(invitation_id)
+            request.session['pending_invite_ids'] = pending
+            request.session.pop('pending_invite_links', None)
+            record_functional_attributes(event_type='invite', outcome='success')
+            return redirect('portal')
+    if request.method == 'POST' and request.POST.get('form') == 'timezone':
+        zone_name = (request.POST.get('timezone') or '').strip()
+        previous = request.household.timezone
+        try:
+            validate_iana_timezone(zone_name)
+            request.household.timezone = zone_name
+            request.household.save(
+                actor=request.user,
+                expected_version=request.household.version,
+            )
+        except ValidationError as exc:
+            request.household.timezone = previous
+            error = ' '.join(exc.messages)
+    return render(
+        request,
+        'tracker/portal.html',
+        _portal_context(request, error=error),
+    )
+
+
+@require_POST
+def portal_member(request, membership_id):
+    denied = _require(request, next_url=reverse('portal'))
+    if denied:
+        return denied
+    if not can_admin(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    membership = Membership.objects.filter(
+        pk=membership_id,
+        household=request.household,
+    ).first()
+    if membership is None:
+        raise Http404()
+    action = request.POST.get('action') or 'save'
+    try:
+        if action == 'sign-out':
+            sign_out_everywhere(actor=request.user, membership=membership)
+        else:
+            update_membership(
+                actor=request.user,
+                membership=membership,
+                role=request.POST.get('role') or membership.role,
+                is_active=request.POST.get('is_active') == '1',
+            )
+    except ValidationError as exc:
+        return render(
+            request,
+            'tracker/portal.html',
+            _portal_context(request, error=' '.join(exc.messages)),
+            status=400,
+        )
+    if request.user.pk == membership.user_id and action == 'sign-out':
+        return redirect('login')
+    return redirect('portal')
+
+
+def _drop_stale_tracked_sessions(request) -> None:
+    from django.contrib.sessions.models import Session
+
+    current = request.session.session_key
+    keys = list(
+        TrackedSession.objects.filter(user=request.user).values_list(
+            'session_key', flat=True
+        )
+    )
+    live = set(
+        Session.objects.filter(
+            session_key__in=keys,
+            expire_date__gt=timezone.now(),
+        ).values_list('session_key', flat=True)
+    )
+    if current:
+        live.add(current)
+    TrackedSession.objects.filter(user=request.user).exclude(
+        session_key__in=live
+    ).delete()
+
+
+def _pending_invite_ids(request):
+    pending = [str(item) for item in (request.session.get('pending_invite_ids') or [])]
+    open_ids = {
+        str(pk)
+        for pk in Invitation.objects.filter(
+            household=request.household,
+            accepted_at__isnull=True,
+            revoked_at__isnull=True,
+            expires_at__gt=timezone.now(),
+        ).values_list('pk', flat=True)
+    }
+    kept = [item for item in pending if item in open_ids]
+    if kept != pending or 'pending_invite_links' in request.session:
+        request.session['pending_invite_ids'] = kept
+        request.session.pop('pending_invite_links', None)
+    return kept
+
+
+def _pending_invite_links(request):
+    links = []
+    for invitation_id in _pending_invite_ids(request):
+        invitation = Invitation.objects.filter(
+            pk=invitation_id,
+            household=request.household,
+        ).first()
+        if invitation is None:
+            continue
+        token = invite_token(invitation)
+        links.append(
+            {
+                'id': invitation_id,
+                'url': (
+                    request.build_absolute_uri(reverse('accept-invite'))
+                    + '#'
+                    + quote(token, safe='')
+                ),
+            }
+        )
+    return links
+
+
+def _open_invitations(request, now):
+    pending_ids = set(_pending_invite_ids(request))
+    invitations = list(
+        Invitation.objects.filter(
+            household=request.household,
+            accepted_at__isnull=True,
+            revoked_at__isnull=True,
+            expires_at__gt=now,
+        ).order_by('created_at')
+    )
+    for invitation in invitations:
+        invitation.link_missing = str(invitation.pk) not in pending_ids
+    return invitations
+
+
+def _portal_context(request, *, error=''):
+    now = timezone.now()
+    invite_links = _pending_invite_links(request)
+    return {
+        'members': (
+            Membership.objects.filter(household=request.household)
+            .select_related('user')
+            .order_by('created_at')
+        ),
+        'invitations': _open_invitations(request, now),
+        'invite_links': invite_links,
+        'pending_invite_ids': {item['id'] for item in invite_links},
+        'error': error,
+        'roles': Role.choices,
+    }
+
+
+@require_POST
+def portal_invite_revoke(request, invitation_id):
+    denied = _require(request, next_url=reverse('portal'))
+    if denied:
+        return denied
+    if not can_admin(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    invitation = Invitation.objects.filter(
+        pk=invitation_id,
+        household=request.household,
+    ).first()
+    if invitation is None:
+        raise Http404()
+    try:
+        revoke_invitation(actor=request.user, invitation=invitation)
+    except ValidationError as exc:
+        return render(
+            request,
+            'tracker/portal.html',
+            _portal_context(request, error=' '.join(exc.messages)),
+            status=400,
+        )
+    return redirect('portal')
+
+
+@require_POST
+def portal_invite_reissue(request, invitation_id):
+    denied = _require(request, next_url=reverse('portal'))
+    if denied:
+        return denied
+    if not can_admin(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    invitation = Invitation.objects.filter(
+        pk=invitation_id,
+        household=request.household,
+    ).first()
+    if invitation is None:
+        raise Http404()
+    try:
+        fresh, _token = reissue_invitation(actor=request.user, invitation=invitation)
+    except ValidationError as exc:
+        return render(
+            request,
+            'tracker/portal.html',
+            _portal_context(request, error=' '.join(exc.messages)),
+            status=400,
+        )
+    pending = [
+        item
+        for item in (request.session.get('pending_invite_ids') or [])
+        if item != str(invitation.pk)
+    ]
+    pending.append(str(fresh.pk))
+    request.session['pending_invite_ids'] = pending
+    request.session.pop('pending_invite_links', None)
+    return redirect('portal')

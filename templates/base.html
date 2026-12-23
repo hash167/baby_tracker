@@ -12,7 +12,24 @@
 <body class="app-shell" hx-boost="true">
   <header class="app-header">
     <a class="brand" href="{% url 'home' %}">Baby Tracker</a>
+    {% if nav_membership %}
+      <nav class="account-bar" aria-label="Account">
+        <span>{{ nav_membership.household.name }} · {% if nav_baby %}{{ nav_baby.name }}{% else %}Baby{% endif %} · {{ nav_today }}</span>
+        <span id="home-username">{{ request.user.username }}</span>
+        <a href="{% url 'session-list' %}">Account</a>
+        {% if can_admin_portal %}<a href="{% url 'portal' %}">Admin</a>{% endif %}
+      </nav>
+    {% else %}
+      <a class="account-login" href="{% url 'login' %}">Log in</a>
+    {% endif %}
   </header>
+  {% if messages %}
+    <ul class="messages">
+      {% for message in messages %}
+        <li>{{ message }}</li>
+      {% endfor %}
+    </ul>
+  {% endif %}
   <main class="app-main">
     {% block content %}{% endblock %}
   </main>

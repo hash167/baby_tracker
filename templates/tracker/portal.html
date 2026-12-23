@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+
+{% block title %}Admin · Baby Tracker{% endblock %}
+
+{% block content %}
+<section class="card">
+  <h1>Household admin</h1>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% if invite_links %}
+    <p>Share each one-time link. It is not shown again after you dismiss it.</p>
+    <ul id="invite-links">
+      {% for item in invite_links %}
+        <li>
+          <a href="{{ item.url }}">{{ item.url }}</a>
+          <form method="post" hx-boost="false">
+            {% csrf_token %}
+            <input type="hidden" name="form" value="dismiss-invite">
+            <input type="hidden" name="invitation_id" value="{{ item.id }}">
+            <button type="submit">Dismiss</button>
+          </form>
+        </li>
+      {% endfor %}
+    </ul>
+    <form method="post" hx-boost="false">
+      {% csrf_token %}
+      <input type="hidden" name="form" value="dismiss-invite">
+      <button type="submit">Dismiss all</button>
+    </form>
+  {% endif %}
+  <h2>Invite</h2>
+  <form method="post" hx-boost="false">
+    {% csrf_token %}
+    <input type="hidden" name="form" value="invite">
+    <label>Email
+      <input name="email" type="email" required>
+    </label>
+    <label>Role
+      <select name="role" id="invite-role">
+        {% for value, label in roles %}
+          <option value="{{ value }}" {% if value == 'caregiver' %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button type="submit">Create invite link</button>
+  </form>
+  <h2>Timezone</h2>
+  <form method="post" hx-boost="false">
+    {% csrf_token %}
+    <input type="hidden" name="form" value="timezone">
+    <label>IANA timezone
+      <input name="timezone" value="{{ nav_membership.household.timezone }}" required>
+    </label>
+    <button type="submit">Save timezone</button>
+  </form>
+  <h2>Open invitations</h2>
+  <ul class="events" id="open-invites">
+    {% for invitation in invitations %}
+      <li>
+        <p>{{ invitation.email }} · {{ invitation.role }}</p>
+        {% if invitation.link_missing %}
+          <p>This invite link is no longer in this session. Revoke or reissue it.</p>
+        {% endif %}
+        <form method="post" hx-boost="false" action="{% url 'portal-invite-revoke' invitation.pk %}">
+          {% csrf_token %}
+          <button type="submit">Revoke</button>
+        </form>
+        <form method="post" hx-boost="false" action="{% url 'portal-invite-reissue' invitation.pk %}">
+          {% csrf_token %}
+          <button type="submit">Reissue</button>
+        </form>
+      </li>
+    {% empty %}
+      <li>No open invitations.</li>
+    {% endfor %}
+  </ul>
+  <h2>Members</h2>
+  <ul class="events">
+    {% for member in members %}
+      <li>
+        <form method="post" hx-boost="false" action="{% url 'portal-member' member.pk %}">
+          {% csrf_token %}
+          <p>{{ member.user.username }} · {{ member.user.email }}</p>
+          <label>Role
+            <select name="role">
+              {% for value, label in roles %}
+                <option value="{{ value }}" {% if member.role == value %}selected{% endif %}>{{ label }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label><input type="checkbox" name="is_active" value="1" {% if member.is_active %}checked{% endif %}> Active</label>
+          <button type="submit" name="action" value="save">Save member</button>
+          <button type="submit" name="action" value="sign-out">Sign out everywhere</button>
+        </form>
+      </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endblock %}

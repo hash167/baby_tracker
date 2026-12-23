@@ -2,11 +2,11 @@
 
 Baby Tracker is a mobile-friendly web app for shared baby care. Parents and caregivers will use one site to record diapers and breastfeeding and to read a shared timeline. Accounts are planned to be invite-only, with an admin who invites people, changes roles, and deactivates accounts.
 
-The running code is the Django skeleton from [Django project skeleton, settings and container image](https://github.com/hash167/baby_tracker/issues/7), merged in [pull request #43](https://github.com/hash167/baby_tracker/pull/43), plus local PostgreSQL, pytest, GitHub Actions CI, and baseline OpenTelemetry tracing with sensitive-data filtering ([issue #12](https://github.com/hash167/baby_tracker/issues/12)). The app serves a home page and `/healthz`. Accounts, diaper logging, feeding timers, the shared timeline, CSV import, and deployment are still planned. They are specified in the epics below and are not part of the app you can run today.
+The running code is the Django skeleton from [Django project skeleton, settings and container image](https://github.com/hash167/baby_tracker/issues/7), merged in [pull request #43](https://github.com/hash167/baby_tracker/pull/43), plus local PostgreSQL, pytest, GitHub Actions CI, and baseline OpenTelemetry tracing with sensitive-data filtering ([issue #12](https://github.com/hash167/baby_tracker/issues/12)). The app serves a home page, `/healthz`, and invite-only accounts. An admin invites people, changes roles, and deactivates accounts. Diaper logging, feeding timers, the shared timeline, CSV import, and deployment are still planned. They are specified in the epics below and are not part of the app you can run today.
 
 ## What the app will do
 
-These behaviors are the product. They are not implemented yet.
+Accounts are implemented. The other behaviors below are the product and are not implemented yet.
 
 - **Accounts.** Invite-only accounts for parents and caregivers. An admin manages invitations, roles, and deactivation. Authorization is checked on the server. The default policy is that parents manage every entry, and caregivers can view the shared history and add or edit their own entries.
 - **Diapers.** Each diaper event has a type (wet, dirty, both, or dry) and a timestamp.
@@ -65,8 +65,11 @@ docker compose up -d --wait db
 uv sync
 uv run python manage.py check
 uv run python manage.py migrate
+uv run python manage.py bootstrap_household
 uv run python manage.py runserver
 ```
+
+The first household admin is created by `bootstrap_household`. Set `BOOTSTRAP_ADMIN_USERNAME`, `BOOTSTRAP_ADMIN_PASSWORD`, `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_HOUSEHOLD_NAME`, `BOOTSTRAP_BABY_NAME`, and `BOOTSTRAP_TIMEZONE` before the first run. A later run leaves an existing household and password unchanged. Signup stays closed. Later accounts come from an admin invite. Sign in with the username shown after the invite is accepted, or with that account's email. Login throttling keys on the resolved account (`user:{pk}`) or, when no account matches, the unresolved identifier, plus the client IP. A separate IP bucket locks an address after 20 failed attempts in the same window, even when those attempts use different usernames. A successful login clears only the account bucket. When a reverse proxy is the address gunicorn sees, set `TRUSTED_PROXY_IPS` to that proxy's address so the throttle uses the real client from `X-Forwarded-For`. Leave it empty when clients connect directly.
 
 `uv sync` installs the locked dependencies, including the `dev` group. Local settings import `debug_toolbar`, so leave that group installed. [`manage.py`](manage.py) sets `DJANGO_SETTINGS_MODULE` to `config.settings.local`. Local defaults match compose (`POSTGRES_HOST=127.0.0.1`, database/user/password `baby_tracker`). Copy [`.env.example`](.env.example) to `.env` only when you need overrides. When `DJANGO_SECRET_KEY` is unset, local settings use a development-only key. Allowed hosts are `localhost` and `127.0.0.1`. The local email backend writes to the console. Compose publishes Postgres on `127.0.0.1:5432` only (not on all interfaces).
 
@@ -157,7 +160,7 @@ uv run pytest
 
 [`tests/test_database_engine.py`](tests/test_database_engine.py) asserts the engine is PostgreSQL and that SQLite is rejected. [`tests/test_db_concurrency.py`](tests/test_db_concurrency.py) commits a synthetic user and reads it on a second DB connection (`transaction=True`). [`tests/factories.py`](tests/factories.py) builds caregivers, households, babies, and events with Faker names and `@example.com` emails. Household, baby, and event factories persist the tracker models. Caregivers are Django users. [`tests/test_telemetry.py`](tests/test_telemetry.py) reads in-memory exported spans from a synthetic request, a psycopg query, and an outbound HTTP call. Tests and factories use synthetic data only.
 
-Playwright needs Node.js 22. It loads Django's admin login at `/admin/login/` (the product login page is still planned). Start PostgreSQL, migrate, and `runserver`, then:
+Playwright needs Node.js 22. It loads Django's admin login at `/admin/login/` and the product login at `/login/`. Start PostgreSQL, migrate, and `runserver`, then:
 
 ```bash
 ./scripts/e2e.sh

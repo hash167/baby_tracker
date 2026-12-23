@@ -10,6 +10,7 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
+import os
 from pathlib import Path
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -45,6 +46,7 @@ MIDDLEWARE = [
     'django_htmx.middleware.HtmxMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'tracker.middleware.HouseholdMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
@@ -61,6 +63,7 @@ TEMPLATES = [
                 'django.template.context_processors.request',
                 'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
+                'tracker.context.shell',
             ],
         },
     },
@@ -120,5 +123,19 @@ STATICFILES_DIRS = [BASE_DIR / 'static']
 
 EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
 
-# Authentication
+LOGIN_URL = '/login/'
 LOGIN_REDIRECT_URL = '/'
+
+LOGIN_MAX_FAILURES = int(os.environ.get('LOGIN_MAX_FAILURES', '5'))
+LOGIN_MAX_IP_FAILURES = int(os.environ.get('LOGIN_MAX_IP_FAILURES', '20'))
+# Proxied deployments must list the reverse-proxy addresses here. client_ip()
+# reads X-Forwarded-For only when REMOTE_ADDR is one of these addresses.
+# Otherwise every client looks like the proxy and shares one login throttle.
+TRUSTED_PROXY_IPS = tuple(
+    item.strip()
+    for item in os.environ.get('TRUSTED_PROXY_IPS', '').split(',')
+    if item.strip()
+)
+LOGIN_WINDOW_SECONDS = int(os.environ.get('LOGIN_WINDOW_SECONDS', '900'))
+LOGIN_LOCKOUT_SECONDS = int(os.environ.get('LOGIN_LOCKOUT_SECONDS', '900'))
+INVITE_TTL_HOURS = int(os.environ.get('INVITE_TTL_HOURS', '72'))
