@@ -980,6 +980,9 @@ def diaper_create(request):
         except ValueError as exc:
             raise ValidationError({'version': 'Enter a valid version.'}) from exc
         diaper_type = _posted_diaper_type(request)
+        has_dirty = diaper_type in ('dirty', 'both')
+        texture = (request.POST.get('texture') or '') if has_dirty else ''
+        color = (request.POST.get('color') or '') if has_dirty else ''
         if raw_id:
             event = _event_for(request, raw_id)
             if event.kind != Event.Kind.DIAPER:
@@ -1000,8 +1003,8 @@ def diaper_create(request):
                 occurred_at=_parse_when(request),
                 notes=request.POST.get('notes') or '',
                 expected_version=expected,
-                texture=request.POST.get('texture') or '',
-                color=request.POST.get('color') or '',
+                texture=texture,
+                color=color,
                 blowout=_posted_flag(request, 'blowout'),
                 rash=_posted_flag(request, 'rash'),
                 replace_detail=True,
@@ -1014,8 +1017,8 @@ def diaper_create(request):
                 occurred_at=_parse_when(request),
                 notes=request.POST.get('notes') or '',
                 idempotency_key=request.POST.get('idempotency_key') or '',
-                texture=request.POST.get('texture') or '',
-                color=request.POST.get('color') or '',
+                texture=texture,
+                color=color,
                 blowout=_posted_flag(request, 'blowout'),
                 rash=_posted_flag(request, 'rash'),
             )

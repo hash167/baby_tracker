@@ -203,3 +203,26 @@ def test_diaper_sheet_routes_create_edit_and_isolation(client):
     )
     assert bad_version.status_code == 400
     assert b'Enter a valid version.' in bad_version.content
+
+    wet_only = client.post(
+        '/diapers/',
+        {
+            'sheet': '1',
+            'event_id': str(event.pk),
+            'version': str(event.version),
+            'wet': '1',
+            'dirty': '0',
+            'dry': '0',
+            'texture': 'watery',
+            'color': 'yellow',
+            'occurred_at': when,
+            'notes': 'wet only',
+            'idempotency_key': 'http-diaper-wet-drops-detail',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert wet_only.status_code == 200
+    event.refresh_from_db()
+    archive = event.archive or {}
+    assert not archive.get('dirty_texture')
+    assert not archive.get('dirty_color')

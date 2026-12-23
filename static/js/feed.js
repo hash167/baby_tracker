@@ -327,7 +327,6 @@
     if (pendingOpen) pendingOpen = false;
   });
 
-  document.body.addEventListener('refresh-timeline', refreshHistory);
   document.body.addEventListener('htmx:afterRequest', function (event) {
     enableClockInputs();
     var xhr = event.detail && event.detail.xhr;

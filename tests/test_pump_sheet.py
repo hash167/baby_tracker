@@ -505,3 +505,40 @@ def test_pump_review_fixes_finish_duration_auth_keys_and_bad_version(client):
     assert bad_id.status_code == 400
     assert b'Check your input and try again.' in bad_id.content
     assert b'expected a number' not in bad_id.content
+
+    # Manual pump sets feed_ended_at = occurred_at + duration.
+    manual_start = timezone.now() - timedelta(hours=5)
+    manual, _r = save_pump(
+        actor=parent,
+        baby=baby,
+        occurred_at=manual_start,
+        mode='total',
+        notes='manual duration',
+        left_ml='',
+        right_ml='',
+        total_ml='45',
+        total_seconds=900,
+        idempotency_key='rev-manual-end',
+        now=timezone.now(),
+    )
+    assert manual.feed_ended_at == manual_start + timedelta(seconds=900)
+
+    # Switching mode without typing duration preserves overridden duration_seconds.
+    switched, _r = save_pump(
+        actor=parent,
+        baby=baby,
+        occurred_at=manual_start,
+        mode='sides',
+        notes='switched to sides',
+        left_ml='20',
+        right_ml='25',
+        total_ml='',
+        total_seconds=None,
+        idempotency_key='rev-mode-keep-override',
+        event_id=manual.pk,
+        expected_version=manual.version,
+        now=timezone.now(),
+    )
+    assert switched.totals_overridden is True
+    assert switched.archive['duration_seconds'] == 900
+    assert switched.feed_ended_at == manual_start + timedelta(seconds=900)

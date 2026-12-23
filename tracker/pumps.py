@@ -262,6 +262,8 @@ def save_pump(
                 total_seconds=0 if duration is None else duration,
                 overridden=duration is not None,
             )
+            seconds = max(shown_duration(event, now=now), 0)
+            event.feed_ended_at = occurred_at + timedelta(seconds=seconds)
             event.save(actor=actor)
             _remember(actor, key, 'save', event)
             return event, False
@@ -427,11 +429,9 @@ def _apply_amounts(
     overridden,
 ):
     archive = _archive(event)
-    previous_mode = archive.get('mode')
     keep_override = (
         total_seconds is None
         and event.totals_overridden
-        and previous_mode == mode
         and archive.get('duration_seconds') not in (None, '')
     )
     archive['mode'] = mode

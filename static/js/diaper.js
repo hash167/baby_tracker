@@ -41,7 +41,12 @@
     if (!block) return;
     var dirty = pressed(node, 'dirty');
     block.hidden = !dirty;
-    if (dirty) block.open = true;
+    if (dirty) {
+      block.open = true;
+    } else {
+      var radios = block.querySelectorAll('input[type="radio"]');
+      for (var i = 0; i < radios.length; i++) radios[i].checked = false;
+    }
   }
 
   function fillKey(form) {
