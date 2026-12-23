@@ -17,8 +17,7 @@ def test_import_models_fk_and_constraints():
     assert batch.status == em.ImportBatch.Status.STAGED and batch.history().count() == 1
     em.ImportFile.objects.create(batch=batch, content=b'synthetic,csv')
     em.ImportRow.objects.create(batch=batch, row_number=1, classification='ok')
-    occurred = datetime(2026, 6, 15, 15, tzinfo=timezone.utc)
-    event = Event(baby=baby, occurred_at=occurred, import_batch=batch)
+    event = Event(baby=baby, occurred_at=datetime.now(timezone.utc), import_batch=batch)
     event.save(actor=baby.created_by)
     em.ImportLink.objects.create(
         batch=batch, event=event, action='created', imported_version=1
@@ -43,4 +42,5 @@ def test_import_models_fk_and_constraints():
             write()
     with pytest.raises(IntegrityError), transaction.atomic():
         with connection.cursor() as cursor:
+            cursor.execute('SET CONSTRAINTS ALL IMMEDIATE')
             cursor.execute('DELETE FROM tracker_importbatch WHERE id = %s', [batch.pk])

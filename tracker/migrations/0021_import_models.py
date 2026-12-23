@@ -201,7 +201,7 @@ class Migration(migrations.Migration):
                 'constraints': [
                     models.UniqueConstraint(
                         fields=('batch', 'event'), name='import_link_once'
-                    )
+                    ),
                 ],
             },
         ),
