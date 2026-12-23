@@ -1,4 +1,4 @@
-"""Household membership, invitations, and session controls.
+"""Household membership, invitations, session controls, and feed segments.
 
 These are registered by importing this module at the bottom of
 `tracker.models`. Audit payloads stay in the database.
@@ -6,12 +6,20 @@ These are registered by importing this module at the bottom of
 
 from __future__ import annotations
 
+import uuid
+
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, models, transaction
 from django.utils import timezone as dj_timezone
 
-from tracker.models import AuditableModel, Household, open_invite_email_conflict
+from tracker.models import (
+    AuditableModel,
+    Event,
+    Household,
+    open_invite_email_conflict,
+    validate_aware_datetime,
+)
 
 
 class Role(models.TextChoices):
@@ -137,3 +145,70 @@ class LoginThrottle(models.Model):
 
     def __str__(self):
         return f'LoginThrottle {self.pk}'
+
+
+class FeedingSegment(models.Model):
+    """One side of a timer feed. Manual and imported feeds have no segments."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    session = models.ForeignKey(
+        Event,
+        on_delete=models.PROTECT,
+        related_name='segments',
+    )
+    side = models.CharField(max_length=8, choices=Event.Side.choices)
+    started_at = models.DateTimeField(validators=[validate_aware_datetime])
+    ended_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        validators=[validate_aware_datetime],
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['session'],
+                condition=models.Q(ended_at__isnull=True),
+                name='one_open_segment_per_session',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(side__in=list(Event.Side.values)),
+                name='segment_side_valid',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(ended_at__isnull=True)
+                    | models.Q(ended_at__gte=models.F('started_at'))
+                ),
+                name='segment_end_not_before_start',
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        if not self.session_id:
+            return
+        session = (
+            Event.all_objects.filter(pk=self.session_id)
+            .values('kind', 'feed_source', 'deleted_at')
+            .first()
+        )
+        if session is None:
+            raise ValidationError({'session': 'Feed session does not exist.'})
+        if session['deleted_at'] is not None:
+            raise ValidationError({'session': 'Feed session is deleted.'})
+        if session['kind'] != Event.Kind.FEED:
+            raise ValidationError(
+                {'session': 'Segments can only belong to feed events.'}
+            )
+        if session['feed_source'] != Event.FeedSource.TIMER:
+            raise ValidationError(
+                {'session': 'Segments can only belong to timer feeds.'}
+            )
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f'FeedingSegment {self.pk}'

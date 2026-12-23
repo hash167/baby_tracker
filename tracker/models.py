@@ -584,6 +584,44 @@ class BabyProfile(AuditableModel):
             raise ValidationError({'household': 'Household is deleted.'})
 
 
+class EventKind(models.TextChoices):
+    EVENT = 'event', 'event'
+    DIAPER = 'diaper', 'diaper'
+    FEED = 'feed', 'feed'
+    BOTTLE = 'bottle', 'bottle'
+    PUMP = 'pump', 'pump'
+    SLEEP = 'sleep', 'sleep'
+    SOLIDS = 'solids', 'Solids'
+    BABY_FIRST = 'baby_first', 'Baby First'
+    GROWTH = 'growth', 'growth'
+    MEDICAL = 'medical', 'medical'
+    UNKNOWN = 'unknown', 'unknown'
+
+
+class EventDiaperType(models.TextChoices):
+    WET = 'wet', 'wet'
+    DIRTY = 'dirty', 'dirty'
+    BOTH = 'both', 'both'
+    DRY = 'dry', 'dry'
+
+
+class EventFeedState(models.TextChoices):
+    ACTIVE = 'active', 'active'
+    PAUSED = 'paused', 'paused'
+    FINISHED = 'finished', 'finished'
+
+
+class EventFeedSource(models.TextChoices):
+    TIMER = 'timer', 'timer'
+    MANUAL = 'manual', 'manual'
+    IMPORT = 'import', 'import'
+
+
+class EventSide(models.TextChoices):
+    LEFT = 'left', 'left'
+    RIGHT = 'right', 'right'
+
+
 class Event(AuditableModel):
     """Shared timeline event. Instants are UTC. `recorded_at` is server-set."""
 
@@ -599,10 +637,69 @@ class Event(AuditableModel):
         on_delete=models.PROTECT,
         related_name='events',
     )
+
+    Kind = EventKind
+    DiaperType = EventDiaperType
+    FeedState = EventFeedState
+    FeedSource = EventFeedSource
+    Side = EventSide
+
     occurred_at = models.DateTimeField(validators=[validate_aware_datetime])
     recorded_at = models.DateTimeField(validators=[validate_aware_datetime])
     source_system = models.CharField(max_length=64, blank=True, default='')
     source_activity_id = models.CharField(max_length=128, blank=True, default='')
+    kind = models.CharField(max_length=16, choices=Kind.choices, default=Kind.EVENT)
+    diaper_type = models.CharField(
+        max_length=16,
+        choices=DiaperType.choices,
+        blank=True,
+        default='',
+    )
+    notes = models.CharField(max_length=2000, blank=True, default='')
+    feed_state = models.CharField(
+        max_length=16,
+        choices=FeedState.choices,
+        blank=True,
+        default='',
+    )
+    feed_source = models.CharField(
+        max_length=16,
+        choices=FeedSource.choices,
+        blank=True,
+        default='',
+    )
+    feed_ended_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        validators=[validate_aware_datetime],
+    )
+    left_seconds = models.IntegerField(null=True, blank=True)
+    right_seconds = models.IntegerField(null=True, blank=True)
+    start_side = models.CharField(
+        max_length=8,
+        choices=Side.choices,
+        blank=True,
+        default='',
+    )
+    end_side = models.CharField(
+        max_length=8,
+        choices=Side.choices,
+        blank=True,
+        default='',
+    )
+    totals_overridden = models.BooleanField(default=False)
+    attributed_name = models.CharField(max_length=200, blank=True, default='')
+    attributed_to = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=set_null_actor,
+        related_name='+',
+    )
+    import_fingerprint = models.CharField(max_length=64, blank=True, default='')
+    photo_names = models.JSONField(default=list, blank=True)
+    archive = models.JSONField(null=True, blank=True)
+    sleep_active = models.BooleanField(default=False)
 
     class Meta:
         default_manager_name = 'objects'
@@ -619,6 +716,79 @@ class Event(AuditableModel):
                     models.Q(source_activity_id='') | ~models.Q(source_system='')
                 ),
                 name='event_source_system_set',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(diaper_type='')
+                    | models.Q(diaper_type__in=list(EventDiaperType.values))
+                ),
+                name='event_diaper_type_valid',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(feed_state='')
+                    | models.Q(feed_state__in=list(EventFeedState.values))
+                ),
+                name='event_feed_state_valid',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(feed_source='')
+                    | models.Q(feed_source__in=list(EventFeedSource.values))
+                ),
+                name='event_feed_source_valid',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(start_side='')
+                    | models.Q(start_side__in=list(EventSide.values))
+                ),
+                name='event_start_side_valid',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(end_side='')
+                    | models.Q(end_side__in=list(EventSide.values))
+                ),
+                name='event_end_side_valid',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(left_seconds__isnull=True) | models.Q(left_seconds__gte=0)
+                ),
+                name='event_left_seconds_nonneg',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(right_seconds__isnull=True)
+                    | models.Q(right_seconds__gte=0)
+                ),
+                name='event_right_seconds_nonneg',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(feed_ended_at__isnull=True)
+                    | models.Q(feed_ended_at__gte=models.F('occurred_at'))
+                ),
+                name='event_feed_end_not_before_start',
+            ),
+            models.UniqueConstraint(
+                fields=['baby'],
+                condition=models.Q(
+                    kind=EventKind.FEED,
+                    deleted_at__isnull=True,
+                    feed_state__in=[EventFeedState.ACTIVE, EventFeedState.PAUSED],
+                ),
+                name='one_open_feed_per_baby',
+            ),
+            models.UniqueConstraint(
+                fields=['baby'],
+                condition=models.Q(
+                    kind=EventKind.SLEEP,
+                    deleted_at__isnull=True,
+                    sleep_active=True,
+                ),
+                name='one_open_sleep_per_baby',
             ),
         ]
         indexes = [
@@ -701,6 +871,20 @@ class Event(AuditableModel):
 
     def clean(self):
         super().clean()
+        for field_name in ('left_seconds', 'right_seconds'):
+            value = getattr(self, field_name)
+            if value is not None and value < 0:
+                raise ValidationError({field_name: 'Duration cannot be negative.'})
+        if (
+            self.feed_ended_at is not None
+            and self.occurred_at is not None
+            and self.feed_ended_at.tzinfo is not None
+            and self.feed_ended_at.utcoffset() is not None
+            and self.occurred_at.tzinfo is not None
+            and self.occurred_at.utcoffset() is not None
+            and self.feed_ended_at < self.occurred_at
+        ):
+            raise ValidationError({'feed_ended_at': 'Feed end cannot be before start.'})
         if not self.baby_id:
             return
         baby = (
