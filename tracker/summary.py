@@ -11,6 +11,7 @@ household, and the default manager hides soft-deleted rows.
 
 from __future__ import annotations
 
+import math
 from datetime import UTC, date, datetime, timedelta
 
 from django.db.models import Count, Q, Sum
@@ -18,6 +19,7 @@ from django.utils import timezone
 
 from tracker.feeds import display_totals
 from tracker.models import Event
+from tracker.trends import volume_ml
 
 RANGE_WINDOWS = {
     '24h': timedelta(hours=24),
@@ -43,6 +45,7 @@ RANGE_LINKS = (
 # 30 days and all time can be thousands of rows. Render a page, then older rows.
 PAGED_RANGES = frozenset({'30d', RANGE_ALL})
 HISTORY_PAGE_SIZE = 200
+SUMMARY_FULL_LIMIT = 2500
 OTHER_KIND_LABELS = {
     Event.Kind.SLEEP: 'Sleep',
     Event.Kind.GROWTH: 'Growth',
@@ -182,13 +185,13 @@ def empty_history_summary() -> dict:
 
 def summarize_history(rows):
     """Totals for a history queryset. Large windows skip per-row segment reads."""
-    if rows.count() > 2500:
+    if rows.count() > SUMMARY_FULL_LIMIT:
         return _summary_counts(rows)
     return range_summary(rows.prefetch_related('segments'))
 
 
 def _summary_counts(rows) -> dict:
-    """Same shape as `range_summary`, from aggregates. Feed minutes use stored seconds."""
+    """Same shape as `range_summary`. Counts use aggregates; volumes and feeds do not."""
     diapers = {choice: 0 for choice, _label in Event.DiaperType.choices}
     diaper_rows = (
         rows.filter(kind=Event.Kind.DIAPER)
@@ -210,6 +213,22 @@ def _summary_counts(rows) -> dict:
     kind_rows = {
         row['kind']: row['n'] for row in rows.values('kind').annotate(n=Count('pk'))
     }
+    bottle_ml = []
+    pump_ml = []
+    for event in rows.filter(kind=Event.Kind.BOTTLE):
+        _collect_ml(bottle_ml, event)
+    for event in rows.filter(kind=Event.Kind.PUMP):
+        _collect_ml(pump_ml, event)
+    feed_left = 0
+    feed_right = 0
+    feed_rows = rows.filter(kind=Event.Kind.FEED).prefetch_related('segments')
+    for event in feed_rows:
+        event_left, event_right = display_totals(event)
+        feed_left += _seconds(event_left)
+        feed_right += _seconds(event_right)
+    if feeds['n']:
+        left = feed_left
+        right = feed_right
     return {
         'diapers': {'total': diaper_total, **diapers},
         'feeds': {
@@ -220,11 +239,11 @@ def _summary_counts(rows) -> dict:
         },
         'bottles': {
             'total': kind_rows.get(Event.Kind.BOTTLE, 0),
-            'volume_ml': None,
+            'volume_ml': sum(bottle_ml) if bottle_ml else None,
         },
         'pumps': {
             'total': kind_rows.get(Event.Kind.PUMP, 0),
-            'volume_ml': None,
+            'volume_ml': sum(pump_ml) if pump_ml else None,
         },
         'other': [
             {
@@ -305,12 +324,8 @@ def range_summary(events) -> dict:
 
 
 def _collect_ml(bucket: list, event) -> None:
-    import math
-
-    from tracker.trends import _volume_ml
-
     try:
-        amount = _volume_ml(event.archive or {})
+        amount = volume_ml(event.archive or {})
     except TypeError, ValueError, OverflowError:
         return
     if amount and math.isfinite(amount):

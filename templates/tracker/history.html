@@ -44,6 +44,12 @@
   <form method="post" action="{% url 'diaper-create' %}" hx-boost="false">
     {% csrf_token %}
     <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+    {% if range_mode %}
+    <input type="hidden" name="range" value="{{ range_key }}">
+    {% if kind %}<input type="hidden" name="kind" value="{{ kind }}">{% endif %}
+    {% else %}
+    <input type="hidden" name="day" value="{{ day|date:'Y-m-d' }}">
+    {% endif %}
     <fieldset class="actions">
       <legend>Type</legend>
       {% diaper_choices as types %}

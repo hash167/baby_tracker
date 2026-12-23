@@ -884,14 +884,14 @@ def _etag_matches(header: str | None, etag: str) -> bool:
 
 
 def _range_key(request) -> str:
-    key = request.GET.get('range') or '24h'
+    key = request.GET.get('range') or request.POST.get('range') or '24h'
     if key not in RANGE_LABELS:
         return '24h'
     return key
 
 
 def _history_kind(request) -> str:
-    raw = (request.GET.get('kind') or '').strip().lower()
+    raw = (request.GET.get('kind') or request.POST.get('kind') or '').strip().lower()
     if history_kinds(raw) is None:
         return ''
     return raw
@@ -915,6 +915,7 @@ def _empty_range_context() -> dict:
         'kind_choices': KIND_CHOICES,
         'next_before': None,
         'more_rows': False,
+        'continue_day': None,
         'range_label': RANGE_LABELS['24h'],
         'range_choices': RANGE_LINKS,
         'events': [],
@@ -938,6 +939,16 @@ def _range_context(request, key):
     more_rows = request.GET.get('more') == '1'
     summary = empty_history_summary() if more_rows else summarize_history(rows)
     last_diaper = latest_diaper(baby) if baby else None
+    continue_day = None
+    before = _before_pk(request)
+    if more_rows and baby is not None and before is not None:
+        cursor = (
+            events_in_range(baby, key, now=now, kinds=history_kinds(kind))
+            .filter(pk=before)
+            .first()
+        )
+        if cursor is not None:
+            continue_day = baby.household.local_date(cursor.occurred_at)
     return {
         'active_tab': 'history',
         'range_mode': True,
@@ -946,6 +957,7 @@ def _range_context(request, key):
         'kind_choices': KIND_CHOICES,
         'next_before': next_before,
         'more_rows': more_rows,
+        'continue_day': continue_day,
         'range_label': RANGE_LABELS[key],
         'range_choices': RANGE_LINKS,
         'baby': baby,
@@ -1010,7 +1022,10 @@ def _save_error(request, message, status):
         return response
     day_raw = (request.POST.get('day') or '').strip()
     if day_raw:
-        context = _timeline_context(request, _day_from(request, day_raw))
+        try:
+            context = _timeline_context(request, _day_from(request, day_raw))
+        except Http404:
+            context = _range_context(request, _range_key(request))
     else:
         context = _range_context(request, _range_key(request))
     context['save_error'] = message

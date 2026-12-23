@@ -8,6 +8,7 @@ import pytest
 from django.utils import timezone as dj_timezone
 
 from tests.helpers import add_member, login, make_household
+from tracker.bottles import ML_PER_FLOZ
 from tracker.extra_models import FeedingSegment, Role
 from tracker.models import Event
 from tracker.summary import (
@@ -16,6 +17,7 @@ from tracker.summary import (
     range_bounds,
     range_summary,
     slice_history,
+    summarize_history,
 )
 
 pytestmark = pytest.mark.django_db
@@ -234,3 +236,87 @@ def test_range_feed_counts_once_and_login_gates(client):
     assert client.get('/history/?range=24h').status_code == 200
     assert client.post('/history/').status_code == 405
     assert client.get('/trends/').status_code == 200
+
+
+def test_missing_cursor_floz_volume_large_summary_and_day_error(client, monkeypatch):
+    household, baby, parent = _parent(client, username='synth_history_review')
+    now = dj_timezone.now()
+    first = _save(
+        parent,
+        baby,
+        kind=Event.Kind.DIAPER,
+        diaper_type='wet',
+        occurred_at=now - timedelta(minutes=10),
+        notes='cursor keep',
+    )
+    gone = _save(
+        parent,
+        baby,
+        kind=Event.Kind.DIAPER,
+        diaper_type='dry',
+        occurred_at=now - timedelta(minutes=20),
+        notes='cursor gone',
+    )
+    older = _save(
+        parent,
+        baby,
+        kind=Event.Kind.DIAPER,
+        diaper_type='dirty',
+        occurred_at=now - timedelta(minutes=30),
+        notes='cursor older',
+    )
+    gone.delete(actor=parent, expected_version=gone.version)
+    page, next_before = slice_history(
+        events_in_range(baby, '24h', now=now), before_pk=gone.pk, limit=1
+    )
+    assert page == [] and next_before is None
+    kept, _nxt = slice_history(
+        events_in_range(baby, '24h', now=now), before_pk=first.pk, limit=1
+    )
+    assert [row.pk for row in kept] == [older.pk]
+
+    _save(
+        parent,
+        baby,
+        kind=Event.Kind.BOTTLE,
+        occurred_at=now - timedelta(minutes=5),
+        notes='floz bottle',
+        archive={
+            'volume_ml': None,
+            'volume': {'amount': 2, 'unit': 'floz', 'ml': None},
+        },
+    )
+    summary = range_summary(events_in_range(baby, '24h', now=now))
+    assert summary['bottles']['volume_ml'] == pytest.approx(2 * ML_PER_FLOZ)
+    monkeypatch.setattr('tracker.summary.SUMMARY_FULL_LIMIT', 0)
+    large = summarize_history(events_in_range(baby, '24h', now=now))
+    assert large['bottles']['volume_ml'] == pytest.approx(2 * ML_PER_FLOZ)
+
+    day = household.local_date(now).isoformat()
+    failed = client.post(
+        '/diapers/',
+        {
+            'diaper_type': 'nope',
+            'idempotency_key': 'day-error',
+            'day': day,
+        },
+    )
+    assert failed.status_code == 400
+    body = failed.content.decode()
+    assert 'role="alert"' in body
+    assert 'Previous day' in body
+    assert 'Last 24 hours' not in body
+
+    ranged = client.post(
+        '/diapers/',
+        {
+            'diaper_type': 'nope',
+            'idempotency_key': 'range-error',
+            'range': '48h',
+            'kind': 'pump',
+        },
+    )
+    ranged_body = ranged.content.decode()
+    assert ranged.status_code == 400
+    assert 'Last 48 hours' in ranged_body
+    assert 'aria-current="page">Pump' in ranged_body

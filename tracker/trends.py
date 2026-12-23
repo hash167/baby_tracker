@@ -160,11 +160,11 @@ def _add(bucket: dict, event) -> None:
         return
     if event.kind == Event.Kind.BOTTLE:
         bucket['bottles'] += 1
-        bucket['bottle_ml'] += _volume_ml(event.archive)
+        bucket['bottle_ml'] += volume_ml(event.archive)
         return
     if event.kind == Event.Kind.PUMP:
         bucket['pumps'] += 1
-        bucket['pump_ml'] += _volume_ml(event.archive)
+        bucket['pump_ml'] += volume_ml(event.archive)
         return
     if event.kind == Event.Kind.SLEEP:
         bucket['sleep_hours'] += _sleep_hours(event)
@@ -176,7 +176,7 @@ def _minutes(seconds) -> float:
     return max(float(seconds), 0) / 60
 
 
-def _volume_ml(archive) -> float:
+def volume_ml(archive) -> float:
     """Millilitres already stored, or one conversion from a floz measurement.
 
     `volume_ml` wins, so a total and its parts are not added together.

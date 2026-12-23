@@ -5,7 +5,9 @@
 {% endif %}
 {% regroup events by occurred_at|local_day as day_groups %}
 {% for group in day_groups %}
+  {% if not continue_day or not forloop.first or group.grouper != continue_day %}
   <h3 class="day-header">{{ group.grouper|day_heading }}</h3>
+  {% endif %}
   <ul class="events">
     {% for event in group.list %}
       <li>
