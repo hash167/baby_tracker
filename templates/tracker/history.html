@@ -18,18 +18,20 @@
   <form method="post" action="{% url 'diaper-create' %}" hx-boost="false">
     {% csrf_token %}
     <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
-    <div class="actions">
+    <fieldset class="actions">
+      <legend>Type</legend>
       {% diaper_choices as types %}
       {% for item in types %}
-        <button type="submit" name="diaper_type" value="{{ item.value }}">{{ item.mark }} {{ item.label }}</button>
+        <label><input type="radio" name="diaper_type" value="{{ item.value }}" required> {{ item.mark }} {{ item.label }}</label>
       {% endfor %}
-    </div>
+    </fieldset>
     <label>When (leave blank for now)
       <input type="datetime-local" name="occurred_at">
     </label>
     <label>Notes
       <textarea name="notes" maxlength="2000" rows="2"></textarea>
     </label>
+    <button type="submit">Log diaper</button>
   </form>
   {% endif %}
   <div class="row spread day-nav">

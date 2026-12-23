@@ -52,7 +52,7 @@ from tracker.access import (
     update_membership,
     user_for_login,
 )
-from tracker.clock import ensure_aware
+from tracker.clock import ensure_aware, reject_if_too_far_future
 from tracker.days import validate_iana_timezone, zone_or_utc
 from tracker.diapers import DIAPER_LABELS, create_diaper, log_save_failure
 from tracker.extra_models import Invitation, Membership, Role, TrackedSession
@@ -114,7 +114,7 @@ def activity(request):
 def history(request, day=None):
     # The tab shell stays public, matching Activity. Household rows need a login.
     if request.membership is None:
-        today = timezone.now().date()
+        today = timezone.localdate()
         return render(
             request,
             'tracker/history.html',
@@ -690,9 +690,13 @@ def _parse_when(request):
         parsed = datetime.fromisoformat(raw)
     except ValueError as exc:
         raise ValidationError({'occurred_at': 'Enter a valid time.'}) from exc
+    if parsed.year < 2 or parsed.year > 9998:
+        raise ValidationError({'occurred_at': 'Enter a valid time.'})
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=zone_or_utc(request.household.timezone))
-    return ensure_aware(parsed, 'occurred_at')
+    parsed = ensure_aware(parsed, 'occurred_at')
+    reject_if_too_far_future(parsed)
+    return parsed
 
 
 def _day_from(request, day_text=None):
@@ -741,12 +745,14 @@ def _timeline_context(request, day):
 
 def _save_error(request, message, status):
     if request.headers.get('HX-Request'):
-        return render(
+        response = render(
             request,
             'tracker/save_result.html',
             {'error': message, 'saved': False},
             status=status,
         )
+        response['X-Swap-Error'] = '1'
+        return response
     context = _timeline_context(request, _day_from(request))
     context['save_error'] = message
     return render(request, 'tracker/history.html', context, status=status)
@@ -757,6 +763,8 @@ def timeline(request, day=None):
     denied = _require(request)
     if denied:
         return denied
+    if not can_view(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
     return render(
         request,
         'tracker/history.html',
@@ -769,6 +777,8 @@ def timeline_partial(request):
     denied = _require(request)
     if denied:
         return denied
+    if not can_view(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
     day = _day_from(request, request.GET.get('day'))
     return render(
         request, 'tracker/timeline_partial.html', _timeline_context(request, day)
@@ -780,6 +790,8 @@ def timeline_marker(request):
     denied = _require(request)
     if denied:
         return denied
+    if not can_view(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
     baby = _baby(request)
     marker = change_marker(baby) if baby else '0'
     etag = f'"{marker}"'

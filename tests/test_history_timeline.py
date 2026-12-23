@@ -151,3 +151,39 @@ def test_history_hides_another_household_and_groups_by_zone(client):
     # 2026-06-15 23:59 UTC is 4:59 PM PDT; 2026-06-16 00:01 UTC is 5:01 PM PDT.
     assert '4:59 PM' in page and '5:01 PM' in page
     assert page.count('class="day-header"') == 1
+
+
+def test_diaper_form_uses_required_radios_and_error_guards(client, monkeypatch):
+    _household, _baby, _parent_user = _parent(client)
+    body = client.get('/history/').content.decode()
+    assert 'type="radio" name="diaper_type"' in body
+    assert 'required' in body
+    assert 'button type="submit" name="diaper_type"' not in body
+    assert '<button type="submit">Log diaper</button>' in body
+
+    bad_hx = client.post(
+        '/diapers/',
+        {'diaper_type': 'nope', 'idempotency_key': 'swap-err'},
+        HTTP_HX_REQUEST='true',
+    )
+    assert bad_hx.status_code == 400
+    assert bad_hx.headers.get('X-Swap-Error') == '1'
+
+    for stamp in ('0001-01-01T00:00', '9999-12-31T23:59', '2099-01-01T00:00'):
+        res = client.post(
+            '/diapers/',
+            {
+                'diaper_type': 'wet',
+                'occurred_at': stamp,
+                'idempotency_key': f'bound-{stamp}',
+            },
+            HTTP_HX_REQUEST='true',
+        )
+        assert res.status_code == 400
+        assert res.headers.get('X-Swap-Error') == '1'
+    assert Event.objects.filter(kind=Event.Kind.DIAPER).count() == 0
+
+    monkeypatch.setattr('tracker.views.can_view', lambda _membership: False)
+    assert client.get('/timeline/').status_code == 403
+    assert client.get('/timeline/partial/').status_code == 403
+    assert client.get('/timeline/marker/').status_code == 403
