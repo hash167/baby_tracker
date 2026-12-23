@@ -46,9 +46,9 @@ COLUMNS = (
     '[Bottle Feed] Volume',
     '[Bottle Feed] Volume Unit',
     '[Bottle Feed] Breast Milk Volume',
-    '[Bottle Feed] Breast Milk Unit',
+    '[Bottle Feed] Breast Milk Volume Unit',
     '[Bottle Feed] Formula Volume',
-    '[Bottle Feed] Formula Unit',
+    '[Bottle Feed] Formula Volume Unit',
     '[Pump] Left Volume',
     '[Pump] Left Volume Unit',
     '[Pump] Right Volume',
@@ -269,9 +269,9 @@ def _event_row(event, zone, family: str) -> dict:
         row['[Bottle Feed] Volume'] = amount
         row['[Bottle Feed] Volume Unit'] = unit
         row['[Bottle Feed] Breast Milk Volume'] = bm_amount
-        row['[Bottle Feed] Breast Milk Unit'] = bm_unit
+        row['[Bottle Feed] Breast Milk Volume Unit'] = bm_unit
         row['[Bottle Feed] Formula Volume'] = formula_amount
-        row['[Bottle Feed] Formula Unit'] = formula_unit
+        row['[Bottle Feed] Formula Volume Unit'] = formula_unit
     elif kind == Event.Kind.PUMP:
         left_amount, left_unit = _volume(archive, 'left', 'left_ml')
         right_amount, right_unit = _volume(archive, 'right', 'right_ml')
