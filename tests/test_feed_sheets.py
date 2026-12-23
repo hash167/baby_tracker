@@ -99,7 +99,7 @@ def test_bottle_solids_and_combo_helpers_audit_and_replay():
     )
     assert revised.archive['foods'] == 'banana'
     assert revised.notes == 'solids edit'
-    feed, bottle = save_combo(
+    feed, bottle, combo_replayed = save_combo(
         actor=actor,
         baby=baby,
         occurred_at=when - timedelta(hours=1),
@@ -112,13 +112,14 @@ def test_bottle_solids_and_combo_helpers_audit_and_replay():
         idempotency_key='combo-1',
         now=when,
     )
+    assert combo_replayed is False
     assert feed.archive['combo_id'] == bottle.archive['combo_id']
     assert feed.left_seconds == 300
     assert bottle.archive['volume_ml'] == 60
     assert feed.history().filter(action='create').get().actor_id == actor.pk
     assert bottle.history().filter(action='create').get().actor_id == actor.pk
     assert feed.history().filter(action='update').get().actor_id == actor.pk
-    replay_feed, replay_bottle = save_combo(
+    replay_feed, replay_bottle, combo_replayed_again = save_combo(
         actor=actor,
         baby=baby,
         occurred_at=when,
@@ -131,6 +132,7 @@ def test_bottle_solids_and_combo_helpers_audit_and_replay():
         idempotency_key='combo-1',
         now=when,
     )
+    assert combo_replayed_again is True
     assert replay_feed.pk == feed.pk
     assert replay_bottle.pk == bottle.pk
     with pytest.raises(ValidationError):
@@ -513,5 +515,94 @@ def test_feed_sheets_preserve_archive_and_require_version(client):
             idempotency_key='s-ver-nover',
             event_id=solids.pk,
             expected_version=None,
+            now=when,
+        )
+
+    # Changing bottle type or volume clears stale breakdown keys, keeps formula_name.
+    retyped, _r = save_bottle_sheet(
+        actor=parent,
+        baby=baby,
+        bottle_type='breast_milk',
+        volume='60',
+        unit='ml',
+        occurred_at=when,
+        notes='changed type and vol',
+        idempotency_key='imp-edit-retype',
+        event_id=updated.pk,
+        expected_version=updated.version,
+        now=when,
+    )
+    assert retyped.archive['formula_name'] == 'Stage 1'
+    assert 'breast_milk' not in retyped.archive
+    assert 'formula' not in retyped.archive
+    assert 'bottle_type_raw' not in retyped.archive
+
+    # Solids amount > 80 and reaction > 200 raise ValidationError instead of truncating.
+    with pytest.raises(ValidationError):
+        save_solids(
+            actor=parent,
+            baby=baby,
+            foods='oatmeal',
+            amount='a' * 81,
+            reaction='',
+            occurred_at=when,
+            notes='',
+            idempotency_key='s-long-amount',
+            now=when,
+        )
+    with pytest.raises(ValidationError):
+        save_solids(
+            actor=parent,
+            baby=baby,
+            foods='oatmeal',
+            amount='1 tbsp',
+            reaction='r' * 201,
+            occurred_at=when,
+            notes='',
+            idempotency_key='s-long-reaction',
+            now=when,
+        )
+
+    # Missing bottle_type on error re-render does not pre-select breast_milk.
+    bad_bottle = client.post(
+        '/feeds/',
+        {
+            'kind': 'bottle',
+            'action': 'save',
+            'volume': '60',
+            'unit': 'ml',
+            'occurred_at': when.strftime('%Y-%m-%dT%H:%M'),
+            'notes': 'no type',
+            'idempotency_key': 'b-no-type-error',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert bad_bottle.status_code == 400
+    assert b'value="breast_milk" checked' not in bad_bottle.content
+
+    # Combo part-key collision raises ValidationError instead of hijacking an existing bottle.
+    save_bottle_sheet(
+        actor=parent,
+        baby=baby,
+        bottle_type='formula',
+        volume='90',
+        unit='ml',
+        occurred_at=when,
+        notes='existing bottle',
+        idempotency_key='combo-clash:bottle',
+        now=when,
+    )
+    with pytest.raises(ValidationError):
+        save_combo(
+            actor=parent,
+            baby=baby,
+            occurred_at=when,
+            left_seconds=60,
+            right_seconds=0,
+            bottle_type='breast_milk',
+            volume='50',
+            unit='ml',
+            notes='should not hijack',
+            idempotency_key='combo-clash',
             now=when,
         )

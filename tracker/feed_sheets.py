@@ -454,11 +454,17 @@ def save_solids(
         raise ValidationError({'foods': 'Enter at least one food.'})
     if len(foods) > 500:
         raise ValidationError({'foods': 'Food text is limited to 500 characters.'})
+    amount = (amount or '').strip()
+    if len(amount) > 80:
+        raise ValidationError({'amount': 'Amount is limited to 80 characters.'})
+    reaction = (reaction or '').strip()
+    if len(reaction) > 200:
+        raise ValidationError({'reaction': 'Reaction is limited to 200 characters.'})
     notes = _short_notes(notes)
     archive = {
         'foods': foods,
-        'amount': (amount or '').strip()[:80],
-        'reaction': (reaction or '').strip()[:200],
+        'amount': amount,
+        'reaction': reaction,
     }
     prior = (
         RequestKey.objects.filter(actor=actor, scope='solids', key=key)
@@ -544,7 +550,7 @@ def save_combo(
     )
     if prior is not None:
         feed = _replay_sheet(prior, baby)
-        return feed, _combo_bottle(baby, feed)
+        return feed, _combo_bottle(baby, feed), True
     left, right = _seconds_pair(left_seconds, right_seconds)
     try:
         with transaction.atomic():
@@ -556,8 +562,8 @@ def save_combo(
             )
             if prior is not None:
                 feed = _replay_sheet(prior, baby)
-                return feed, _combo_bottle(baby, feed)
-            feed, _replay = create_manual_feed(
+                return feed, _combo_bottle(baby, feed), True
+            feed, feed_replayed = create_manual_feed(
                 actor=actor,
                 baby=baby,
                 occurred_at=occurred_at,
@@ -566,10 +572,14 @@ def save_combo(
                 start_side='',
                 end_side='',
                 notes=notes,
-                idempotency_key=key,
+                idempotency_key=f'{key}:feed',
                 now=now,
             )
-            bottle, _replay = create_bottle(
+            if feed_replayed:
+                raise ValidationError(
+                    {'idempotency_key': 'This request key was already used.'}
+                )
+            bottle, bottle_replayed = create_bottle(
                 actor=actor,
                 baby=baby,
                 bottle_type=bottle_type,
@@ -577,16 +587,20 @@ def save_combo(
                 unit=unit,
                 occurred_at=occurred_at,
                 notes=notes,
-                idempotency_key=key,
+                idempotency_key=f'{key}:bottle',
                 now=now,
             )
+            if bottle_replayed:
+                raise ValidationError(
+                    {'idempotency_key': 'This request key was already used.'}
+                )
             combo_id = uuid.uuid4().hex
             _stamp_combo(feed, combo_id, actor)
             _stamp_combo(bottle, combo_id, actor)
             RequestKey.objects.create(
                 actor=actor, scope='combo', key=key, action='create', event=feed
             )
-            return feed, bottle
+            return feed, bottle, False
     except IntegrityError:
         prior = (
             RequestKey.objects.filter(actor=actor, scope='combo', key=key)
@@ -596,7 +610,7 @@ def save_combo(
         if prior is None:
             raise
         feed = _replay_sheet(prior, baby)
-        return feed, _combo_bottle(baby, feed)
+        return feed, _combo_bottle(baby, feed), True
 
 
 def _stamp_combo(event, combo_id, actor):

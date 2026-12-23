@@ -101,11 +101,17 @@ def update_bottle(
     measurement = _volume(volume, unit)
     notes = _notes(notes)
     archive = dict(event.archive) if isinstance(event.archive, dict) else {}
+    new_ml = None if measurement is None else measurement.get('ml')
+    type_changed = archive.get('bottle_type') != bottle_type
+    volume_changed = archive.get('volume_ml') != new_ml
+    if type_changed or volume_changed:
+        for stale_key in ('breast_milk', 'formula', 'bottle_type_raw'):
+            archive.pop(stale_key, None)
     archive.update(
         {
             'bottle_type': bottle_type,
             'volume': measurement,
-            'volume_ml': None if measurement is None else measurement.get('ml'),
+            'volume_ml': new_ml,
         }
     )
     event.occurred_at = occurred_at

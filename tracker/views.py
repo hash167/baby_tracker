@@ -1248,7 +1248,10 @@ def _feed_error_event(baby, event_id, kind='breast'):
 
 
 def _feed_error_overrides(request):
-    overrides = {'notes': request.POST.get('notes') or ''}
+    overrides = {
+        'notes': request.POST.get('notes') or '',
+        'bottle_type': (request.POST.get('bottle_type') or '').strip(),
+    }
     if request.POST.get('clock_edited') == '1':
         overrides['clock_edited'] = '1'
         for key, target in (
@@ -1532,7 +1535,7 @@ def feed_act(request):
                 expected_version=expected,
             )
         elif action == 'save' and kind == 'combo':
-            event, _bottle = save_combo(
+            event, _bottle, replay = save_combo(
                 actor=request.user,
                 baby=baby,
                 occurred_at=_parse_when(request),
