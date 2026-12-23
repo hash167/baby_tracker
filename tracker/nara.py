@@ -317,13 +317,18 @@ def _wall_time(row: ParsedRow, text: str, zone: ZoneInfo, label: str):
             first=first.astimezone(timezone.utc).isoformat(),
             second=second.astimezone(timezone.utc).isoformat(),
         )
-    back = first.astimezone(timezone.utc).astimezone(zone).replace(tzinfo=None)
+    try:
+        back = first.astimezone(timezone.utc).astimezone(zone).replace(tzinfo=None)
+        used = first.astimezone(timezone.utc).isoformat()
+    except OverflowError, OSError, ValueError:
+        row.warn('unparsed_time', label=label)
+        return None
     if back != parsed:
         row.warn(
             'nonexistent_time',
             label=label,
             wall=text,
-            used=first.astimezone(timezone.utc).isoformat(),
+            used=used,
         )
     return first
 
@@ -680,10 +685,8 @@ def _event_for_activity(household, activity_id: str):
 
 
 def _medical(row: ParsedRow, cleaned: dict) -> None:
-    value = cleaned.get('[Temperature] Value', '') or cleaned.get('[Medical] Dose', '')
-    unit = cleaned.get('[Temperature] Unit', '') or cleaned.get(
-        '[Medical] Dose Unit', ''
-    )
+    value = cleaned.get('[Temperature] Value', '')
+    unit = cleaned.get('[Temperature] Unit', '')
     if value != '' and unit != '':
         _temperature(row, value, unit)
     name = cleaned.get('[Medical] Medication', '') or cleaned.get('[Medical] Name', '')
@@ -761,6 +764,7 @@ def stored_bytes(batch) -> bytes | None:
     return bytes(content)
 
 
+@transaction.atomic
 def stage_upload(*, actor, household, baby, uploaded, text: str, now=None):
     from tracker.extra_models import ImportFile
 
@@ -780,6 +784,7 @@ def stage_upload(*, actor, household, baby, uploaded, text: str, now=None):
     return batch
 
 
+@transaction.atomic
 def stage_text(*, actor, household, baby, text: str, now=None, filename: str = ''):
     """Stage CSV text that is already in memory (tests)."""
     now = now or dj_timezone.now()
@@ -788,6 +793,7 @@ def stage_text(*, actor, household, baby, text: str, now=None, filename: str = '
         baby=baby,
         status=ImportBatch.Status.STAGED,
         original_name=filename[:255],
+        stored_name='memory',
         purge_after=now + timedelta(days=settings.IMPORT_RETENTION_DAYS),
     )
     batch.save(actor=actor)
@@ -863,11 +869,12 @@ def _disposition(batch, row: ParsedRow) -> str:
     return 'changed'
 
 
-def set_name_map(batch, name_map: dict) -> None:
+def set_name_map(batch, name_map: dict, *, actor=None) -> None:
     """Map an export name to a user id, or leave it unmapped.
 
     Unmapped names stay attribution text. This never creates a user.
     """
+    actor = actor or batch.updated_by
     member_ids = {
         str(user_id)
         for user_id in Membership.objects.filter(
@@ -888,7 +895,7 @@ def set_name_map(batch, name_map: dict) -> None:
             )
         cleaned[str(name)] = mapped_id
     batch.name_map = cleaned
-    batch.save(actor=batch.updated_by, expected_version=batch.version)
+    batch.save(actor=actor, expected_version=batch.version)
 
 
 def set_decisions(batch, decisions: dict[str, str]) -> None:
@@ -938,6 +945,8 @@ def commit_batch(batch, *, actor, skip_errors: bool = False):
     locked = ImportBatch.all_objects.select_for_update().get(pk=batch.pk)
     if locked.status != ImportBatch.Status.STAGED:
         raise ValidationError('This batch is not staged.')
+    if locked.purged_at is not None:
+        raise ValidationError('This batch was purged and cannot be committed.')
     errors = locked.rows.filter(classification=ImportRow.Classification.ERROR)
     if errors.exists() and not skip_errors:
         raise ValidationError('Fix or skip rows with errors before committing.')
@@ -983,11 +992,18 @@ def _commit_rows(batch, actor) -> int:
             if native_id is not None:
                 native_ids.append(native_id)
         if native_ids:
-            for event in Event.all_objects.select_for_update().filter(
-                household_id=batch.household_id,
-                pk__in=native_ids,
-            ):
-                existing[f'{NATIVE_KEY_PREFIX}{event.pk}'] = event
+            native_events = {
+                event.pk: event
+                for event in Event.all_objects.select_for_update().filter(
+                    household_id=batch.household_id,
+                    pk__in=native_ids,
+                )
+            }
+            for activity_id in activity_ids:
+                native_id = native_event_id(activity_id)
+                event = native_events.get(native_id)
+                if event is not None:
+                    existing[activity_id] = event
     if batch.baby.household_id != batch.household_id:
         raise ValidationError({'baby': 'Baby belongs to a different household.'})
     now = dj_timezone.now()
@@ -1067,7 +1083,7 @@ def _row_is_committed(row, *, disposition=None) -> bool:
     current = row.disposition if disposition is None else disposition
     if current in {'profile', 'duplicate', 'blocked', 'already'}:
         return False
-    if current == 'changed' and row.decision != 'apply':
+    if current in {'changed', 'reimport'} and row.decision != 'apply':
         return False
     return True
 
@@ -1090,11 +1106,16 @@ def _plan_row(batch, row, actor, existing, now, content_type):
             deleted_at=None,
             **fields,
         )
-        event.full_clean(
-            exclude=BULK_CLEAN_EXCLUDE,
-            validate_unique=False,
-            validate_constraints=False,
-        )
+        try:
+            event.full_clean(
+                exclude=BULK_CLEAN_EXCLUDE,
+                validate_unique=False,
+                validate_constraints=False,
+            )
+        except ValidationError as exc:
+            raise ValidationError(
+                {'__all__': f'Row {row.row_number} could not be imported.'}
+            ) from exc
         audits = [
             _audit(
                 content_type,
@@ -1138,11 +1159,16 @@ def _plan_row(batch, row, actor, existing, now, content_type):
         setattr(existing, name, value)
     existing.baby_id = batch.baby_id
     existing.household_id = batch.household_id
-    existing.full_clean(
-        exclude=BULK_CLEAN_EXCLUDE,
-        validate_unique=False,
-        validate_constraints=False,
-    )
+    try:
+        existing.full_clean(
+            exclude=BULK_CLEAN_EXCLUDE,
+            validate_unique=False,
+            validate_constraints=False,
+        )
+    except ValidationError as exc:
+        raise ValidationError(
+            {'__all__': f'Row {row.row_number} could not be imported.'}
+        ) from exc
     existing.version += 1
     existing.updated_by = actor
     existing.updated_at = now
@@ -1374,7 +1400,7 @@ def _revert_update(event, link, actor):
     event.save(actor=actor, expected_version=event.version)
 
 
-def backfill_import_fields(*, dry_run: bool = False, batch_id=None) -> dict:
+def backfill_import_fields(*, dry_run: bool = False, batch_id=None, actor=None) -> dict:
     """Fill import fields that were stored empty because a column was unread.
 
     Only NULL or blank fields are written, and only on events that still
@@ -1412,7 +1438,10 @@ def backfill_import_fields(*, dry_run: bool = False, batch_id=None) -> dict:
         counts['updated'] += 1
         if dry_run:
             continue
-        event.save(actor=row.batch.created_by, expected_version=event.version)
+        event.save(
+            actor=actor or row.batch.created_by,
+            expected_version=event.version,
+        )
         if link is not None:
             link.imported_version = event.version
             link.save(update_fields=['imported_version'])
@@ -1512,14 +1541,29 @@ def purge_expired(*, now=None) -> int:
 
     now = now or dj_timezone.now()
     removed = 0
-    batches = ImportBatch.all_objects.filter(purge_after__lt=now).exclude(
-        stored_name=''
+    batches = ImportBatch.all_objects.filter(
+        purge_after__lt=now,
+        purged_at__isnull=True,
     )
     for batch in batches:
-        ImportFile.objects.filter(batch=batch).delete()
-        batch.rows.update(raw={}, mapped={}, warnings=[])
-        batch.stored_name = ''
-        batch.purged_at = now
-        batch.save(actor=batch.updated_by, expected_version=batch.version)
-        removed += 1
+        actor = batch.updated_by or batch.created_by
+        if actor is None:
+            logger.warning('import purge skipped batch=%s', batch.pk)
+            continue
+        try:
+            with transaction.atomic():
+                locked = ImportBatch.all_objects.select_for_update().get(pk=batch.pk)
+                if locked.purged_at is not None:
+                    continue
+                ImportFile.objects.filter(batch=locked).delete()
+                locked.rows.update(raw={}, mapped={}, warnings=[])
+                locked.links.update(preimage={})
+                if locked.status == ImportBatch.Status.STAGED:
+                    locked.status = ImportBatch.Status.ABANDONED
+                locked.stored_name = ''
+                locked.purged_at = now
+                locked.save(actor=actor, expected_version=locked.version)
+                removed += 1
+        except Exception:
+            logger.warning('import purge failed batch=%s', batch.pk)
     return removed

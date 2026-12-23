@@ -216,8 +216,15 @@ def test_rollback_soft_deletes_created_rows_and_keeps_manual_events():
     assert delete_audit.seq > create_seq
     _assert_audit_integrity(rolled, actor=actor, action=AuditEntry.Action.UPDATE)
 
+    skipped = _stage(actor, household, baby)
+    assert skipped.rows.filter(disposition='reimport').exists()
+    commit_batch(skipped, actor=actor, skip_errors=True)
+    assert not Event.objects.filter(source_activity_id='act-feed-1').exists()
+
     restored = _stage(actor, household, baby)
-    assert restored.rows.filter(disposition='reimport').exists()
+    for row in restored.rows.filter(disposition='reimport'):
+        row.decision = 'apply'
+        row.save(update_fields=['decision'])
     commit_batch(restored, actor=actor, skip_errors=True)
     assert Event.objects.filter(source_activity_id='act-feed-1').count() == 1
     live = Event.objects.get(source_activity_id='act-feed-1')
@@ -376,6 +383,15 @@ def test_purge_and_backfill_commands(tmp_path):
     assert all(row.raw == {} and row.mapped == {} for row in rows)
     assert purge_expired() == 0
 
+    staged = _stage(actor, household, baby)
+    staged.purge_after = timezone.now() - timedelta(days=1)
+    staged.save(actor=actor, expected_version=staged.version)
+    assert purge_expired() == 1
+    staged.refresh_from_db()
+    assert staged.status == ImportBatch.Status.ABANDONED
+    with pytest.raises(ValidationError, match='not staged'):
+        commit_batch(staged, actor=actor, skip_errors=True)
+
 
 def test_parser_rejects_nonfinite_values_and_bad_zones():
     text = (
@@ -396,6 +412,10 @@ def test_parser_rejects_nonfinite_values_and_bad_zones():
         item['code'] == 'unknown_timezone' for item in by_id['act-zone'].warnings
     )
     assert any(item['code'] == 'bad_measurement' for item in by_id['act-inf'].warnings)
+
+    medical = parse_csv(FIXTURE.read_text().splitlines())
+    med = next(row for row in medical if row.activity_id == 'act-med-1')
+    assert not any(item['code'] == 'unknown_unit' for item in med.warnings)
 
 
 def test_commit_does_not_overwrite_without_apply_or_move_sibling_events():
@@ -461,7 +481,7 @@ def test_name_map_rejects_users_outside_the_household():
     _other_household, _other_baby, outsider = make_household()
     batch = _stage(actor, household, baby)
     with pytest.raises(ValidationError, match='household'):
-        set_name_map(batch, {'Caregiver One': outsider.pk})
-    set_name_map(batch, {'Caregiver One': actor.pk})
+        set_name_map(batch, {'Caregiver One': outsider.pk}, actor=actor)
+    set_name_map(batch, {'Caregiver One': actor.pk}, actor=actor)
     batch.refresh_from_db()
     assert batch.name_map['Caregiver One'] == str(actor.pk)
