@@ -1,4 +1,4 @@
-"""Household membership, invitations, and session controls.
+"""Household membership, invitations, session controls, and feed segments.
 
 These are registered by importing this module at the bottom of
 `tracker.models`. Audit payloads stay in the database.
@@ -6,12 +6,14 @@ These are registered by importing this module at the bottom of
 
 from __future__ import annotations
 
+import uuid
+
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, models, transaction
 from django.utils import timezone as dj_timezone
 
-from tracker.models import AuditableModel, Household, open_invite_email_conflict
+from tracker.models import AuditableModel, Event, Household, open_invite_email_conflict
 
 
 class Role(models.TextChoices):
@@ -137,3 +139,36 @@ class LoginThrottle(models.Model):
 
     def __str__(self):
         return f'LoginThrottle {self.pk}'
+
+
+class FeedingSegment(models.Model):
+    """One side of a timer feed. Manual and imported feeds have no segments."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    session = models.ForeignKey(
+        Event,
+        on_delete=models.PROTECT,
+        related_name='segments',
+    )
+    side = models.CharField(max_length=8, choices=Event.Side.choices)
+    started_at = models.DateTimeField()
+    ended_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['session'],
+                condition=models.Q(ended_at__isnull=True),
+                name='one_open_segment_per_session',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(ended_at__isnull=True)
+                    | models.Q(ended_at__gte=models.F('started_at'))
+                ),
+                name='segment_end_not_before_start',
+            ),
+        ]
+
+    def __str__(self):
+        return f'FeedingSegment {self.pk}'
