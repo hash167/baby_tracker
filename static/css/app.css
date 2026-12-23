@@ -181,3 +181,27 @@ button {
 .wheel-col button { display: block; width: 100%; min-height: 44px; border: 0; background: transparent; color: #f4f6fb; }
 .wheel-col button[aria-pressed="true"] { background: #1d4ed8; color: #ffffff; }
 .sleep-notes { display: block; margin: 0; padding: 0.75rem 0 0.2rem; border-top: 1px solid #3d4558; font-weight: 700; }
+.sleep-notes textarea { margin-top: 0.35rem; }
+
+.feed-dialog { width: min(40rem, 100%); max-height: 92vh; margin: auto auto 0; padding: 0; border: 0; background: transparent; }
+.feed-dialog::backdrop { background: rgba(8, 10, 16, 0.62); }
+.feed-sheet { max-height: 92vh; overflow: auto; border-radius: 22px 22px 0 0; background: #1f2433; color: #f4f6fb; }
+.feed-sheet button { width: auto; margin-top: 0; }
+.feed-bar { display: grid; grid-template-columns: 3.2rem 1fr 3.6rem; align-items: center; background: #f6c94a; color: #2a2208; padding: 0.2rem 0.35rem; border-radius: 22px 22px 0 0; }
+.feed-title { margin: 0; text-align: center; font-family: Georgia, "Iowan Old Style", Palatino, serif; font-weight: 500; font-size: 1.55rem; color: #2a2208; }
+.feed-close, .feed-save { min-width: 44px; min-height: 44px; border: 0; background: transparent; color: #2a2208; font-weight: 700; }
+.feed-body { padding: 0.6rem 0.8rem 1rem; }
+.side-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
+.side-col { text-align: center; }
+.side-name { margin: 0.2rem 0; font-weight: 700; }
+.side-count { margin: 0.2rem 0 0.6rem; font-size: 1.45rem; font-weight: 200; }
+.side-clock { white-space: nowrap; }
+.side-count .unit { font-size: 0.85rem; font-weight: 700; }
+.side-clock .clock-part { display: inline-block; width: 2.4ch; min-width: 44px; min-height: 44px; margin: 0; padding: 0.15rem 0.1rem; border: 0; border-radius: 8px; background: transparent; color: inherit; font: inherit; font-weight: 200; text-align: center; }
+.side-clock .clock-seconds { width: 2.2ch; }
+.side-clock .clock-part:focus { outline: 2px solid #f6c94a; outline-offset: 1px; background: #2b303f; }
+.side-pill { min-height: 44px; padding: 0.45rem 0.8rem; border-radius: 999px; border: 2px solid #f6c94a; background: transparent; color: #f6c94a; font-weight: 700; }
+.last-side { margin: 0; font-size: 0.75rem; font-weight: 700; color: #2a2208; background: #f6c94a; border-radius: 999px; display: inline-block; padding: 0.1rem 0.45rem; }
+.last-side-empty { visibility: hidden; }
+.static-row { cursor: default; }
+.sheet-x { width: 44px; min-width: 44px; min-height: 44px; margin: 0; padding: 0; border: 0; background: transparent; font-size: 1.85rem; font-weight: 700; line-height: 1; }
