@@ -1354,6 +1354,8 @@ def feed_act(request):
                 'when': when_label(event.occurred_at),
             },
         )
+        response['HX-Retarget'] = '#log-toast'
+        response['HX-Reswap'] = 'innerHTML'
         response['HX-Trigger'] = '{"refresh-timeline": true, "close-feed": true}'
         return response
     return render(

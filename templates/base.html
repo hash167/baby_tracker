@@ -36,6 +36,7 @@
   <main class="app-main">
     {% block content %}{% endblock %}
   </main>
+  <div id="log-toast" class="log-toast" aria-live="polite"></div>
   <nav class="tabbar" aria-label="Primary">
     <a href="{% url 'home' %}"{% if active_tab == 'activity' %} aria-current="page"{% endif %}>
       <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">

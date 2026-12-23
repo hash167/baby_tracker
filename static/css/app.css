@@ -187,6 +187,8 @@ button {
 .feed-dialog::backdrop { background: rgba(8, 10, 16, 0.62); }
 .feed-sheet { max-height: 92vh; overflow: auto; border-radius: 22px 22px 0 0; background: #1f2433; color: #f4f6fb; }
 .feed-sheet button { width: auto; margin-top: 0; }
+.feed-sheet .sleep-row { width: 100%; display: flex; justify-content: space-between; gap: 0.75rem; }
+.feed-sheet .sleep-notes textarea { display: block; width: 100%; min-height: 4.5rem; margin-top: 0.35rem; }
 .feed-bar { display: grid; grid-template-columns: 3.2rem 1fr 3.6rem; align-items: center; background: #f6c94a; color: #2a2208; padding: 0.2rem 0.35rem; border-radius: 22px 22px 0 0; }
 .feed-title { margin: 0; text-align: center; font-family: Georgia, "Iowan Old Style", Palatino, serif; font-weight: 500; font-size: 1.55rem; color: #2a2208; }
 .feed-close, .feed-save { min-width: 44px; min-height: 44px; border: 0; background: transparent; color: #2a2208; font-weight: 700; }
@@ -205,3 +207,6 @@ button {
 .last-side-empty { visibility: hidden; }
 .static-row { cursor: default; }
 .sheet-x { width: 44px; min-width: 44px; min-height: 44px; margin: 0; padding: 0; border: 0; background: transparent; font-size: 1.85rem; font-weight: 700; line-height: 1; }
+.log-toast { position: fixed; left: 50%; bottom: calc(4.6rem + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 20; width: min(24rem, calc(100% - 2rem)); }
+.log-toast-inner { background: #1d4ed8; color: #ffffff; border-radius: 12px; padding: 0.75rem 1rem; }
+.log-toast-inner p { margin: 0; }
