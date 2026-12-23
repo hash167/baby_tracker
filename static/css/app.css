@@ -13,6 +13,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 body.app-shell {
   margin: 0;
   min-height: 100vh;
@@ -160,7 +164,7 @@ button {
 
 .sleep-dialog { width: min(40rem, 100%); max-height: 92vh; margin: auto auto 0; padding: 0; border: 0; background: transparent; }
 .sleep-dialog::backdrop { background: rgba(8, 10, 16, 0.62); }
-.sleep-sheet { max-height: 92vh; overflow: auto; border-radius: 22px 22px 0 0; background: #1f2433; color: #f4f6fb; }
+.sleep-sheet { max-height: 92vh; overflow: auto; padding-bottom: 4.5rem; border-radius: 22px 22px 0 0; background: #1f2433; color: #f4f6fb; }
 .sleep-sheet button { width: auto; margin-top: 0; }
 .sleep-bar { display: grid; grid-template-columns: 3.2rem 1fr 3.6rem; align-items: center; background: #d6ecf7; color: #0b1f33; padding: 0.2rem 0.35rem; border-radius: 22px 22px 0 0; }
 .sleep-title { margin: 0; text-align: center; font-family: Georgia, "Iowan Old Style", Palatino, serif; font-weight: 500; font-size: 1.7rem; color: #0b1f33; }
@@ -173,7 +177,7 @@ button {
 .sleep-clock { font-size: 2.2rem; font-variant-numeric: tabular-nums; }
 .sleep-clock .unit { font-size: 0.85rem; font-weight: 600; }
 .sleep-pill { display: block; margin: 0.2rem auto 0.9rem; min-width: 11rem; min-height: 48px; border-radius: 999px; background: #c2410c; }
-.sleep-row { display: flex; width: 100%; justify-content: space-between; min-height: 52px; padding: 0.75rem 0.1rem; border: 0; border-top: 1px solid #3d4558; background: transparent; color: #f4f6fb; }
+.sleep-sheet .sleep-row, .feed-sheet .sleep-row { display: flex; width: 100%; justify-content: space-between; min-height: 52px; padding: 0.75rem 0.1rem; border: 0; border-top: 1px solid #3d4558; background: transparent; color: #f4f6fb; }
 .sleep-row-action, .sleep-clear { color: #9ec0ff; font-weight: 700; background: transparent; }
 .wheel[hidden], .sleep-clear-row[hidden] { display: none; }
 .wheel { display: grid; grid-template-columns: 1.5fr 0.7fr 0.7fr 0.7fr; gap: 0.35rem; height: 11rem; }
@@ -185,7 +189,7 @@ button {
 
 .feed-dialog { width: min(40rem, 100%); max-height: 92vh; margin: auto auto 0; padding: 0; border: 0; background: transparent; }
 .feed-dialog::backdrop { background: rgba(8, 10, 16, 0.62); }
-.feed-sheet { max-height: 92vh; overflow: auto; border-radius: 22px 22px 0 0; background: #1f2433; color: #f4f6fb; }
+.feed-sheet { max-height: 92vh; overflow: auto; padding-bottom: 4.5rem; border-radius: 22px 22px 0 0; background: #1f2433; color: #f4f6fb; }
 .feed-sheet button { width: auto; margin-top: 0; }
 .feed-sheet .sleep-row { width: 100%; display: flex; justify-content: space-between; gap: 0.75rem; }
 .feed-sheet .sleep-notes textarea { display: block; width: 100%; min-height: 4.5rem; margin-top: 0.35rem; }
@@ -208,8 +212,13 @@ button {
 .static-row { cursor: default; }
 .sheet-x { width: 44px; min-width: 44px; min-height: 44px; margin: 0; padding: 0; border: 0; background: transparent; font-size: 1.85rem; font-weight: 700; line-height: 1; }
 .log-toast { position: fixed; left: 50%; bottom: calc(4.6rem + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 20; width: min(24rem, calc(100% - 2rem)); }
-.log-toast-inner { background: #1d4ed8; color: #ffffff; border-radius: 12px; padding: 0.75rem 1rem; }
+.log-toast-inner { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; background: #1d4ed8; color: #ffffff; border-radius: 12px; padding: 0.75rem 1rem; }
 .log-toast-inner p { margin: 0; }
+.log-toast-inner form { margin: 0; }
+.log-toast-inner button { min-height: 36px; margin: 0; padding: 0.2rem 0.6rem; border: 0; background: transparent; color: #ffffff; font-weight: 700; }
+.delete-confirm { margin-top: 0.6rem; }
+.delete-confirm > button, .delete-confirm form button { min-height: 44px; }
+.delete-confirm form[hidden] { display: none; }
 .feed-menu-list { padding: 0.6rem 0.8rem 1rem; }
 .feed-choice { display: flex; width: 100%; align-items: center; gap: 0.75rem; min-height: 56px; margin: 0; padding: 0.45rem 0.2rem; border: 0; border-top: 1px solid #3d4558; background: transparent; color: #f4f6fb; text-align: left; }
 .feed-choice:first-child { border-top: 0; }
@@ -229,7 +238,8 @@ button {
 .amount-entry input, .amount-entry select, .feed-sheet label input, .feed-sheet label textarea { width: 100%; }
 .last-amount { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
 .last-amount button { width: auto; min-height: 44px; }
-.sheet-links { padding: 0 0.8rem 1rem; }
+.sheet-links { padding: 0 1rem 1.4rem; }
+.diaper-sheet .sheet-links, .pump-sheet .sheet-links { padding-left: 1rem; padding-right: 1rem; }
 
 .pump-dialog, .diaper-dialog { width: min(40rem, 100%); max-height: 92vh; margin: auto auto 0; padding: 0; border: 0; background: transparent; }
 .pump-dialog::backdrop, .diaper-dialog::backdrop { background: rgba(8, 10, 16, 0.62); }

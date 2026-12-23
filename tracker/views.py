@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import uuid
 from datetime import date, datetime, timedelta
@@ -68,7 +69,7 @@ from tracker.diapers import (
     type_from_flags,
     update_diaper,
 )
-from tracker.exceptions import DeletedRecord, VersionConflict
+from tracker.exceptions import DeletedRecord, RecordNotDeleted, VersionConflict
 from tracker.extra_models import Invitation, Membership, Role, TrackedSession
 from tracker.feed_sheets import (
     press_side,
@@ -87,7 +88,15 @@ from tracker.feeds import (
     open_feed,
 )
 from tracker.models import Event
-from tracker.policy import can_admin, can_create, can_edit_event, can_view
+from tracker.open_timers import clear_open_timer
+from tracker.policy import (
+    can_admin,
+    can_create,
+    can_delete_event,
+    can_edit_event,
+    can_restore_event,
+    can_view,
+)
 from tracker.pumps import (
     log_pump_failure,
     open_pump,
@@ -1079,23 +1088,103 @@ def diaper_create(request):
     )
     if not request.headers.get('HX-Request'):
         return redirect('history')
-    response = render(
+    response = _saved_toast(
         request,
-        'tracker/save_result.html',
-        {
-            'saved': True,
-            'replay': replay,
-            'label': f'{DIAPER_LABELS.get(event.diaper_type, "Diaper")} diaper',
-            'when': when_label(event.occurred_at),
-        },
+        event=event,
+        replay=replay,
+        label=f'{DIAPER_LABELS.get(event.diaper_type, "Diaper")} diaper',
+        close='close-diaper' if sheet else '',
     )
-    if sheet:
-        response['HX-Retarget'] = '#log-toast'
-        response['HX-Reswap'] = 'innerHTML'
-        response['HX-Trigger'] = '{"refresh-timeline": true, "close-diaper": true}'
-    else:
+    if not sheet:
         response['HX-Trigger'] = 'refresh-timeline'
     return response
+
+
+@require_POST
+def event_delete(request, event_id):
+    denied = _require(request)
+    if denied:
+        return denied
+    if not can_view(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    event = _event_for(request, event_id)
+    if not can_delete_event(request.membership, event):
+        return HttpResponseForbidden('You cannot do that.')
+    intent = (request.POST.get('intent') or '').strip()
+    try:
+        expected = int(request.POST.get('version') or event.version)
+        with transaction.atomic():
+            event, wrote = clear_open_timer(
+                event,
+                actor=request.user,
+                expected_version=expected,
+            )
+            delete_version = event.version if wrote else expected
+            event.delete(actor=request.user, expected_version=delete_version)
+    except TypeError, ValueError:
+        return render(
+            request,
+            'tracker/save_result.html',
+            {'saved': False, 'error': 'This entry changed. Reload and try again.'},
+            status=400,
+        )
+    except VersionConflict:
+        event.refresh_from_db()
+        if request.headers.get('HX-Request'):
+            return render(
+                request,
+                'tracker/save_result.html',
+                {'saved': False, 'error': 'This entry changed. Reload and try again.'},
+                status=409,
+            )
+        return render(
+            request,
+            'tracker/save_result.html',
+            {'saved': False, 'error': 'This entry changed. Reload and try again.'},
+            status=409,
+        )
+    except DeletedRecord:
+        raise Http404() from None
+    if request.headers.get('HX-Request'):
+        if intent == 'delete':
+            response = render(
+                request,
+                'tracker/save_result.html',
+                {
+                    'deleted': True,
+                    'event': event,
+                    'can_undo': can_restore_event(request.membership, event),
+                },
+            )
+            response['HX-Trigger'] = _close_trigger(event.kind)
+            return response
+        response = render(request, 'tracker/save_result.html', {'undone': True})
+        response['HX-Trigger'] = 'refresh-timeline'
+        return response
+    return redirect('history')
+
+
+@require_POST
+def event_restore(request, event_id):
+    denied = _require(request)
+    if denied:
+        return denied
+    if not can_view(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    event = _event_for(request, event_id, allow_deleted=True)
+    if not can_restore_event(request.membership, event):
+        return HttpResponseForbidden('You cannot do that.')
+    try:
+        event.restore(actor=request.user, expected_version=event.version)
+    except VersionConflict:
+        return HttpResponse('This entry changed. Reload and try again.', status=409)
+    except RecordNotDeleted:
+        raise Http404() from None
+    if request.headers.get('HX-Request'):
+        response = render(request, 'tracker/save_result.html', {'restored': True})
+        response['HX-Trigger'] = 'refresh-timeline'
+        return response
+    return redirect('history')
 
 
 @require_GET
@@ -1115,14 +1204,51 @@ def event_history(request, event_id):
     )
 
 
-def _event_for(request, event_id):
+def _event_for(request, event_id, *, allow_deleted=False):
+    manager = Event.all_objects if allow_deleted else Event.objects
     try:
-        event = Event.objects.filter(pk=event_id, household=request.household).first()
+        event = manager.filter(pk=event_id, household=request.household).first()
     except ValidationError, ValueError:
         raise Http404() from None
     if event is None:
         raise Http404()
     return event
+
+
+def _saved_toast(request, *, event, replay, label, close=''):
+    response = render(
+        request,
+        'tracker/save_result.html',
+        {
+            'saved': True,
+            'replay': replay,
+            'label': label,
+            'when': when_label(event.occurred_at),
+            'event': event,
+        },
+    )
+    response['HX-Retarget'] = '#log-toast'
+    response['HX-Reswap'] = 'innerHTML'
+    payload = {'refresh-timeline': True}
+    if close:
+        payload[close] = True
+    response['HX-Trigger'] = json.dumps(payload)
+    return response
+
+
+def _close_trigger(kind) -> str:
+    close = {
+        Event.Kind.SLEEP: 'close-sleep',
+        Event.Kind.FEED: 'close-feed',
+        Event.Kind.BOTTLE: 'close-feed',
+        Event.Kind.SOLIDS: 'close-feed',
+        Event.Kind.PUMP: 'close-pump',
+        Event.Kind.DIAPER: 'close-diaper',
+    }.get(kind)
+    payload = {'refresh-timeline': True}
+    if close:
+        payload[close] = True
+    return json.dumps(payload)
 
 
 def _parse_optional_when(request, name):
@@ -1350,18 +1476,13 @@ def sleep_act(request):
     if action == 'save':
         if not request.headers.get('HX-Request'):
             return redirect('history')
-        response = render(
+        return _saved_toast(
             request,
-            'tracker/save_result.html',
-            {
-                'saved': True,
-                'replay': replay,
-                'label': 'Sleep',
-                'when': when_label(event.occurred_at),
-            },
+            event=event,
+            replay=replay,
+            label='Sleep',
+            close='close-sleep',
         )
-        response['HX-Trigger'] = '{"refresh-timeline": true, "close-sleep": true}'
-        return response
     return render(
         request,
         'tracker/sleep_sheet.html',
@@ -1864,20 +1985,13 @@ def feed_act(request):
             )
             response['HX-Trigger'] = '{"refresh-timeline": true}'
             return response
-        response = render(
+        return _saved_toast(
             request,
-            'tracker/save_result.html',
-            {
-                'saved': True,
-                'replay': replay,
-                'label': FEED_SAVE_LABELS.get(kind, 'Feed'),
-                'when': when_label(event.occurred_at),
-            },
+            event=event,
+            replay=replay,
+            label=FEED_SAVE_LABELS.get(kind, 'Feed'),
+            close='close-feed',
         )
-        response['HX-Retarget'] = '#log-toast'
-        response['HX-Reswap'] = 'innerHTML'
-        response['HX-Trigger'] = '{"refresh-timeline": true, "close-feed": true}'
-        return response
     if not request.headers.get('HX-Request'):
         return redirect('history')
     return render(
@@ -2182,20 +2296,13 @@ def pump_act(request):
     if action == 'save':
         if not request.headers.get('HX-Request'):
             return redirect('history')
-        response = render(
+        return _saved_toast(
             request,
-            'tracker/save_result.html',
-            {
-                'saved': True,
-                'replay': replay,
-                'label': 'Pump',
-                'when': when_label(event.occurred_at),
-            },
+            event=event,
+            replay=replay,
+            label='Pump',
+            close='close-pump',
         )
-        response['HX-Retarget'] = '#log-toast'
-        response['HX-Reswap'] = 'innerHTML'
-        response['HX-Trigger'] = '{"refresh-timeline": true, "close-pump": true}'
-        return response
     return render(
         request,
         'tracker/pump_sheet.html',

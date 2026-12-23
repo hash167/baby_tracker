@@ -220,6 +220,26 @@ def save_pump(
                 _remember(actor, key, 'save', event)
                 event.refresh_from_db()
                 return event, False
+            if (
+                session is not None
+                and _archive(session).get('running')
+                and duration is None
+                and (not event_id or str(session.pk) == str(event_id))
+            ):
+                _expect(session, expected_version)
+                _write_open(
+                    session,
+                    actor,
+                    occurred_at=occurred_at,
+                    mode=mode,
+                    notes=notes,
+                    left_ml=left_amount,
+                    right_ml=right_amount,
+                    total_ml=total_amount,
+                )
+                _remember(actor, key, 'save', session)
+                session.refresh_from_db()
+                return session, False
             if session is not None and (
                 not event_id or str(session.pk) == str(event_id)
             ):
