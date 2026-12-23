@@ -55,9 +55,18 @@ from tracker.access import (
 from tracker.clock import ensure_aware, reject_if_too_far_future
 from tracker.days import validate_iana_timezone, zone_or_utc
 from tracker.diapers import DIAPER_LABELS, create_diaper, log_save_failure
+from tracker.exceptions import VersionConflict
 from tracker.extra_models import Invitation, Membership, Role, TrackedSession
 from tracker.models import Event
-from tracker.policy import can_admin, can_create, can_view
+from tracker.policy import can_admin, can_create, can_edit_event, can_view
+from tracker.sleeps import (
+    log_sleep_failure,
+    open_sleep,
+    save_sleep,
+    sleep_end,
+    start_sleep,
+    stop_sleep,
+)
 from tracker.summary import (
     change_marker,
     diaper_counts,
@@ -65,6 +74,7 @@ from tracker.summary import (
     latest_diaper,
     time_since,
 )
+from tracker.templatetags.care import when_label
 
 
 def _login_url(request, *, next_url: str | None = None) -> str:
@@ -866,4 +876,258 @@ def event_history(request, event_id):
         request,
         'tracker/event_history.html',
         {'event': event, 'entries': list(event.history()), 'active_tab': 'history'},
+    )
+
+
+def _event_for(request, event_id):
+    try:
+        event = Event.objects.filter(pk=event_id, household=request.household).first()
+    except ValidationError, ValueError:
+        raise Http404() from None
+    if event is None:
+        raise Http404()
+    return event
+
+
+def _parse_optional_when(request, name):
+    raw = (request.POST.get(name) or '').strip()
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError as exc:
+        raise ValidationError({name: 'Enter a valid time.'}) from exc
+    if parsed.year < 2 or parsed.year > 9998:
+        raise ValidationError({name: 'Enter a valid time.'})
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=zone_or_utc(request.household.timezone))
+    return ensure_aware(parsed, name)
+
+
+def _clock_parts(instant, zone):
+    local = instant.astimezone(zone)
+    hour24 = local.hour
+    hour = hour24 % 12 or 12
+    return {
+        'date': local.date().isoformat(),
+        'hour': str(hour),
+        'minute': f'{local.minute:02d}',
+        'ampm': 'AM' if hour24 < 12 else 'PM',
+        'local_value': local.strftime('%Y-%m-%dT%H:%M'),
+    }
+
+
+def _sleep_days(today, *extras):
+    dates = [today - timedelta(days=offset) for offset in range(14, -1, -1)]
+    for extra in extras:
+        if extra is not None and extra not in dates:
+            dates.append(extra)
+    dates.sort()
+    days = []
+    for day in dates:
+        label = 'Today' if day == today else f'{day.strftime("%a %b")} {day.day}'
+        days.append({'value': day.isoformat(), 'label': label})
+    return days
+
+
+def _sleep_sheet_context(request, *, event=None, error=''):
+    baby = _baby(request)
+    now = timezone.now()
+    zone = zone_or_utc(request.household.timezone)
+    local_now = now.astimezone(zone)
+    if event is None and baby is not None:
+        event = open_sleep(baby)
+    start_at = event.occurred_at if event is not None else now
+    end_at = None
+    if event is not None and not event.sleep_active:
+        end_at = sleep_end(event)
+    running = bool(event and event.sleep_active)
+    editable = (
+        can_create(request.membership)
+        if event is None
+        else can_edit_event(request.membership, event)
+    )
+    return {
+        'event': event,
+        'error': error,
+        'running': running,
+        'editable': editable,
+        'zone': getattr(zone, 'key', str(zone)),
+        'server_now': now.isoformat(timespec='milliseconds'),
+        'start_iso': (
+            start_at.isoformat(timespec='milliseconds') if running or end_at else ''
+        ),
+        'end_iso': end_at.isoformat(timespec='milliseconds') if end_at else '',
+        'start_value': (
+            event.occurred_at.isoformat()
+            if event is not None
+            else _clock_parts(start_at, zone)['local_value']
+        ),
+        'end_value': end_at.isoformat() if end_at else '',
+        'start': _clock_parts(start_at, zone),
+        'end': _clock_parts(end_at, zone) if end_at else None,
+        'start_label': when_label(start_at),
+        'end_label': when_label(end_at) if end_at else '',
+        'notes': event.notes if event is not None else '',
+        'days': _sleep_days(
+            local_now.date(),
+            start_at.astimezone(zone).date(),
+            end_at.astimezone(zone).date() if end_at else None,
+        ),
+        'hours': [str(hour) for hour in range(1, 13)],
+        'minutes': [f'{minute:02d}' for minute in range(60)],
+        'ampm': ('AM', 'PM'),
+        'act_url': reverse('sleep-act'),
+        'start_key': str(uuid.uuid4()),
+        'stop_key': str(uuid.uuid4()),
+        'idempotency_key': str(uuid.uuid4()),
+    }
+
+
+def _sleep_error_event(baby, event_id):
+    if not event_id:
+        return None
+    try:
+        return Event.objects.filter(
+            pk=event_id, baby=baby, kind=Event.Kind.SLEEP
+        ).first()
+    except ValidationError, ValueError:
+        return None
+
+
+@require_GET
+def sleep_sheet(request):
+    denied = _require(request)
+    if denied:
+        return denied
+    if not can_view(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    event = None
+    raw = (request.GET.get('event') or '').strip()
+    if raw:
+        event = _event_for(request, raw)
+        if event.kind != Event.Kind.SLEEP:
+            raise Http404()
+    return render(
+        request, 'tracker/sleep_sheet.html', _sleep_sheet_context(request, event=event)
+    )
+
+
+@require_POST
+def sleep_act(request):
+    denied = _require(request, next_url=reverse('history'))
+    if denied:
+        return denied
+    if not can_create(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    baby = _baby(request)
+    if baby is None:
+        return HttpResponseForbidden('You cannot do that.')
+    action = (request.POST.get('action') or '').strip()
+    event_id = (request.POST.get('event_id') or '').strip() or None
+    record_functional_attributes(event_type='sleep', role=request.membership.role)
+    try:
+        version_raw = (request.POST.get('version') or '').strip()
+        expected = int(version_raw) if version_raw else None
+        if action == 'start':
+            event, replay = start_sleep(
+                actor=request.user,
+                baby=baby,
+                occurred_at=_parse_when(request),
+                notes=request.POST.get('notes') or '',
+                idempotency_key=request.POST.get('idempotency_key') or '',
+            )
+        elif action == 'stop':
+            current = open_sleep(baby)
+            if current is not None and not can_edit_event(request.membership, current):
+                return HttpResponseForbidden('You cannot do that.')
+            event, replay = stop_sleep(
+                actor=request.user,
+                baby=baby,
+                idempotency_key=request.POST.get('idempotency_key') or '',
+                expected_version=expected,
+                event_id=event_id,
+                occurred_at=_parse_optional_when(request, 'occurred_at'),
+                ended_at=_parse_optional_when(request, 'ended_at'),
+                notes=request.POST.get('notes'),
+            )
+        elif action in {'save', 'revise'}:
+            if event_id:
+                current = Event.objects.filter(pk=event_id, baby=baby).first()
+                if current is not None and not can_edit_event(
+                    request.membership, current
+                ):
+                    return HttpResponseForbidden('You cannot do that.')
+            event, replay = save_sleep(
+                actor=request.user,
+                baby=baby,
+                occurred_at=_parse_when(request),
+                ended_at=_parse_optional_when(request, 'ended_at'),
+                notes=request.POST.get('notes') or '',
+                idempotency_key=request.POST.get('idempotency_key') or '',
+                expected_version=expected,
+                event_id=event_id,
+            )
+        else:
+            raise ValidationError({'action': 'Unknown sleep action.'})
+    except VersionConflict:
+        record_functional_attributes(event_type='sleep', outcome='conflict')
+        return render(
+            request,
+            'tracker/sleep_sheet.html',
+            _sleep_sheet_context(
+                request,
+                event=_sleep_error_event(baby, event_id),
+                error='This entry changed. Reload and try again.',
+            ),
+            status=409,
+        )
+    except (ValidationError, ValueError) as exc:
+        record_functional_attributes(event_type='sleep', outcome='failure')
+        message = (
+            ' '.join(exc.messages) if isinstance(exc, ValidationError) else str(exc)
+        )
+        return render(
+            request,
+            'tracker/sleep_sheet.html',
+            _sleep_sheet_context(
+                request,
+                event=_sleep_error_event(baby, event_id),
+                error=message,
+            ),
+            status=400,
+        )
+    except Exception as exc:
+        log_sleep_failure(exc)
+        record_functional_attributes(event_type='sleep', outcome='save_failed')
+        return render(
+            request,
+            'tracker/sleep_sheet.html',
+            _sleep_sheet_context(
+                request,
+                event=_sleep_error_event(baby, event_id),
+                error='Not saved',
+            ),
+            status=500,
+        )
+    record_functional_attributes(event_type='sleep', outcome='success')
+    if action == 'save':
+        if not request.headers.get('HX-Request'):
+            return redirect('history')
+        response = render(
+            request,
+            'tracker/save_result.html',
+            {
+                'saved': True,
+                'replay': replay,
+                'label': 'Sleep',
+                'when': when_label(event.occurred_at),
+            },
+        )
+        response['HX-Trigger'] = '{"refresh-timeline": true, "close-sleep": true}'
+        return response
+    return render(
+        request,
+        'tracker/sleep_sheet.html',
+        _sleep_sheet_context(request, event=event),
     )

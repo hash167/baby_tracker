@@ -1,0 +1,20 @@
+<div class="wheel-col" data-part="day" role="listbox" aria-label="Day">
+  {% for day in days %}
+    <button type="button" data-value="{{ day.value }}" aria-pressed="{% if day.value == picked.date %}true{% else %}false{% endif %}"{% if not editable %} disabled{% endif %}>{{ day.label }}</button>
+  {% endfor %}
+</div>
+<div class="wheel-col" data-part="hour" role="listbox" aria-label="Hour">
+  {% for hour in hours %}
+    <button type="button" data-value="{{ hour }}" aria-pressed="{% if hour == picked.hour %}true{% else %}false{% endif %}"{% if not editable %} disabled{% endif %}>{{ hour }}</button>
+  {% endfor %}
+</div>
+<div class="wheel-col" data-part="minute" role="listbox" aria-label="Minute">
+  {% for minute in minutes %}
+    <button type="button" data-value="{{ minute }}" aria-pressed="{% if minute == picked.minute %}true{% else %}false{% endif %}"{% if not editable %} disabled{% endif %}>{{ minute }}</button>
+  {% endfor %}
+</div>
+<div class="wheel-col" data-part="ampm" role="listbox" aria-label="AM or PM">
+  {% for mark in ampm %}
+    <button type="button" data-value="{{ mark }}" aria-pressed="{% if mark == picked.ampm %}true{% else %}false{% endif %}"{% if not editable %} disabled{% endif %}>{{ mark }}</button>
+  {% endfor %}
+</div>

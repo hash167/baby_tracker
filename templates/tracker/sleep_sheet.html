@@ -1,0 +1,103 @@
+<div id="sleep-sheet"
+     class="sleep-sheet"
+     data-zone="{{ zone }}"
+     data-running="{% if running %}1{% else %}0{% endif %}"
+     data-editable="{% if editable %}1{% else %}0{% endif %}"
+     data-start="{{ start_iso }}"
+     data-end="{{ end_iso }}"
+     data-end-chosen="{% if end %}1{% else %}0{% endif %}"
+     data-start-touched="0"
+     data-end-touched="0"
+     data-server-now="{{ server_now }}"
+     data-act-url="{{ act_url }}"
+     data-version="{{ event.version|default:'' }}"
+     data-event-id="{{ event.pk|default:'' }}">
+  <header class="sleep-bar">
+    <button type="button" class="sleep-close sheet-x" data-close-sleep aria-label="Close">×</button>
+    <h2 class="sleep-title">Sleep</h2>
+    {% if editable %}
+      <button type="submit" class="sleep-save" form="sleep-save">Save</button>
+    {% else %}
+      <span></span>
+    {% endif %}
+  </header>
+  <div class="sleep-body">
+    <div class="sleep-stage">
+      <svg class="spark spark-left" viewBox="0 0 24 24" aria-hidden="true">
+        <path fill="currentColor" d="M12 1.2 13.4 9.2 21.5 12 13.4 14.8 12 22.8 10.6 14.8 2.5 12 10.6 9.2Z"/>
+      </svg>
+      <div class="sleep-readout">
+        <p class="sleep-total-label">Total Time</p>
+        <p class="sleep-clock" id="sleep-clock" aria-live="off">0 <span class="unit">H</span>  0 <span class="unit">M</span>  0 <span class="unit">S</span></p>
+      </div>
+      <svg class="spark spark-right" viewBox="0 0 24 24" aria-hidden="true">
+        <path fill="currentColor" d="M12 2.4 13.1 8.8 19.6 12 13.1 15.2 12 21.6 10.9 15.2 4.4 12 10.9 8.8Z"/>
+      </svg>
+    </div>
+    {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    {% if editable and running %}
+      <form method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#sleep-sheet-host" hx-swap="innerHTML" data-idempotent data-sleep-form="stop">
+        {% csrf_token %}
+        <input type="hidden" name="idempotency_key" value="{{ stop_key }}">
+        <input type="hidden" name="action" value="stop">
+        <input type="hidden" name="version" value="{{ event.version }}">
+        <input type="hidden" name="event_id" value="{{ event.pk }}">
+        <input type="hidden" name="occurred_at" value="">
+        <input type="hidden" name="ended_at" value="">
+        <input type="hidden" name="notes" value="">
+        <button type="submit" class="sleep-pill">Stop Timer</button>
+      </form>
+    {% elif editable and not event %}
+      <form method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#sleep-sheet-host" hx-swap="innerHTML" data-idempotent data-sleep-form="start">
+        {% csrf_token %}
+        <input type="hidden" name="idempotency_key" value="{{ start_key }}">
+        <input type="hidden" name="action" value="start">
+        <input type="hidden" name="occurred_at" value="">
+        <input type="hidden" name="notes" value="">
+        <button type="submit" class="sleep-pill">Start Timer</button>
+      </form>
+    {% endif %}
+    <form id="sleep-save" method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#sleep-sheet-host" hx-swap="innerHTML" data-idempotent data-sleep-form="save">
+      {% csrf_token %}
+      <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+      <input type="hidden" name="action" value="save">
+      <input type="hidden" name="version" value="{{ event.version|default:'' }}">
+      <input type="hidden" name="event_id" value="{{ event.pk|default:'' }}">
+      <input type="hidden" name="occurred_at" id="sleep-start-value" value="{{ start_value }}">
+      <input type="hidden" name="ended_at" id="sleep-end-value" value="{{ end_value }}">
+      <div class="sleep-rows">
+        <button type="button" class="sleep-row" data-toggle-picker="start" aria-expanded="false"{% if not editable %} disabled{% endif %}>
+          <span>Start Time</span>
+          <span class="sleep-row-value" data-start-label>{{ start_label }}</span>
+          <span class="sleep-row-action" data-row-action="start" hidden>Done</span>
+        </button>
+        <div class="wheel" data-picker="start" hidden>
+          {% include "tracker/sleep_wheel.html" with picked=start %}
+        </div>
+        <button type="button" class="sleep-row" data-toggle-picker="end" aria-expanded="false"{% if not editable %} disabled{% endif %}>
+          <span>End Time</span>
+          <span class="sleep-row-value" data-end-label>{% if end_label %}{{ end_label }}{% else %}Add{% endif %}</span>
+          <span class="sleep-row-action" data-row-action="end" hidden>Done</span>
+        </button>
+        <div class="wheel" data-picker="end" hidden>
+          {% if end %}
+            {% include "tracker/sleep_wheel.html" with picked=end %}
+          {% else %}
+            {% include "tracker/sleep_wheel.html" with picked=start %}
+          {% endif %}
+        </div>
+        <p class="sleep-clear-row" data-picker="end" hidden>
+          <button type="button" class="sleep-clear" data-clear-end{% if not editable %} disabled{% endif %}>Clear</button>
+        </p>
+        <label class="sleep-notes" for="sleep-notes">Notes
+          <textarea id="sleep-notes" name="notes" maxlength="2000" rows="3"{% if not editable %} disabled{% endif %}>{{ notes }}</textarea>
+        </label>
+      </div>
+    </form>
+    {% if event %}
+      <p class="sheet-links">
+        <a href="{% url 'event-history' event.pk %}">History</a>
+      </p>
+    {% endif %}
+  </div>
+</div>

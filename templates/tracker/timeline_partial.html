@@ -23,6 +23,9 @@
         <p class="muted">Logged by {% if event.created_by %}{{ event.created_by.username }}{% else %}deleted user{% endif %}</p>
         <p class="event-actions">
           <a href="{% url 'event-history' event.pk %}">History</a>
+          {% if event.kind == 'sleep' %}
+            <button type="button" data-open-sleep data-sleep-id="{{ event.pk }}">Sleep</button>
+          {% endif %}
         </p>
       </li>
     {% endfor %}
