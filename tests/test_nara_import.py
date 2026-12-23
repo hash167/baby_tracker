@@ -13,13 +13,14 @@ from django.utils import timezone
 
 from tests.helpers import make_household
 from tracker.extra_models import ImportBatch, ImportLink, ImportRow
-from tracker.models import AuditEntry, Event
+from tracker.models import AuditEntry, BabyProfile, Event
 from tracker.nara import (
     RollbackNeedsDecision,
     commit_batch,
     parse_csv,
     purge_expired,
     rollback_batch,
+    set_name_map,
     stage_text,
 )
 
@@ -285,7 +286,7 @@ def test_cross_household_import_isolation():
         )
 
 
-def test_commit_rejects_two_open_sleeps_and_leaves_batch_staged():
+def test_imported_sleeps_without_end_stay_inactive():
     household, baby, actor = make_household()
     text = (
         'Type,Profile Name,Start Date/time,Created By Caregiver,Note,Time Zone,'
@@ -294,12 +295,10 @@ def test_commit_rejects_two_open_sleeps_and_leaves_batch_staged():
         'Sleep,Synth Baby,2026-06-02 02:00:00,Synth Care,,UTC,act-open-2,\n'
     )
     batch = _stage(actor, household, baby, text=text, filename='open-sleeps.csv')
-    with pytest.raises(ValidationError):
-        commit_batch(batch, actor=actor, skip_errors=True)
-    assert Event.objects.count() == 0
-    batch.refresh_from_db()
-    assert batch.status == ImportBatch.Status.STAGED
-    assert not Event.all_objects.exists()
+    commit_batch(batch, actor=actor, skip_errors=True)
+    sleeps = Event.objects.filter(kind=Event.Kind.SLEEP)
+    assert sleeps.count() == 2
+    assert not sleeps.filter(sleep_active=True).exists()
 
 
 def test_purge_and_backfill_commands(tmp_path):
@@ -372,5 +371,97 @@ def test_purge_and_backfill_commands(tmp_path):
     assert batch.purged_at is not None
     assert stored_bytes(batch) is None
     assert not ImportFile.objects.filter(batch=batch).exists()
-    assert ImportRow.objects.filter(batch=batch).exists()
+    rows = ImportRow.objects.filter(batch=batch)
+    assert rows.exists()
+    assert all(row.raw == {} and row.mapped == {} for row in rows)
     assert purge_expired() == 0
+
+
+def test_parser_rejects_nonfinite_values_and_bad_zones():
+    text = (
+        'Type,Start Date/time,Start Date/time (Epoch),Time Zone,_activityKey,'
+        '[Breastfeed] Left Duration (Seconds),[Bottle Feed] Volume,'
+        '[Bottle Feed] Volume Unit\n'
+        'Breastfeed,2026-06-15 16:00:00,1781539200000,UTC,act-nan,nan,,\n'
+        'Bottle Feed,2026-06-15 17:00:00,999999999999999999,UTC,act-epoch,,90,ML\n'
+        'Diaper,2026-06-15 15:00:00,1781535600000,../etc,act-zone,,,\n'
+        'Bottle Feed,2026-06-15 17:10:00,1781543400000,UTC,act-inf,,inf,ML\n'
+    )
+    rows = parse_csv(text.splitlines())
+    by_id = {row.activity_id: row for row in rows if row.activity_id}
+    assert by_id['act-nan'].mapped['left_seconds'] is None
+    assert any(item['code'] == 'bad_duration' for item in by_id['act-nan'].warnings)
+    assert any(item['code'] == 'invalid_epoch' for item in by_id['act-epoch'].warnings)
+    assert any(
+        item['code'] == 'unknown_timezone' for item in by_id['act-zone'].warnings
+    )
+    assert any(item['code'] == 'bad_measurement' for item in by_id['act-inf'].warnings)
+
+
+def test_commit_does_not_overwrite_without_apply_or_move_sibling_events():
+    household, baby, actor = make_household()
+    sibling = BabyProfile(household=household, name='Sibling')
+    sibling.save(actor=actor)
+    first = _stage(actor, household, baby)
+    second = _stage(actor, household, baby)
+    commit_batch(first, actor=actor, skip_errors=True)
+    feed = Event.objects.get(baby=baby, source_activity_id='act-feed-1')
+    original_version = feed.version
+    commit_batch(second, actor=actor, skip_errors=True)
+    feed.refresh_from_db()
+    assert feed.version == original_version
+    assert feed.baby_id == baby.pk
+
+    sibling_batch = _stage(actor, household, sibling)
+    commit_batch(sibling_batch, actor=actor, skip_errors=True)
+    feed.refresh_from_db()
+    assert feed.baby_id == baby.pk
+    assert (
+        Event.objects.filter(baby=sibling, source_activity_id='act-feed-1').count() == 0
+    )
+
+
+def test_rollback_reverts_updated_rows_instead_of_deleting_them():
+    household, baby, actor = make_household()
+    first = _stage(actor, household, baby)
+    commit_batch(first, actor=actor, skip_errors=True)
+    changed = FIXTURE.read_text().replace('synthetic note', 'synthetic note changed')
+    follow = _stage(actor, household, baby, text=changed)
+    row = follow.rows.get(source_activity_id='act-diaper-1')
+    row.decision = 'apply'
+    row.save(update_fields=['decision'])
+    commit_batch(follow, actor=actor, skip_errors=True)
+    diaper = Event.objects.get(source_activity_id='act-diaper-1')
+    assert diaper.notes == 'synthetic note changed'
+    rollback_batch(follow, actor=actor)
+    diaper.refresh_from_db()
+    assert diaper.deleted_at is None
+    assert diaper.notes == 'synthetic note'
+
+
+def test_imported_pump_archive_matches_sheet_fields():
+    household, baby, actor = make_household()
+    batch = stage_text(
+        actor=actor,
+        household=household,
+        baby=baby,
+        text=REAL_HEADERS.read_text(),
+        filename='synthetic_real_headers.csv',
+    )
+    commit_batch(batch, actor=actor, skip_errors=True)
+    pump = Event.objects.get(source_activity_id='act-pump')
+    assert pump.archive['left_ml'] == 40
+    assert pump.archive['right_ml'] == 80
+    assert pump.archive['duration_seconds'] == 600
+    assert pump.archive['ended_at']
+
+
+def test_name_map_rejects_users_outside_the_household():
+    household, baby, actor = make_household()
+    _other_household, _other_baby, outsider = make_household()
+    batch = _stage(actor, household, baby)
+    with pytest.raises(ValidationError, match='household'):
+        set_name_map(batch, {'Caregiver One': outsider.pk})
+    set_name_map(batch, {'Caregiver One': actor.pk})
+    batch.refresh_from_db()
+    assert batch.name_map['Caregiver One'] == str(actor.pk)

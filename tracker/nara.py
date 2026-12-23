@@ -11,6 +11,7 @@ import hashlib
 import io
 import json
 import logging
+import math
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -24,7 +25,7 @@ from django.db.utils import IntegrityError
 from django.utils import timezone as dj_timezone
 
 from tracker.audit import diff_snapshots, snapshot
-from tracker.extra_models import ImportBatch, ImportLink, ImportRow
+from tracker.extra_models import ImportBatch, ImportLink, ImportRow, Membership
 from tracker.models import AuditEntry, Event
 
 # Rows per INSERT/UPDATE. A few hundred imported events stay one or two statements.
@@ -160,15 +161,20 @@ def parse_csv(stream) -> list[ParsedRow]:
     reader = csv.DictReader(stream)
     rows: list[ParsedRow] = []
     number = 1
-    try:
-        for raw in reader:
+    while True:
+        try:
+            raw = next(reader)
+        except StopIteration:
+            break
+        except csv.Error:
             number += 1
-            rows.append(_parse_raw(number, raw or {}))
-    except csv.Error:
-        logger.warning('import row %s malformed (%s)', number, 'csv.Error')
-        broken = ParsedRow(row_number=number)
-        broken.fail('malformed')
-        rows.append(broken)
+            logger.warning('import row %s malformed (%s)', number, 'csv.Error')
+            broken = ParsedRow(row_number=number)
+            broken.fail('malformed')
+            rows.append(broken)
+            continue
+        number += 1
+        rows.append(_parse_raw(number, raw or {}))
     return rows
 
 
@@ -195,6 +201,9 @@ def _parse_raw(number: int, raw: dict) -> ParsedRow:
             'photo_names': _photos(cleaned),
         }
         row.warn('unknown_type')
+        if not row.activity_id:
+            row.fail('missing_activity_id')
+            return row
         _attach_times(row, cleaned)
         row.mapped['fingerprint'] = fingerprint(row.mapped)
         return row
@@ -253,7 +262,7 @@ def _attach_times(row: ParsedRow, cleaned: dict) -> None:
     zone_name = cleaned.get('Time Zone') or 'UTC'
     try:
         zone = ZoneInfo(zone_name)
-    except ZoneInfoNotFoundError:
+    except ZoneInfoNotFoundError, ValueError:
         row.warn('unknown_timezone', zone=zone_name)
         zone = ZoneInfo('UTC')
         zone_name = 'UTC'
@@ -324,9 +333,9 @@ def _epoch(text: str):
         return None
     try:
         millis = int(text)
-    except ValueError:
+        return datetime.fromtimestamp(millis / 1000, tz=timezone.utc)
+    except ValueError, OverflowError, OSError:
         return 'invalid'
-    return datetime.fromtimestamp(millis / 1000, tz=timezone.utc)
 
 
 def _compare_clocks(row, readable, epoch, label: str) -> None:
@@ -362,6 +371,9 @@ def _duration(row: ParsedRow, raw: str, unit: str, label: str):
     try:
         number = float(raw)
     except ValueError:
+        row.warn('bad_duration', label=label)
+        return None
+    if not math.isfinite(number):
         row.warn('bad_duration', label=label)
         return None
     if number < 0:
@@ -440,6 +452,9 @@ def _measurement(row: ParsedRow, amount: str, unit: str, label: str):
     try:
         number = float(amount)
     except ValueError:
+        row.warn('bad_measurement', field=label)
+        return {'amount': amount, 'unit': unit, 'ml': None}
+    if not math.isfinite(number) or number < 0:
         row.warn('bad_measurement', field=label)
         return {'amount': amount, 'unit': unit, 'ml': None}
     normalized = unit.strip().lower()
@@ -532,13 +547,30 @@ def _pump(row: ParsedRow, cleaned: dict) -> None:
     volume_ml = total.get('ml') if total and total.get('ml') is not None else None
     if volume_ml is None:
         volume_ml = _known_ml((left, right))
-    duration = cleaned.get('[Pump] Duration (Seconds)', '')
+    duration_raw = cleaned.get('[Pump] Duration (Seconds)', '')
+    duration_seconds = None
+    if duration_raw != '':
+        try:
+            parsed_duration = float(duration_raw)
+        except ValueError:
+            row.warn('bad_duration', label='pump')
+        else:
+            if math.isfinite(parsed_duration) and parsed_duration >= 0:
+                duration_seconds = int(round(parsed_duration))
+            else:
+                row.warn('bad_duration', label='pump')
+    left_ml = left.get('ml') if left and left.get('ml') is not None else None
+    right_ml = right.get('ml') if right and right.get('ml') is not None else None
     row.mapped['archive'] = {
         'left': left,
         'right': right,
         'total': total,
-        'duration_seconds': duration,
+        'left_ml': left_ml,
+        'right_ml': right_ml,
+        'duration_seconds': duration_seconds,
+        'ended_at': row.mapped.get('ended_at'),
         'volume_ml': volume_ml,
+        'mode': 'sides' if left_ml is not None or right_ml is not None else 'total',
     }
 
 
@@ -668,6 +700,9 @@ def _temperature(row: ParsedRow, value: str, unit: str) -> None:
     try:
         number = float(value)
     except ValueError:
+        row.warn('bad_measurement', field='temperature')
+        return
+    if not math.isfinite(number):
         row.warn('bad_measurement', field='temperature')
         return
     normalized = unit.strip().lower()
@@ -833,9 +868,25 @@ def set_name_map(batch, name_map: dict) -> None:
 
     Unmapped names stay attribution text. This never creates a user.
     """
+    member_ids = {
+        str(user_id)
+        for user_id in Membership.objects.filter(
+            household_id=batch.household_id,
+            is_active=True,
+        ).values_list('user_id', flat=True)
+    }
+    if batch.created_by_id:
+        member_ids.add(str(batch.created_by_id))
+    if batch.updated_by_id:
+        member_ids.add(str(batch.updated_by_id))
     cleaned = {}
     for name, user_id in name_map.items():
-        cleaned[str(name)] = str(user_id) if user_id else ''
+        mapped_id = str(user_id) if user_id else ''
+        if mapped_id and mapped_id not in member_ids:
+            raise ValidationError(
+                {'name_map': 'Mapped caregiver must belong to this household.'}
+            )
+        cleaned[str(name)] = mapped_id
     batch.name_map = cleaned
     batch.save(actor=batch.updated_by, expected_version=batch.version)
 
@@ -907,8 +958,13 @@ def _commit_rows(batch, actor) -> int:
     sleep per baby, is enforced by the database inside this transaction.
     """
     rows = list(batch.rows.select_for_update().order_by('row_number'))
-    todo = [row for row in rows if _row_is_committed(row)]
-    activity_ids = [row.source_activity_id for row in todo if row.source_activity_id]
+    activity_ids = [
+        row.source_activity_id
+        for row in rows
+        if row.source_activity_id
+        and row.classification != ImportRow.Classification.ERROR
+        and row.disposition not in {'profile', 'duplicate', 'blocked'}
+    ]
     existing = {}
     if activity_ids:
         existing = {
@@ -941,6 +997,15 @@ def _commit_rows(batch, actor) -> int:
     audits = []
     links = []
     touched = []
+    todo = []
+    for row in rows:
+        current = existing.get(row.source_activity_id)
+        if current is not None and current.baby_id != batch.baby_id:
+            continue
+        live = _live_disposition(row, current)
+        if not _row_is_committed(row, disposition=live):
+            continue
+        todo.append(row)
     for row in todo:
         planned = _plan_row(
             batch,
@@ -977,12 +1042,32 @@ def _commit_rows(batch, actor) -> int:
     return len(touched)
 
 
-def _row_is_committed(row) -> bool:
+def _live_disposition(row, existing) -> str:
+    if row.mapped.get('kind') == 'profile' or row.disposition == 'profile':
+        return 'profile'
+    if row.classification == ImportRow.Classification.ERROR:
+        return 'blocked'
+    if any(item.get('code') == 'duplicate_in_file' for item in (row.warnings or [])):
+        return 'duplicate'
+    if not row.source_activity_id:
+        return 'new'
+    if existing is None:
+        return 'new'
+    if existing.deleted_at is not None:
+        return 'reimport'
+    fingerprint_value = (row.mapped or {}).get('fingerprint') or row.fingerprint
+    if existing.import_fingerprint and existing.import_fingerprint == fingerprint_value:
+        return 'already'
+    return 'changed'
+
+
+def _row_is_committed(row, *, disposition=None) -> bool:
     if row.classification == ImportRow.Classification.ERROR:
         return False
-    if row.disposition in {'profile', 'duplicate', 'blocked', 'already'}:
+    current = row.disposition if disposition is None else disposition
+    if current in {'profile', 'duplicate', 'blocked', 'already'}:
         return False
-    if row.disposition == 'changed' and row.decision != 'apply':
+    if current == 'changed' and row.decision != 'apply':
         return False
     return True
 
@@ -1163,13 +1248,9 @@ def _event_fields(batch, row):
         'sleep_active': False,
     }
     if kind == Event.Kind.SLEEP:
-        archive = fields.get('archive') or {}
-        sleep_end = ''
-        duration = None
-        if isinstance(archive, dict):
-            sleep_end = archive.get('ended_at') or ''
-            duration = archive.get('duration_seconds')
-        fields['sleep_active'] = not sleep_end and duration in (None, '')
+        # Historical imports stay inactive so a CSV row cannot become the
+        # baby's running sleep timer.
+        fields['sleep_active'] = False
     if kind == Event.Kind.DIAPER:
         fields['diaper_type'] = mapped.get('diaper_type') or ''
         if not fields['diaper_type']:
@@ -1263,11 +1344,15 @@ def rollback_batch(batch, *, actor, decisions: dict | None = None):
             link.rollback_choice = 'keep'
             link.save(update_fields=['rollback_choice'])
             continue
-        if link.action == ImportLink.Action.UPDATED and choice != 'remove':
+        if link.action == ImportLink.Action.UPDATED:
             _revert_update(event, link, actor)
-        else:
+        elif link.action == ImportLink.Action.RESTORED:
+            _revert_update(event, link, actor)
+            event.refresh_from_db()
             if event.deleted_at is None:
                 event.delete(actor=actor, expected_version=event.version)
+        elif event.deleted_at is None:
+            event.delete(actor=actor, expected_version=event.version)
         link.rollback_choice = choice or 'remove'
         link.save(update_fields=['rollback_choice'])
     locked.status = ImportBatch.Status.ROLLED_BACK
@@ -1432,6 +1517,7 @@ def purge_expired(*, now=None) -> int:
     )
     for batch in batches:
         ImportFile.objects.filter(batch=batch).delete()
+        batch.rows.update(raw={}, mapped={}, warnings=[])
         batch.stored_name = ''
         batch.purged_at = now
         batch.save(actor=batch.updated_by, expected_version=batch.version)
