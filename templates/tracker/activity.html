@@ -6,5 +6,8 @@
 <section id="activity-tab" class="tab-panel" data-tab="activity">
   <h1>Activity</h1>
   <p class="muted">Track current feedings, diapers, and sleep here.</p>
+  {% if nav_membership %}
+    <p><button type="button" data-open-sleep>Sleep</button></p>
+  {% endif %}
 </section>
 {% endblock %}

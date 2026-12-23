@@ -1,0 +1,356 @@
+(function () {
+  var clockTimer = null;
+  var reviseTimer = null;
+  var offset = 0;
+  var pendingOpen = false;
+
+  function sheet() {
+    return document.getElementById('sleep-sheet');
+  }
+
+  function pressed(picker, part) {
+    if (!picker) return null;
+    return picker.querySelector(
+      '[data-part="' + part + '"] button[aria-pressed="true"]'
+    );
+  }
+
+  function localValue(picker) {
+    var day = pressed(picker, 'day');
+    var hour = pressed(picker, 'hour');
+    var minute = pressed(picker, 'minute');
+    var ampm = pressed(picker, 'ampm');
+    if (!day || !hour || !minute || !ampm) return '';
+    var h = Number(hour.getAttribute('data-value')) % 12;
+    if (ampm.getAttribute('data-value') === 'PM') h += 12;
+    var hh = String(h).padStart(2, '0');
+    var mm = minute.getAttribute('data-value');
+    return day.getAttribute('data-value') + 'T' + hh + ':' + mm;
+  }
+
+  function zonedParts(ms, zone) {
+    var map = {};
+    new Intl.DateTimeFormat('en-US', {
+      timeZone: zone,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    }).formatToParts(new Date(ms)).forEach(function (part) {
+      if (part.type !== 'literal') map[part.type] = part.value;
+    });
+    return Date.UTC(
+      Number(map.year),
+      Number(map.month) - 1,
+      Number(map.day),
+      Number(map.hour) % 24,
+      Number(map.minute),
+      Number(map.second)
+    );
+  }
+
+  function epochFromLocal(value, zone) {
+    if (!value) return NaN;
+    var date = value.slice(0, 10).split('-');
+    var time = value.slice(11).split(':');
+    var utc = Date.UTC(
+      Number(date[0]),
+      Number(date[1]) - 1,
+      Number(date[2]),
+      Number(time[0]),
+      Number(time[1]),
+      0
+    );
+    return utc - (zonedParts(utc, zone) - utc);
+  }
+
+  function phrase(picker) {
+    var day = pressed(picker, 'day');
+    var hour = pressed(picker, 'hour');
+    var minute = pressed(picker, 'minute');
+    var ampm = pressed(picker, 'ampm');
+    if (!day || !hour || !minute || !ampm) return '';
+    var clock = hour.textContent.trim() + ':' + minute.textContent.trim()
+      + ' ' + ampm.textContent.trim();
+    var dayText = day.textContent.trim();
+    if (dayText === 'Today') return 'Today ' + clock;
+    return dayText + ' · ' + clock;
+  }
+
+  function paint(node) {
+    var clock = node.querySelector('#sleep-clock');
+    if (!clock) return;
+    var total = 0;
+    var start = Date.parse(node.getAttribute('data-start') || '');
+    var endRaw = node.getAttribute('data-end') || '';
+    var chosen = node.getAttribute('data-end-chosen') === '1';
+    var running = node.getAttribute('data-running') === '1';
+    if (!Number.isNaN(start) && chosen && endRaw) {
+      total = Math.round((Date.parse(endRaw) - start) / 1000);
+    } else if (!Number.isNaN(start) && running && !chosen) {
+      total = Math.round((Date.now() + offset - start) / 1000);
+    }
+    if (total < 0) total = 0;
+    var hours = Math.floor(total / 3600);
+    var minutes = Math.floor((total % 3600) / 60);
+    var seconds = total % 60;
+    clock.innerHTML = hours + ' <span class="unit">H</span>  '
+      + minutes + ' <span class="unit">M</span>  '
+      + seconds + ' <span class="unit">S</span>';
+  }
+
+  function writeFields(node) {
+    var startPicker = node.querySelector('.wheel[data-picker="start"]');
+    var endPicker = node.querySelector('.wheel[data-picker="end"]');
+    var zone = node.getAttribute('data-zone');
+    var startLocal = localValue(startPicker);
+    var startInput = node.querySelector('#sleep-start-value');
+    if (startInput) startInput.value = startLocal;
+    var running = node.getAttribute('data-running') === '1';
+    var chosen = node.getAttribute('data-end-chosen') === '1';
+    if (running || chosen) {
+      var startMs = epochFromLocal(startLocal, zone);
+      if (!Number.isNaN(startMs)) {
+        node.setAttribute('data-start', new Date(startMs).toISOString());
+      }
+    }
+    var endInput = node.querySelector('#sleep-end-value');
+    if (chosen) {
+      var endLocal = localValue(endPicker);
+      if (endInput) endInput.value = endLocal;
+      var endMs = epochFromLocal(endLocal, zone);
+      if (!Number.isNaN(endMs)) {
+        node.setAttribute('data-end', new Date(endMs).toISOString());
+      }
+    } else if (endInput) {
+      endInput.value = '';
+      if (running) node.setAttribute('data-end', '');
+    }
+    var startLabel = node.querySelector('[data-start-label]');
+    var endLabel = node.querySelector('[data-end-label]');
+    var startOpen = node.querySelector('[data-row-action="start"]');
+    var endOpen = node.querySelector('[data-row-action="end"]');
+    if (startLabel) {
+      startLabel.hidden = startOpen && !startOpen.hidden;
+      if (!startLabel.hidden) startLabel.textContent = phrase(startPicker);
+    }
+    if (endLabel) {
+      endLabel.hidden = endOpen && !endOpen.hidden;
+      if (!endLabel.hidden) {
+        endLabel.textContent = chosen ? phrase(endPicker) : 'Add';
+      }
+    }
+    paint(node);
+  }
+
+  function refreshActivity() {
+    var root = document.getElementById('activity');
+    if (!root || !window.htmx || !root.getAttribute('data-partial-url')) return;
+    var markerUrl = root.getAttribute('data-marker-url');
+    if (markerUrl) {
+      fetch(markerUrl, { credentials: 'same-origin' })
+        .then(function (response) { return response.ok ? response.json() : null; })
+        .then(function (body) {
+          if (body && body.marker && root) root.setAttribute('data-marker', body.marker);
+        })
+        .catch(function () {});
+    }
+    htmx.ajax('GET', root.getAttribute('data-partial-url'), {
+      target: '#activity',
+      swap: 'innerHTML',
+    });
+  }
+
+  function bindClock() {
+    if (clockTimer) window.clearInterval(clockTimer);
+    var node = sheet();
+    if (!node) return;
+    offset = Date.parse(node.getAttribute('data-server-now')) - Date.now();
+    paint(node);
+    clockTimer = window.setInterval(function () {
+      var current = sheet();
+      if (!current) return;
+      if (current.getAttribute('data-running') === '1'
+          && current.getAttribute('data-end-chosen') !== '1') {
+        paint(current);
+      }
+    }, 250);
+  }
+
+  function csrf() {
+    var node = document.querySelector('meta[name="csrf-token"]');
+    return node ? node.getAttribute('content') : '';
+  }
+
+  function scheduleRevise(node) {
+    if (node.getAttribute('data-running') !== '1' || !window.htmx) return;
+    window.clearTimeout(reviseTimer);
+    reviseTimer = window.setTimeout(function () {
+      var current = sheet();
+      if (!current) return;
+      writeFields(current);
+      var notes = current.querySelector('#sleep-notes');
+      htmx.ajax('POST', current.getAttribute('data-act-url'), {
+        target: '#sleep-sheet-host',
+        swap: 'innerHTML',
+        values: {
+          csrfmiddlewaretoken: csrf(),
+          action: 'revise',
+          occurred_at: current.querySelector('#sleep-start-value').value,
+          ended_at: '',
+          notes: notes ? notes.value : '',
+          version: current.getAttribute('data-version') || '',
+          event_id: current.getAttribute('data-event-id') || '',
+          idempotency_key: window.crypto && crypto.randomUUID
+            ? crypto.randomUUID()
+            : String(Date.now()),
+        },
+      });
+    }, 150);
+  }
+
+  function setPicker(node, name) {
+    var panels = node.querySelectorAll('[data-picker]');
+    var open = false;
+    panels.forEach(function (panel) {
+      if (panel.getAttribute('data-picker') === name && panel.hidden) open = true;
+    });
+    panels.forEach(function (panel) { panel.hidden = true; });
+    node.querySelectorAll('[data-row-action]').forEach(function (action) {
+      action.hidden = true;
+    });
+    node.querySelectorAll('[data-toggle-picker]').forEach(function (toggle) {
+      toggle.setAttribute('aria-expanded', 'false');
+    });
+    if (open) {
+      panels.forEach(function (panel) {
+        if (panel.getAttribute('data-picker') === name) panel.hidden = false;
+      });
+      var action = node.querySelector('[data-row-action="' + name + '"]');
+      if (action) action.hidden = false;
+      var toggle = node.querySelector('[data-toggle-picker="' + name + '"]');
+      if (toggle) toggle.setAttribute('aria-expanded', 'true');
+      var wheel = node.querySelector('.wheel[data-picker="' + name + '"]');
+      if (wheel) {
+        wheel.querySelectorAll('button[aria-pressed="true"]').forEach(function (button) {
+          button.scrollIntoView({ block: 'center' });
+        });
+      }
+    }
+    writeFields(node);
+  }
+
+  document.addEventListener('click', function (event) {
+    var opener = event.target.closest && event.target.closest('[data-open-sleep]');
+    if (opener) {
+      if (opener.tagName === 'A') event.preventDefault();
+      var dialog = document.getElementById('sleep-dialog');
+      if (!dialog || !window.htmx) return;
+      pendingOpen = true;
+      var url = dialog.getAttribute('data-sheet-url');
+      var sleepId = opener.getAttribute('data-sleep-id');
+      if (sleepId) url += '?event=' + encodeURIComponent(sleepId);
+      htmx.ajax('GET', url, {
+        source: dialog,
+        target: '#sleep-sheet-host',
+        swap: 'innerHTML',
+      });
+      return;
+    }
+    if (event.target.closest && event.target.closest('[data-close-sleep]')) {
+      var openDialog = document.getElementById('sleep-dialog');
+      if (openDialog && openDialog.close) openDialog.close();
+      return;
+    }
+    var node = sheet();
+    if (!node || !node.contains(event.target)) return;
+    var toggle = event.target.closest('[data-toggle-picker]');
+    if (toggle) {
+      setPicker(node, toggle.getAttribute('data-toggle-picker'));
+      return;
+    }
+    if (event.target.closest('[data-clear-end]')) {
+      node.setAttribute('data-end-chosen', '0');
+      writeFields(node);
+      return;
+    }
+    var choice = event.target.closest('.wheel-col button');
+    if (!choice) return;
+    var column = choice.parentElement;
+    column.querySelectorAll('button').forEach(function (button) {
+      button.setAttribute('aria-pressed', button === choice ? 'true' : 'false');
+    });
+    var picker = choice.closest('[data-picker]');
+    if (picker && picker.getAttribute('data-picker') === 'end') {
+      node.setAttribute('data-end-chosen', '1');
+    }
+    writeFields(node);
+    if (picker && picker.getAttribute('data-picker') === 'start') scheduleRevise(node);
+  });
+
+  document.addEventListener('submit', function (event) {
+    var form = event.target;
+    if (!form.matches || !form.matches('[data-sleep-form]')) return;
+    var node = sheet();
+    if (!node) return;
+    writeFields(node);
+    var key = form.querySelector('input[name="idempotency_key"]');
+    if (key && !key.value && window.crypto && crypto.randomUUID) {
+      key.value = crypto.randomUUID();
+    }
+    if (form.getAttribute('data-sleep-form') === 'start') {
+      var dest = form.querySelector('input[name="occurred_at"]');
+      var source = node.querySelector('#sleep-start-value');
+      if (dest && source) dest.value = source.value;
+    }
+  });
+
+  var dialog = document.getElementById('sleep-dialog');
+  if (dialog) {
+    dialog.addEventListener('click', function (event) {
+      if (event.target === dialog && dialog.close) dialog.close();
+    });
+  }
+
+  document.body.addEventListener('htmx:afterSwap', function (event) {
+    var target = event.detail && event.detail.target;
+    if (!target || target.id !== 'sleep-sheet-host') return;
+    bindClock();
+    var config = event.detail.requestConfig || {};
+    var verb = String(config.verb || '').toLowerCase();
+    if (verb && verb !== 'get') refreshActivity();
+    if (pendingOpen) {
+      pendingOpen = false;
+      var openDialog = document.getElementById('sleep-dialog');
+      if (openDialog && openDialog.showModal && !openDialog.open) openDialog.showModal();
+    }
+  });
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState !== 'visible') return;
+    var current = sheet();
+    if (current) paint(current);
+  });
+  window.addEventListener('pageshow', function () {
+    var current = sheet();
+    if (current) paint(current);
+  });
+
+  document.body.addEventListener('close-sleep', function () {
+    var openDialog = document.getElementById('sleep-dialog');
+    if (openDialog && openDialog.close) openDialog.close();
+  });
+
+  document.body.addEventListener('htmx:afterRequest', function (event) {
+    if (!event.detail.successful) return;
+    var form = event.detail.elt;
+    if (!form || !form.getAttribute || form.getAttribute('data-sleep-form') !== 'save') {
+      return;
+    }
+    var openDialog = document.getElementById('sleep-dialog');
+    if (openDialog && openDialog.close) openDialog.close();
+  });
+})();

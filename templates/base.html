@@ -5,9 +5,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>{% block title %}Baby Tracker{% endblock %}</title>
+  <meta name="csrf-token" content="{{ csrf_token }}">
   <link rel="stylesheet" href="{% static 'css/app.css' %}">
   <script src="{% static 'js/htmx.min.js' %}" defer></script>
   <script src="{% static 'js/app.js' %}" defer></script>
+  <script src="{% static 'js/sleep.js' %}" defer></script>
 </head>
 <body class="app-shell" hx-boost="true">
   <header class="app-header">
@@ -49,5 +51,10 @@
       <span>History</span>
     </a>
   </nav>
+  {% if nav_membership %}
+    <dialog id="sleep-dialog" class="sleep-dialog" data-sheet-url="{% url 'sleep-sheet' %}">
+      <div id="sleep-sheet-host"></div>
+    </dialog>
+  {% endif %}
 </body>
 </html>
