@@ -1,5 +1,6 @@
 """Breastfeed L/R timer start/switch/pause/stop/save and household isolation."""
 
+import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -416,3 +417,56 @@ def test_feed_atomicity_concurrency_running_edit_error_echo_and_bounds(client):
         )
         assert res.status_code == 400
         assert f'name="event_id" value="{edited.pk}"' in res.content.decode()
+
+    # Each form in the breastfeed sheet has its own idempotency key.
+    sheet_html = client.get('/feeds/sheet/').content.decode()
+    keys = re.findall(r'name="idempotency_key" value="([^"]+)"', sheet_html)
+    assert len(keys) == 3 and len(set(keys)) == 3
+
+    # Stale Pause with no open feed conflicts instead of starting a new feed.
+    stale_pause = client.post(
+        '/feeds/',
+        {
+            'action': 'pause',
+            'side': 'left',
+            'version': '1',
+            'idempotency_key': 'stale-pause-none',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert stale_pause.status_code == 409
+    assert open_feed(baby) is None
+
+    # Untyped finish keeps first segment start and real end time across a pause gap.
+    gap_start = dj_timezone.now() - timedelta(minutes=15)
+    seg_active, _r = press_side(
+        actor=parent,
+        baby=baby,
+        side='left',
+        idempotency_key='gap-start',
+        expected_version=None,
+        now=gap_start,
+    )
+    seg_paused, _r = press_side(
+        actor=parent,
+        baby=baby,
+        side='left',
+        idempotency_key='gap-pause',
+        expected_version=seg_active.version,
+        now=gap_start + timedelta(minutes=2),
+    )
+    finish_now = gap_start + timedelta(minutes=10)
+    gap_done, _r = save_breast(
+        actor=parent,
+        baby=baby,
+        occurred_at=gap_start.replace(second=0, microsecond=0),
+        left_seconds=None,
+        right_seconds=None,
+        notes='gap preserved',
+        idempotency_key='gap-finish',
+        expected_version=seg_paused.version,
+        now=finish_now,
+    )
+    assert gap_done.occurred_at == gap_start
+    assert gap_done.feed_ended_at == finish_now
+    assert gap_done.left_seconds == 120 and gap_done.right_seconds == 0

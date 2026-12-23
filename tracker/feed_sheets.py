@@ -36,6 +36,7 @@ def press_side(
     side: str,
     idempotency_key: str,
     expected_version: int | None,
+    requested_action: str | None = None,
     now=None,
 ):
     """Start this side, pause it, or move the running timer onto it."""
@@ -43,6 +44,15 @@ def press_side(
         raise ValidationError({'side': 'Choose left or right.'})
     session = open_feed(baby)
     if session is None:
+        if requested_action == 'pause' or expected_version is not None:
+            raise VersionConflict(
+                model_label=Event._meta.label,
+                pk=baby.pk,
+                expected_version=expected_version
+                if expected_version is not None
+                else -1,
+                current_version=0,
+            )
         return apply_timer(
             actor=actor,
             baby=baby,
@@ -240,6 +250,8 @@ def _finish_open_breast(
             if typed_pair is not None:
                 left, right = typed_pair
                 overridden = True
+                session.occurred_at = occurred_at
+                session.feed_ended_at = occurred_at + timedelta(seconds=left + right)
             else:
                 left, right = segment_seconds(session, now=now)
                 if left + right == 0:
@@ -248,13 +260,27 @@ def _finish_open_breast(
                     else:
                         left = 1
                 overridden = False
+                first_segment = session.segments.order_by('started_at').first()
+                if first_segment is not None:
+                    session.occurred_at = first_segment.started_at
+                last_segment = (
+                    session.segments.filter(ended_at__isnull=False)
+                    .order_by('-ended_at')
+                    .first()
+                )
+                end_time = (
+                    last_segment.ended_at
+                    if last_segment is not None and last_segment.ended_at > now
+                    else now
+                )
+                if end_time < session.occurred_at:
+                    end_time = session.occurred_at
+                session.feed_ended_at = end_time
             session.feed_state = Event.FeedState.FINISHED
             session.left_seconds = left
             session.right_seconds = right
             session.totals_overridden = overridden
             session.notes = notes
-            session.occurred_at = occurred_at
-            session.feed_ended_at = occurred_at + timedelta(seconds=left + right)
             session.save(actor=actor, expected_version=session.version)
             _remember(actor, 'feed', key, 'save', session)
             session.refresh_from_db()

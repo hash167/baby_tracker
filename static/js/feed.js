@@ -270,9 +270,25 @@
   });
   window.addEventListener('pageshow', tickBreast);
   document.body.addEventListener('close-feed', closeFeed);
+  function enableClockInputs() {
+    var sheet = document.getElementById('feed-breast');
+    if (!sheet) return;
+    sheet.querySelectorAll('.clock-part').forEach(function (input) {
+      input.disabled = false;
+    });
+  }
+
+  document.body.addEventListener('htmx:sendError', function () {
+    enableClockInputs();
+    if (pendingOpen) pendingOpen = false;
+  });
+
   document.body.addEventListener('htmx:afterRequest', function (event) {
+    enableClockInputs();
+    var xhr = event.detail && event.detail.xhr;
+    var ok = Boolean(xhr && xhr.status >= 200 && xhr.status < 300);
     var target = event.detail && event.detail.target;
-    if (!event.detail.successful) {
+    if (!ok) {
       if (pendingOpen && ((target && target.id === 'feed-sheet-host')
           || (event.detail.elt && event.detail.elt.id === 'feed-dialog'))) {
         pendingOpen = false;

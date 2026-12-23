@@ -33,7 +33,7 @@
           {% if running_side == 'left' %}
             <form method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#feed-sheet-host" hx-swap="innerHTML" data-idempotent>
               {% csrf_token %}
-              <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+              <input type="hidden" name="idempotency_key" value="{{ left_key }}">
               <input type="hidden" name="kind" value="breast">
               <input type="hidden" name="action" value="pause">
               <input type="hidden" name="side" value="left">
@@ -43,7 +43,7 @@
           {% else %}
             <form method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#feed-sheet-host" hx-swap="innerHTML" data-idempotent>
               {% csrf_token %}
-              <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+              <input type="hidden" name="idempotency_key" value="{{ left_key }}">
               <input type="hidden" name="kind" value="breast">
               <input type="hidden" name="action" value="start">
               <input type="hidden" name="side" value="left">
@@ -68,7 +68,7 @@
           {% if running_side == 'right' %}
             <form method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#feed-sheet-host" hx-swap="innerHTML" data-idempotent>
               {% csrf_token %}
-              <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+              <input type="hidden" name="idempotency_key" value="{{ right_key }}">
               <input type="hidden" name="kind" value="breast">
               <input type="hidden" name="action" value="pause">
               <input type="hidden" name="side" value="right">
@@ -78,7 +78,7 @@
           {% else %}
             <form method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#feed-sheet-host" hx-swap="innerHTML" data-idempotent>
               {% csrf_token %}
-              <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+              <input type="hidden" name="idempotency_key" value="{{ right_key }}">
               <input type="hidden" name="kind" value="breast">
               <input type="hidden" name="action" value="start">
               <input type="hidden" name="side" value="right">

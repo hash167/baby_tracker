@@ -1283,6 +1283,8 @@ def _feed_sheet_context(request, *, event=None, error='', overrides=None):
         'minutes': [f'{minute:02d}' for minute in range(60)],
         'ampm': ('AM', 'PM'),
         'act_url': reverse('feed-act'),
+        'left_key': str(uuid.uuid4()),
+        'right_key': str(uuid.uuid4()),
         'idempotency_key': str(uuid.uuid4()),
     }
 
@@ -1336,6 +1338,7 @@ def feed_act(request):
                     side=request.POST.get('side') or '',
                     idempotency_key=key,
                     expected_version=expected,
+                    requested_action=action,
                 )
             else:
                 event, _replay = apply_timer(
