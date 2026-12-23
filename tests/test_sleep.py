@@ -470,12 +470,12 @@ def test_sleep_review_fixes_zone_create_guard_start_now_and_failure_log(
     fallback_html = client.get('/sleeps/sheet/').content.decode()
     assert 'data-zone="UTC"' in fallback_html
 
-    secret = 'do-not-log-notes'
+    sample_note = 'do-not-log-notes'
     try:
-        raise RuntimeError(secret)
+        raise RuntimeError(sample_note)
     except RuntimeError as exc:
         with caplog.at_level('ERROR', logger='tracker.sleeps'):
             log_sleep_failure(exc)
     assert 'RuntimeError' in caplog.text
     assert 'test_sleep.py' in caplog.text
-    assert secret not in caplog.text
+    assert sample_note not in caplog.text
