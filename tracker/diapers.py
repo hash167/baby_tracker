@@ -77,7 +77,11 @@ def flags_for(diaper_type: str) -> dict:
 
 
 def type_from_flags(*, wet: bool, dirty: bool, dry: bool) -> str:
-    if dry and not wet and not dirty:
+    if dry and (wet or dirty):
+        raise ValidationError(
+            {'diaper_type': 'Dry cannot be combined with wet or dirty.'}
+        )
+    if dry:
         return Event.DiaperType.DRY
     if wet and dirty:
         return Event.DiaperType.BOTH
@@ -116,7 +120,7 @@ def diaper_bits(event) -> list[str]:
     """Texture and color for a dirty diaper. Notes are not included."""
     if event.diaper_type not in (Event.DiaperType.DIRTY, Event.DiaperType.BOTH):
         return []
-    archive = event.archive or {}
+    archive = event.archive if isinstance(event.archive, dict) else {}
     bits = []
     texture = texture_label(archive.get('dirty_texture') or '')
     color = color_label(archive.get('dirty_color') or '')
@@ -125,6 +129,25 @@ def diaper_bits(event) -> list[str]:
     if color:
         bits.append(color)
     return bits
+
+
+def _replay_event(existing: RequestKey, baby):
+    if existing.event_id is None or existing.event is None:
+        raise ValidationError(
+            {
+                'idempotency_key': (
+                    'This request key was already used for a deleted entry.'
+                )
+            }
+        )
+    if (
+        existing.event.household_id != baby.household_id
+        or existing.event.baby_id != baby.pk
+    ):
+        raise ValidationError(
+            {'idempotency_key': 'This request key belongs to a different baby.'}
+        )
+    return existing.event
 
 
 def create_diaper(
@@ -160,8 +183,8 @@ def create_diaper(
         .select_related('event')
         .first()
     )
-    if existing and existing.event_id:
-        return existing.event, True
+    if existing is not None:
+        return _replay_event(existing, baby), True
 
     now = now or timezone.now()
     try:
@@ -184,8 +207,14 @@ def create_diaper(
                 event=event,
             )
     except IntegrityError:
-        existing = RequestKey.objects.get(actor=actor, scope='diaper', key=key)
-        return existing.event, True
+        existing = (
+            RequestKey.objects.filter(actor=actor, scope='diaper', key=key)
+            .select_related('event')
+            .first()
+        )
+        if existing is None:
+            raise
+        return _replay_event(existing, baby), True
     return event, False
 
 
@@ -202,10 +231,13 @@ def update_diaper(
     blowout: bool = False,
     rash: bool = False,
     replace_detail: bool = False,
+    now=None,
 ):
+    if event.kind != Event.Kind.DIAPER:
+        raise ValidationError({'event': 'Event is not a diaper entry.'})
     diaper_type = _require_type(diaper_type)
     occurred_at = ensure_aware(occurred_at, 'occurred_at')
-    reject_if_too_far_future(occurred_at)
+    reject_if_too_far_future(occurred_at, now=now)
     notes = _notes(notes)
     event.diaper_type = diaper_type
     event.occurred_at = occurred_at

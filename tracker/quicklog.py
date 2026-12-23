@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from datetime import timedelta
 
 from django.core.exceptions import ValidationError
@@ -14,6 +15,25 @@ from tracker.extra_models import RequestKey
 from tracker.models import Event
 
 logger = logging.getLogger(__name__)
+
+
+def _replay_event(existing: RequestKey, baby):
+    if existing.event_id is None or existing.event is None:
+        raise ValidationError(
+            {
+                'idempotency_key': (
+                    'This request key was already used for a deleted entry.'
+                )
+            }
+        )
+    if (
+        existing.event.household_id != baby.household_id
+        or existing.event.baby_id != baby.pk
+    ):
+        raise ValidationError(
+            {'idempotency_key': 'This request key belongs to a different baby.'}
+        )
+    return existing.event
 
 
 def create_pump(
@@ -77,36 +97,19 @@ def create_sleep(
             'ended_at': ended_at.isoformat(),
         }
     )
-    existing = (
-        RequestKey.objects.filter(actor=actor, scope='sleep', key=key)
-        .select_related('event')
-        .first()
+    return _once(
+        actor,
+        baby,
+        key,
+        'sleep',
+        Event.Kind.SLEEP,
+        occurred_at,
+        archive,
+        now,
+        notes=notes,
+        sleep_active=ended_at is None,
+        action='save',
     )
-    if existing and existing.event_id:
-        return existing.event, True
-    try:
-        with transaction.atomic():
-            event = Event(
-                baby=baby,
-                kind=Event.Kind.SLEEP,
-                occurred_at=occurred_at,
-                recorded_at=now,
-                notes=notes,
-                sleep_active=ended_at is None,
-                archive=archive,
-            )
-            event.save(actor=actor)
-            RequestKey.objects.create(
-                actor=actor,
-                scope='sleep',
-                key=key,
-                action='save',
-                event=event,
-            )
-    except IntegrityError:
-        existing = RequestKey.objects.get(actor=actor, scope='sleep', key=key)
-        return existing.event, True
-    return event, False
 
 
 def _ml(volume: str):
@@ -117,19 +120,34 @@ def _ml(volume: str):
         number = float(text)
     except ValueError as exc:
         raise ValidationError({'volume': 'Enter a volume or leave it blank.'}) from exc
+    if not math.isfinite(number):
+        raise ValidationError({'volume': 'Enter a finite volume or leave it blank.'})
     if number < 0:
         raise ValidationError({'volume': 'Volume cannot be negative.'})
     return number
 
 
-def _once(actor, baby, key, scope, kind, occurred_at, archive, now):
+def _once(
+    actor,
+    baby,
+    key,
+    scope,
+    kind,
+    occurred_at,
+    archive,
+    now,
+    *,
+    notes: str = '',
+    sleep_active: bool = False,
+    action: str = 'create',
+):
     existing = (
         RequestKey.objects.filter(actor=actor, scope=scope, key=key)
         .select_related('event')
         .first()
     )
-    if existing and existing.event_id:
-        return existing.event, True
+    if existing is not None:
+        return _replay_event(existing, baby), True
     now = now or timezone.now()
     try:
         with transaction.atomic():
@@ -138,6 +156,8 @@ def _once(actor, baby, key, scope, kind, occurred_at, archive, now):
                 kind=kind,
                 occurred_at=occurred_at,
                 recorded_at=now,
+                notes=notes,
+                sleep_active=sleep_active,
                 archive=archive,
             )
             event.save(actor=actor)
@@ -145,12 +165,18 @@ def _once(actor, baby, key, scope, kind, occurred_at, archive, now):
                 actor=actor,
                 scope=scope,
                 key=key,
-                action='create',
+                action=action,
                 event=event,
             )
     except IntegrityError:
-        existing = RequestKey.objects.get(actor=actor, scope=scope, key=key)
-        return existing.event, True
+        existing = (
+            RequestKey.objects.filter(actor=actor, scope=scope, key=key)
+            .select_related('event')
+            .first()
+        )
+        if existing is None:
+            raise
+        return _replay_event(existing, baby), True
     return event, False
 
 
@@ -168,6 +194,13 @@ def end_after(start, minutes: str):
         raise ValidationError(
             {'minutes': 'Enter minutes or leave the end blank.'}
         ) from exc
+    if not math.isfinite(count):
+        raise ValidationError({'minutes': 'Enter minutes or leave the end blank.'})
     if count < 0:
         raise ValidationError({'minutes': 'Minutes cannot be negative.'})
-    return start + timedelta(minutes=count)
+    try:
+        return start + timedelta(minutes=count)
+    except OverflowError as exc:
+        raise ValidationError(
+            {'minutes': 'Enter a realistic number of minutes.'}
+        ) from exc

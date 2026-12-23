@@ -16,6 +16,7 @@ def ensure_aware(value: datetime, field: str) -> datetime:
 
 
 def reject_if_too_far_future(value: datetime, *, now=None, field='occurred_at') -> None:
+    value = ensure_aware(value, field)
     now = now or timezone.now()
     tolerance = timedelta(seconds=settings.EVENT_FUTURE_TOLERANCE_SECONDS)
     if value > now + tolerance:
