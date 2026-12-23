@@ -187,7 +187,21 @@ def test_deleting_an_active_sleep_clears_the_open_flag(client):
     event.refresh_from_db()
     assert event.deleted_at is None
     assert event.sleep_active is False
+    assert 'stopped_on_delete' not in (event.archive or {})
     assert open_sleep(baby).pk == replacement.pk
+    deleted_again = client.post(
+        f'/events/{event.pk}/delete/',
+        {'version': event.version, 'intent': 'delete'},
+        HTTP_HX_REQUEST='true',
+    )
+    assert deleted_again.status_code == 200
+    restored_again = client.post(
+        f'/events/{event.pk}/restore/',
+        {},
+        HTTP_HX_REQUEST='true',
+    )
+    assert restored_again.status_code == 200
+    assert b'Timer remains stopped.' not in restored_again.content
 
 
 def test_deleting_running_breast_and_pump_closes_open_timers(client):
@@ -354,7 +368,7 @@ def test_combo_delete_and_restore_keep_both_entries_together(client):
         client, username='synth_delete_combo'
     )
     when = timezone.now() - timedelta(minutes=12)
-    feed, bottle = save_combo(
+    feed, bottle, _replayed = save_combo(
         actor=parent,
         baby=baby,
         occurred_at=when,

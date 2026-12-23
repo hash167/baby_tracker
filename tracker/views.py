@@ -1199,19 +1199,32 @@ def event_restore(request, event_id):
         and not can_restore_event(request.membership, partner)
     ):
         return HttpResponseForbidden('You cannot do that.')
+    timer_stopped = False
     try:
         with transaction.atomic():
             event.restore(actor=request.user, expected_version=event.version)
             event.refresh_from_db()
+            if (event.archive or {}).get('stopped_on_delete'):
+                timer_stopped = True
+                archive = dict(event.archive)
+                archive.pop('stopped_on_delete', None)
+                event.archive = archive
+                event.save(actor=request.user, expected_version=event.version)
             if partner is not None and partner.deleted_at is not None:
                 partner.refresh_from_db()
                 partner.restore(actor=request.user, expected_version=partner.version)
+                partner.refresh_from_db()
+                if (partner.archive or {}).get('stopped_on_delete'):
+                    timer_stopped = True
+                    p_archive = dict(partner.archive)
+                    p_archive.pop('stopped_on_delete', None)
+                    partner.archive = p_archive
+                    partner.save(actor=request.user, expected_version=partner.version)
     except VersionConflict:
         return HttpResponse('This entry changed. Reload and try again.', status=409)
     except RecordNotDeleted:
         raise Http404() from None
     if request.headers.get('HX-Request'):
-        timer_stopped = bool((event.archive or {}).get('stopped_on_delete'))
         response = render(
             request,
             'tracker/save_result.html',
