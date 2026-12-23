@@ -1121,16 +1121,24 @@ def event_delete(request, event_id):
             {'saved': False, 'error': 'This entry changed. Reload and try again.'},
             status=409,
         )
+    partner = _combo_partner(event)
+    if partner is not None and not can_delete_event(request.membership, partner):
+        return HttpResponseForbidden('You cannot do that.')
     try:
         expected = int(version_raw)
         with transaction.atomic():
-            event, wrote = clear_open_timer(
+            _soft_delete_event(
                 event,
                 actor=request.user,
                 expected_version=expected,
             )
-            delete_version = event.version if wrote else expected
-            event.delete(actor=request.user, expected_version=delete_version)
+            if partner is not None:
+                partner.refresh_from_db()
+                _soft_delete_event(
+                    partner,
+                    actor=request.user,
+                    expected_version=partner.version,
+                )
     except TypeError, ValueError:
         return render(
             request,
@@ -1139,14 +1147,6 @@ def event_delete(request, event_id):
             status=400,
         )
     except VersionConflict:
-        event.refresh_from_db()
-        if request.headers.get('HX-Request'):
-            return render(
-                request,
-                'tracker/save_result.html',
-                {'saved': False, 'error': 'This entry changed. Reload and try again.'},
-                status=409,
-            )
         return render(
             request,
             'tracker/save_result.html',
@@ -1192,18 +1192,26 @@ def event_restore(request, event_id):
     event = _event_for(request, event_id, allow_deleted=True)
     if not can_restore_event(request.membership, event):
         return HttpResponseForbidden('You cannot do that.')
+    partner = _combo_partner(event, allow_deleted=True)
+    if (
+        partner is not None
+        and partner.deleted_at is not None
+        and not can_restore_event(request.membership, partner)
+    ):
+        return HttpResponseForbidden('You cannot do that.')
     try:
-        event.restore(actor=request.user, expected_version=event.version)
+        with transaction.atomic():
+            event.restore(actor=request.user, expected_version=event.version)
+            event.refresh_from_db()
+            if partner is not None and partner.deleted_at is not None:
+                partner.refresh_from_db()
+                partner.restore(actor=request.user, expected_version=partner.version)
     except VersionConflict:
         return HttpResponse('This entry changed. Reload and try again.', status=409)
     except RecordNotDeleted:
         raise Http404() from None
     if request.headers.get('HX-Request'):
-        timer_stopped = event.feed_source == Event.FeedSource.TIMER or (
-            event.kind == Event.Kind.SLEEP
-            and not event.sleep_active
-            and bool((event.archive or {}).get('ended_at'))
-        )
+        timer_stopped = bool((event.archive or {}).get('stopped_on_delete'))
         response = render(
             request,
             'tracker/save_result.html',
@@ -1229,6 +1237,30 @@ def event_history(request, event_id):
         'tracker/event_history.html',
         {'event': event, 'entries': list(event.history()), 'active_tab': 'history'},
     )
+
+
+def _combo_partner(event, *, allow_deleted=False):
+    archive = event.archive if isinstance(event.archive, dict) else {}
+    combo_id = archive.get('combo_id') or ''
+    if not combo_id:
+        return None
+    manager = Event.all_objects if allow_deleted else Event.objects
+    return (
+        manager.filter(baby_id=event.baby_id, archive__combo_id=combo_id)
+        .exclude(pk=event.pk)
+        .first()
+    )
+
+
+def _soft_delete_event(event, *, actor, expected_version):
+    event, wrote = clear_open_timer(
+        event,
+        actor=actor,
+        expected_version=expected_version,
+    )
+    delete_version = event.version if wrote else expected_version
+    event.delete(actor=actor, expected_version=delete_version)
+    return event
 
 
 def _event_for(request, event_id, *, allow_deleted=False):

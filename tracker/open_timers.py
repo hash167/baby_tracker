@@ -29,6 +29,7 @@ def clear_open_timer(event, *, actor, expected_version):
         archive = dict(event.archive or {})
         archive['duration_seconds'] = elapsed
         archive['ended_at'] = end.isoformat()
+        archive['stopped_on_delete'] = True
         event.archive = archive
         event.save(actor=actor, expected_version=expected_version)
         event.refresh_from_db()
@@ -41,6 +42,9 @@ def clear_open_timer(event, *, actor, expected_version):
         event.feed_ended_at = end
         event.left_seconds = left
         event.right_seconds = right
+        archive = dict(event.archive or {})
+        archive['stopped_on_delete'] = True
+        event.archive = archive
         event.save(actor=actor, expected_version=expected_version)
         event.refresh_from_db()
         return event, True
@@ -53,6 +57,7 @@ def clear_open_timer(event, *, actor, expected_version):
         archive['total_seconds'] = total
         archive['running'] = ''
         archive['running_since'] = None
+        archive['stopped_on_delete'] = True
         event.archive = archive
         event.left_seconds = left
         event.right_seconds = right

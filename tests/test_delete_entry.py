@@ -10,7 +10,7 @@ from django.utils import timezone
 from tests.helpers import add_member, login, make_household
 from tracker.diapers import create_diaper
 from tracker.extra_models import FeedingSegment, Role
-from tracker.feed_sheets import press_side
+from tracker.feed_sheets import press_side, save_combo
 from tracker.feeds import open_feed
 from tracker.models import AuditEntry, Event
 from tracker.pumps import open_pump, press_pump
@@ -347,3 +347,46 @@ def test_delete_and_restore_are_household_scoped_and_role_checked(client):
     assert stolen_restore.status_code == 404
     foreign.refresh_from_db()
     assert foreign.deleted_at is not None
+
+
+def test_combo_delete_and_restore_keep_both_entries_together(client):
+    _household, baby, parent, _membership = _parent(
+        client, username='synth_delete_combo'
+    )
+    when = timezone.now() - timedelta(minutes=12)
+    feed, bottle = save_combo(
+        actor=parent,
+        baby=baby,
+        occurred_at=when,
+        left_seconds=180,
+        right_seconds=60,
+        bottle_type='formula',
+        volume='50',
+        unit='ml',
+        notes='combo pair',
+        idempotency_key='delete-combo',
+        now=when,
+    )
+    removed = client.post(
+        f'/events/{feed.pk}/delete/',
+        {'version': feed.version, 'intent': 'delete'},
+        HTTP_HX_REQUEST='true',
+    )
+    assert removed.status_code == 200
+    feed.refresh_from_db()
+    bottle.refresh_from_db()
+    assert feed.deleted_at is not None
+    assert bottle.deleted_at is not None
+    assert Event.objects.filter(pk__in=[feed.pk, bottle.pk]).count() == 0
+    restored = client.post(
+        f'/events/{feed.pk}/restore/',
+        {},
+        HTTP_HX_REQUEST='true',
+    )
+    assert restored.status_code == 200
+    assert b'Timer remains stopped.' not in restored.content
+    feed.refresh_from_db()
+    bottle.refresh_from_db()
+    assert feed.deleted_at is None
+    assert bottle.deleted_at is None
+    assert Event.objects.filter(pk__in=[feed.pk, bottle.pk]).count() == 2
