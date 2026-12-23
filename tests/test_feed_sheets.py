@@ -295,7 +295,7 @@ def test_feed_menu_and_sheet_routes_audit_and_cross_household(client):
     assert foreign.notes == 'foreign bottle'
     activity = client.get('/')
     assert b'data-open-feed' in activity.content
-    assert b'>Feed</button>' in activity.content
+    assert b'Add a feed' in activity.content
     history = client.get('/history/')
     assert b'data-open-feed' in history.content
     opened = client.get(f'/feeds/sheet/?event={bottle.pk}')
