@@ -200,11 +200,10 @@ def _update_existing_breast(
                 second=0, microsecond=0
             ) != event.occurred_at.replace(second=0, microsecond=0)
             event.notes = notes
-            if typed or start_changed:
-                left, right = _typed_or_stored(
-                    event, left_seconds, right_seconds, typed
+            if typed:
+                left, right = _manual_durations(
+                    *_seconds_pair(left_seconds, right_seconds)
                 )
-                left, right = _manual_durations(left, right)
                 event.left_seconds = left
                 event.right_seconds = right
                 event.totals_overridden = True
@@ -213,6 +212,11 @@ def _update_existing_breast(
                 event.feed_ended_at = event.occurred_at + timedelta(
                     seconds=left + right
                 )
+            elif start_changed:
+                delta = occurred_at - event.occurred_at
+                event.occurred_at = occurred_at
+                if event.feed_ended_at is not None:
+                    event.feed_ended_at = event.feed_ended_at + delta
             event.save(actor=actor, expected_version=event.version)
             _remember(actor, 'feed', key, 'save', event)
             event.refresh_from_db()
@@ -370,12 +374,6 @@ def _seconds_pair(left, right):
     if left_seconds < 0 or right_seconds < 0:
         raise ValidationError('Minutes cannot be negative.')
     return left_seconds, right_seconds
-
-
-def _typed_or_stored(event, left, right, typed):
-    if not typed:
-        return int(event.left_seconds or 0), int(event.right_seconds or 0)
-    return _seconds_pair(left, right)
 
 
 def _short_notes(notes: str) -> str:

@@ -669,6 +669,30 @@ def test_breast_review_round_fixes(client):
     assert edited_null.notes == 'updated note'
     assert edited_null.left_seconds is None and edited_null.right_seconds is None
 
+    # Moving only start time on a feed with null durations succeeds and shifts end.
+    shifted_start = (edited_null.occurred_at - timedelta(minutes=10)).replace(
+        second=0, microsecond=0
+    )
+    shifted_null, _r = save_breast(
+        actor=parent,
+        baby=baby,
+        occurred_at=shifted_start,
+        left_seconds=None,
+        right_seconds=None,
+        notes='shifted note',
+        idempotency_key='r-null-shift',
+        event_id=edited_null.pk,
+        expected_version=edited_null.version,
+        now=dj_timezone.now(),
+    )
+    assert shifted_null.occurred_at == shifted_start
+    assert shifted_null.feed_ended_at == edited_null.feed_ended_at + (
+        shifted_start - edited_null.occurred_at
+    )
+    assert shifted_null.left_seconds is None and shifted_null.right_seconds is None
+    assert shifted_null.totals_overridden is False
+    edited_null = shifted_null
+
     # Soft-deleted feed edit returns 409 instead of 500.
     deleted_ver = edited_null.version
     edited_null.delete(actor=parent, expected_version=edited_null.version)
