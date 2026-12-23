@@ -38,6 +38,7 @@ EVENT_TYPES = frozenset(
         'feed',
         'breastfeeding',
         'import',
+        'export',
         'invite',
         'account',
     }
