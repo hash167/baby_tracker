@@ -9,6 +9,16 @@
   <p>Email: {{ request.user.email }}</p>
   <p><a href="{% url 'password-change' %}">Change password</a></p>
   {% if can_import %}<p><a href="{% url 'import-home' %}">Import Nara CSV</a></p>{% endif %}
+  {% if can_export %}
+  <section id="export-data">
+    <h2>Export data</h2>
+    <p class="muted">Download this household's timeline. The CSV uses the Nara column layout.</p>
+    <p class="export-actions">
+      <a href="{% url 'export-csv' %}" hx-boost="false">Export CSV (Nara format)</a>
+      <a href="{% url 'export-json' %}" hx-boost="false">Export JSON</a>
+    </p>
+  </section>
+  {% endif %}
   <h2>Sessions</h2>
   <ul>
     {% for row in rows %}

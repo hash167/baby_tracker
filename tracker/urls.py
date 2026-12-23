@@ -30,6 +30,8 @@ urlpatterns = [
     path('invite/accept/', views.accept_invite, name='accept-invite'),
     path('password/', views.password_change, name='password-change'),
     path('sessions/', views.session_list, name='session-list'),
+    path('export.csv', views.export_csv, name='export-csv'),
+    path('export.json', views.export_json, name='export-json'),
     path(
         'sessions/others/',
         views.revoke_other_sessions_view,
