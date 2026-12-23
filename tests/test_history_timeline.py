@@ -1,0 +1,126 @@
+"""History day views and diaper quick-log routes. Synthetic data only."""
+
+from datetime import datetime, timezone
+
+import pytest
+from django.utils import timezone as dj_timezone
+
+from tests.helpers import add_member, login, make_household
+from tracker.diapers import create_diaper
+from tracker.extra_models import Role
+from tracker.models import Event
+from tracker.summary import events_on_day
+
+pytestmark = pytest.mark.django_db
+UTC = timezone.utc
+
+
+def _parent(client, *, timezone='UTC'):
+    household, baby, admin = make_household(timezone=timezone)
+    parent, _membership = add_member(
+        household, Role.PARENT, actor=admin, username='synth_history_parent'
+    )
+    login(client, parent)
+    return household, baby, parent
+
+
+def test_history_requires_login_and_lists_the_local_day(client):
+    anon = client.get('/history/')
+    assert anon.status_code == 302 and '/login/' in anon['Location']
+    _household, baby, parent = _parent(client)
+    create_diaper(
+        actor=parent,
+        baby=baby,
+        diaper_type='wet',
+        occurred_at=dj_timezone.now(),
+        notes='listed',
+        idempotency_key='day-1',
+    )
+    page = client.get('/history/')
+    body = page.content.decode()
+    assert page.status_code == 200 and 'Wet' in body and 'listed' in body
+    assert (
+        'Nothing recorded for this day.'
+        in client.get('/timeline/2026-01-01/').content.decode()
+    )
+    assert client.get('/timeline/not-a-day/').status_code == 404
+    event = Event.objects.get()
+    trail = client.get(f'/events/{event.pk}/history/')
+    assert trail.status_code == 200 and 'Entry history' in trail.content.decode()
+
+
+def test_diaper_quick_log_replay_and_timeline_partial(client):
+    _household, baby, parent = _parent(client)
+    payload = {
+        'diaper_type': 'both',
+        'idempotency_key': 'ui-key-1',
+        'notes': 'keep off the toast',
+        'texture': 'solid',
+    }
+    saved = client.post('/diapers/', payload, HTTP_HX_REQUEST='true')
+    assert saved.status_code == 200
+    text = saved.content.decode()
+    assert 'Saved Wet + dirty diaper' in text and 'keep off the toast' not in text
+    again = client.post('/diapers/', payload, HTTP_HX_REQUEST='true')
+    assert 'already recorded' in again.content.decode()
+    assert Event.objects.filter(kind=Event.Kind.DIAPER).count() == 1
+    event = Event.objects.get()
+    assert event.archive['dirty_texture'] == 'solid'
+    assert event.history().get().actor_id == parent.pk
+    day = baby.household.local_date(event.occurred_at).isoformat()
+    partial = client.get(f'/timeline/partial/?day={day}')
+    assert partial.status_code == 200 and 'Wet + dirty' in partial.content.decode()
+    marker = client.get('/timeline/marker/')
+    assert marker.status_code == 200
+    assert (
+        client.get('/timeline/marker/', HTTP_IF_NONE_MATCH=marker['ETag']).status_code
+        == 304
+    )
+    bad = client.post(
+        '/diapers/',
+        {'diaper_type': 'nope', 'idempotency_key': 'bad'},
+        HTTP_HX_REQUEST='true',
+    )
+    assert bad.status_code == 400
+
+
+def test_history_hides_another_household_and_groups_by_zone(client):
+    household, baby, parent = _parent(client)
+    other, other_baby, other_admin = make_household(baby_name='Other Synth')
+    outsider, _m = add_member(
+        other, Role.PARENT, actor=other_admin, username='synth_other_parent'
+    )
+    foreign, _r = create_diaper(
+        actor=outsider,
+        baby=other_baby,
+        diaper_type='dry',
+        occurred_at=datetime(2026, 6, 15, 15, tzinfo=UTC),
+        notes='',
+        idempotency_key='foreign',
+    )
+    login(client, parent)
+    assert client.get(f'/events/{foreign.pk}/history/').status_code == 404
+    late, _r = create_diaper(
+        actor=parent,
+        baby=baby,
+        diaper_type='wet',
+        occurred_at=datetime(2026, 6, 15, 23, 59, tzinfo=UTC),
+        notes='',
+        idempotency_key='late',
+    )
+    early, _r = create_diaper(
+        actor=parent,
+        baby=baby,
+        diaper_type='dry',
+        occurred_at=datetime(2026, 6, 16, 0, 1, tzinfo=UTC),
+        notes='',
+        idempotency_key='early',
+    )
+    assert list(events_on_day(baby, late.occurred_at.date())) == [late]
+    household.timezone = 'America/Los_Angeles'
+    household.save(actor=parent, expected_version=household.version)
+    baby.household.refresh_from_db()
+    assert {row.pk for row in events_on_day(baby, datetime(2026, 6, 15).date())} == {
+        late.pk,
+        early.pk,
+    }

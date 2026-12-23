@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import uuid
+from datetime import date, datetime, timedelta
 from urllib.parse import quote, unquote, urlencode
 
 from django.contrib import admin, messages
@@ -17,7 +19,7 @@ from django.contrib.auth.forms import PasswordChangeForm
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.forms.utils import ErrorDict
-from django.http import Http404, HttpResponse, HttpResponseForbidden
+from django.http import Http404, HttpResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -50,9 +52,19 @@ from tracker.access import (
     update_membership,
     user_for_login,
 )
-from tracker.days import validate_iana_timezone
+from tracker.clock import ensure_aware
+from tracker.days import validate_iana_timezone, zone_or_utc
+from tracker.diapers import DIAPER_LABELS, create_diaper, log_save_failure
 from tracker.extra_models import Invitation, Membership, Role, TrackedSession
-from tracker.policy import can_admin
+from tracker.models import Event
+from tracker.policy import can_admin, can_create, can_view
+from tracker.summary import (
+    change_marker,
+    diaper_counts,
+    events_on_day,
+    latest_diaper,
+    time_since,
+)
 
 
 def _login_url(request, *, next_url: str | None = None) -> str:
@@ -99,8 +111,8 @@ def activity(request):
 
 
 @require_safe
-def history(request):
-    return render(request, 'tracker/history.html', {'active_tab': 'history'})
+def history(request, day=None):
+    return timeline(request, day=day)
 
 
 def healthz(request):
@@ -643,3 +655,161 @@ def portal_invite_reissue(request, invitation_id):
     request.session['pending_invite_ids'] = pending
     request.session.pop('pending_invite_links', None)
     return redirect('portal')
+
+
+def _baby(request):
+    return request.household.babies.order_by('created_at').first()
+
+
+def _parse_when(request):
+    raw = (request.POST.get('occurred_at') or '').strip()
+    if not raw:
+        return timezone.now()
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError as exc:
+        raise ValidationError({'occurred_at': 'Enter a valid time.'}) from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=zone_or_utc(request.household.timezone))
+    return ensure_aware(parsed, 'occurred_at')
+
+
+def _day_from(request, day_text=None):
+    if day_text:
+        try:
+            return date.fromisoformat(day_text)
+        except ValueError as exc:
+            raise Http404() from exc
+    zone = zone_or_utc(request.household.timezone)
+    return timezone.now().astimezone(zone).date()
+
+
+def _timeline_context(request, day):
+    baby = _baby(request)
+    events = list(events_on_day(baby, day)) if baby is not None else []
+    last_diaper = latest_diaper(baby) if baby else None
+    return {
+        'active_tab': 'history',
+        'baby': baby,
+        'day': day,
+        'previous_day': day - timedelta(days=1),
+        'next_day': day + timedelta(days=1),
+        'events': events,
+        'diaper_counts': diaper_counts(events),
+        'since_diaper': time_since(last_diaper.occurred_at) if last_diaper else None,
+        'marker': change_marker(baby) if baby else '0',
+        'idempotency_key': str(uuid.uuid4()),
+    }
+
+
+def _save_error(request, message, status):
+    return render(
+        request,
+        'tracker/save_result.html',
+        {'error': message, 'saved': False},
+        status=status,
+    )
+
+
+@require_GET
+def timeline(request, day=None):
+    denied = _require(request)
+    if denied:
+        return denied
+    return render(
+        request,
+        'tracker/history.html',
+        _timeline_context(request, _day_from(request, day)),
+    )
+
+
+@require_GET
+def timeline_partial(request):
+    denied = _require(request)
+    if denied:
+        return denied
+    day = _day_from(request, request.GET.get('day'))
+    return render(
+        request, 'tracker/timeline_partial.html', _timeline_context(request, day)
+    )
+
+
+@require_GET
+def timeline_marker(request):
+    denied = _require(request)
+    if denied:
+        return denied
+    baby = _baby(request)
+    marker = change_marker(baby) if baby else '0'
+    if request.headers.get('If-None-Match') == marker:
+        response = HttpResponse(status=304)
+    else:
+        response = JsonResponse({'marker': marker})
+    response['ETag'] = marker
+    response['Cache-Control'] = 'no-store'
+    return response
+
+
+@require_POST
+def diaper_create(request):
+    denied = _require(request, next_url=reverse('history'))
+    if denied:
+        return denied
+    baby = _baby(request)
+    if baby is None or not can_create(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    record_functional_attributes(event_type='diaper', role=request.membership.role)
+    try:
+        event, replay = create_diaper(
+            actor=request.user,
+            baby=baby,
+            diaper_type=request.POST.get('diaper_type') or '',
+            occurred_at=_parse_when(request),
+            notes=request.POST.get('notes') or '',
+            idempotency_key=request.POST.get('idempotency_key') or '',
+            texture=request.POST.get('texture') or '',
+            color=request.POST.get('color') or '',
+        )
+    except ValidationError as exc:
+        record_functional_attributes(event_type='diaper', outcome='failure')
+        return _save_error(request, ' '.join(exc.messages), 400)
+    except Exception:
+        log_save_failure()
+        record_functional_attributes(event_type='diaper', outcome='failure')
+        return _save_error(request, 'Not saved', 500)
+    record_functional_attributes(
+        event_type=event.diaper_type or 'diaper', outcome='success'
+    )
+    if not request.headers.get('HX-Request'):
+        return redirect('history')
+    from tracker.templatetags.care import when_label
+
+    response = render(
+        request,
+        'tracker/save_result.html',
+        {
+            'saved': True,
+            'replay': replay,
+            'label': f'{DIAPER_LABELS.get(event.diaper_type, "Diaper")} diaper',
+            'when': when_label(event.occurred_at),
+        },
+    )
+    response['HX-Trigger'] = 'refresh-timeline'
+    return response
+
+
+@require_GET
+def event_history(request, event_id):
+    denied = _require(request)
+    if denied:
+        return denied
+    if not can_view(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    event = Event.objects.filter(pk=event_id, household=request.household).first()
+    if event is None:
+        raise Http404()
+    return render(
+        request,
+        'tracker/event_history.html',
+        {'event': event, 'entries': list(event.history()), 'active_tab': 'history'},
+    )

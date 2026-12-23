@@ -1,0 +1,8 @@
+{% load care %}
+{% if saved %}
+  <div class="log-toast-inner" role="status">
+    <p>Saved {{ label|default:"entry" }}{% if when %} · {{ when }}{% endif %}{% if replay %} (already recorded){% endif %}.</p>
+  </div>
+{% else %}
+  <p class="error" role="alert">{{ error|default:"Not saved" }}</p>
+{% endif %}

@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% load care %}
+
+{% block title %}Entry history · Baby Tracker{% endblock %}
+
+{% block content %}
+<section class="card">
+  <h1>Entry history</h1>
+  <p class="event-time">{{ event.occurred_at|when_label }}</p>
+  {% if event.kind == 'diaper' and event.diaper_type %}
+    <p>{{ event.diaper_type|diaper_mark }} {{ event.diaper_type|diaper_label }}</p>
+  {% endif %}
+  <ul class="events">
+    {% for entry in entries %}
+      <li>
+        <p><strong>{{ entry.action }}</strong> by {% if entry.actor %}{{ entry.actor.username }}{% else %}deleted user{% endif %} · {{ entry.at|when_label }}</p>
+        <ul>
+          {% for field, change in entry.changes.items %}
+            <li>{{ field }}: {{ change.before }} → {{ change.after }}</li>
+          {% endfor %}
+        </ul>
+      </li>
+    {% empty %}
+      <li>No history.</li>
+    {% endfor %}
+  </ul>
+  <p><a href="{% url 'history' %}">Back to History</a></p>
+</section>
+{% endblock %}

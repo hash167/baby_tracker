@@ -148,3 +148,12 @@ button {
   width: 22px;
   height: 22px;
 }
+
+.row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; }
+.spread { justify-content: space-between; }
+.actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.events { list-style: none; padding: 0; margin: 0.75rem 0 0; }
+.events li { border-top: 1px solid var(--line); padding: 0.75rem 0; }
+.event-title { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: baseline; }
+.event-time, .day-header { color: var(--muted); }
+.day-nav h2 { margin: 0; font-size: 1.05rem; }

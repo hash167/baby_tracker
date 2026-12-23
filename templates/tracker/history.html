@@ -1,10 +1,40 @@
 {% extends "base.html" %}
+{% load care %}
 
 {% block title %}History · Baby Tracker{% endblock %}
 
 {% block content %}
-<section id="history-tab" class="tab-panel" data-tab="history">
+<section id="history-tab" class="tab-panel card" data-tab="history"
+         data-marker="{{ marker }}"
+         data-marker-url="{% url 'timeline-marker' %}"
+         data-partial-url="{% url 'timeline-partial' %}?day={{ day|date:'Y-m-d' }}">
   <h1>History</h1>
-  <p class="muted">Review past care entries and daily totals here.</p>
+  {% if baby %}<p class="muted">{{ baby.name }}</p>{% endif %}
+  <p>Since last diaper: {{ since_diaper|ago }}</p>
+
+  <h2>Diaper</h2>
+  <form method="post" action="{% url 'diaper-create' %}" hx-boost="false">
+    {% csrf_token %}
+    <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+    <div class="actions">
+      {% diaper_choices as types %}
+      {% for item in types %}
+        <button type="submit" name="diaper_type" value="{{ item.value }}">{{ item.mark }} {{ item.label }}</button>
+      {% endfor %}
+    </div>
+    <label>When (leave blank for now)
+      <input type="datetime-local" name="occurred_at">
+    </label>
+    <label>Notes
+      <textarea name="notes" maxlength="2000" rows="2"></textarea>
+    </label>
+  </form>
+  <div class="row spread day-nav">
+    <a href="{% url 'timeline-day' previous_day|date:'Y-m-d' %}">Previous day</a>
+    <h2>{{ day|date:"l, N j, Y" }}</h2>
+    <a href="{% url 'timeline-day' next_day|date:'Y-m-d' %}">Next day</a>
+  </div>
+  <p>Diapers this day: Wet {{ diaper_counts.wet }}, Dirty {{ diaper_counts.dirty }}, Wet + dirty {{ diaper_counts.both }}, Dry {{ diaper_counts.dry }}.</p>
+  <div id="timeline">{% include "tracker/timeline_partial.html" %}</div>
 </section>
 {% endblock %}
