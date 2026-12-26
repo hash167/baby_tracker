@@ -127,11 +127,11 @@
       <input type="hidden" name="version" value="{{ event.version|default:'' }}">
       <input type="hidden" name="event_id" value="{{ event.pk|default:'' }}">
       <input type="hidden" name="occurred_at" id="pump-start-value" value="{{ start.local_value }}">
-      <label class="duration-entry" data-duration-entry hidden>
+      <label class="duration-entry" data-duration-entry{% if not posted_hours and not posted_minutes %} hidden{% endif %}>
         Hours
-        <input name="total_hours" inputmode="numeric" value="" {% if not editable %}disabled{% endif %}>
+        <input name="total_hours" inputmode="numeric" value="{{ posted_hours }}" {% if not editable %}disabled{% endif %}>
         Minutes
-        <input name="total_minutes" inputmode="numeric" value="" {% if not editable %}disabled{% endif %}>
+        <input name="total_minutes" inputmode="numeric" value="{{ posted_minutes }}" {% if not editable %}disabled{% endif %}>
       </label>
       <button type="button" class="sleep-row" data-toggle-picker="start" aria-expanded="false"{% if not editable %} disabled{% endif %}>
         <span>Start Time</span>

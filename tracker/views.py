@@ -932,12 +932,12 @@ def _diaper_error_event(request, event_id):
     if not event_id:
         return None
     try:
-        event = Event.objects.filter(
-            pk=event_id, household=request.household, kind=Event.Kind.DIAPER
-        ).first()
-    except ValidationError, ValueError:
+        parsed_id = uuid.UUID(str(event_id))
+    except ValueError:
         return None
-    return event
+    return Event.objects.filter(
+        pk=parsed_id, household=request.household, kind=Event.Kind.DIAPER
+    ).first()
 
 
 @require_GET
@@ -1922,13 +1922,15 @@ def _posted_duration(request):
 def _pump_error_event(baby, event_id):
     if event_id:
         try:
+            parsed_id = uuid.UUID(str(event_id))
+        except ValueError:
+            parsed_id = None
+        if parsed_id is not None:
             found = Event.objects.filter(
-                pk=event_id, baby=baby, kind=Event.Kind.PUMP
+                pk=parsed_id, baby=baby, kind=Event.Kind.PUMP
             ).first()
-        except ValidationError, ValueError:
-            found = None
-        if found is not None:
-            return found
+            if found is not None:
+                return found
     return open_pump(baby) if baby is not None else None
 
 
@@ -1988,8 +1990,10 @@ def _pump_sheet_context(request, *, event=None, error='', mode=None, overrides=N
         'right_seconds': right,
         'total_seconds': total,
         'duration_seconds': int(seconds),
-        'duration_hours': overrides.get('total_hours', hours),
-        'duration_minutes': overrides.get('total_minutes', minutes),
+        'duration_hours': hours,
+        'duration_minutes': minutes,
+        'posted_hours': overrides.get('total_hours', ''),
+        'posted_minutes': overrides.get('total_minutes', ''),
         'left_ml': left_ml,
         'right_ml': right_ml,
         'total_ml': total_ml,
@@ -2074,16 +2078,17 @@ def pump_act(request):
             target = current
         elif event_id:
             try:
-                target = (
-                    Event.objects.filter(
-                        pk=event_id, baby=baby, kind=Event.Kind.PUMP
-                    ).first()
-                    or current
-                )
-            except ValidationError, ValueError:
+                parsed_id = uuid.UUID(str(event_id))
+            except ValueError:
                 raise ValidationError(
                     {'event_id': 'Check your input and try again.'}
                 ) from None
+            target = (
+                Event.objects.filter(
+                    pk=parsed_id, baby=baby, kind=Event.Kind.PUMP
+                ).first()
+                or current
+            )
         else:
             target = current
         if target is not None and not can_edit_event(request.membership, target):

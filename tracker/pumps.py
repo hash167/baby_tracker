@@ -69,16 +69,13 @@ def pump_elapsed(event, *, now=None):
 def shown_duration(event, *, now=None) -> int:
     left, right, total, running = pump_elapsed(event, now=now)
     archive = _archive(event)
-    mode = archive.get('mode') or 'sides'
     if (
         not running
         and event.totals_overridden
         and archive.get('duration_seconds') not in (None, '')
     ):
         return _stored_seconds(archive, 'duration_seconds', 0)
-    if mode == 'total':
-        return total
-    return left + right
+    return left + right + total
 
 
 def press_pump(
@@ -436,6 +433,10 @@ def _apply_amounts(
     )
     previous_mode = archive.get('mode')
     previous_volume = archive.get('volume_ml')
+    left = _stored_seconds(archive, 'left_seconds', event.left_seconds)
+    right = _stored_seconds(archive, 'right_seconds', event.right_seconds)
+    stored_total = _stored_seconds(archive, 'total_seconds', 0)
+    elapsed_total = left + right + stored_total
     archive['mode'] = mode
     archive['running'] = ''
     archive['running_since'] = None
@@ -456,21 +457,29 @@ def _apply_amounts(
         elif keep_override:
             seconds = _stored_seconds(archive, 'duration_seconds', 0)
         else:
-            seconds = _stored_seconds(archive, 'total_seconds', 0)
+            seconds = elapsed_total
+        archive['left_seconds'] = 0
+        archive['right_seconds'] = 0
         archive['total_seconds'] = seconds
         archive['duration_seconds'] = seconds
+        event.left_seconds = 0
+        event.right_seconds = 0
     else:
-        volume = _sum_ml(left_ml, right_ml)
+        side_sum = _sum_ml(left_ml, right_ml)
+        if side_sum is not None:
+            volume = side_sum
+        elif previous_mode == 'total' or total_ml is not None:
+            volume = total_ml if total_ml is not None else previous_volume
+        else:
+            volume = None
         archive['left_ml'] = left_ml
         archive['right_ml'] = right_ml
-        left = _stored_seconds(archive, 'left_seconds', event.left_seconds)
-        right = _stored_seconds(archive, 'right_seconds', event.right_seconds)
         if total_seconds is not None:
             seconds = total_seconds
         elif keep_override:
             seconds = _stored_seconds(archive, 'duration_seconds', 0)
         else:
-            seconds = left + right
+            seconds = elapsed_total
         archive['duration_seconds'] = seconds
         event.left_seconds = left
         event.right_seconds = right
@@ -548,9 +557,13 @@ def _stored_seconds(archive, key, fallback) -> int:
     raw = archive.get(key)
     if raw in (None, ''):
         raw = fallback
+    if raw in (None, '') or isinstance(raw, bool):
+        return 0
+    if not isinstance(raw, (int, float, str)):
+        return 0
     try:
-        number = int(raw or 0)
-    except TypeError, ValueError:
+        number = int(raw)
+    except ValueError:
         return 0
     return number if number > 0 else 0
 

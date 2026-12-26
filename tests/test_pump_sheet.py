@@ -561,3 +561,81 @@ def test_pump_review_fixes_finish_duration_auth_keys_and_bad_version(client):
     assert back_to_total.archive['left'] is None
     assert back_to_total.archive['right'] is None
     assert back_to_total.archive['duration_seconds'] == 900
+
+    # Switching a timed sides pump to total preserves elapsed duration.
+    from tracker.pumps import shown_duration
+
+    t0 = timezone.now() - timedelta(minutes=20)
+    timed, _r = press_pump(
+        actor=parent,
+        baby=baby,
+        target='left',
+        idempotency_key='rev-switch-start',
+        expected_version=None,
+        now=t0,
+    )
+    switched_open, _r = set_pump_mode(
+        actor=parent,
+        baby=baby,
+        mode='total',
+        idempotency_key='rev-switch-to-total',
+        expected_version=timed.version,
+        now=t0 + timedelta(minutes=5),
+    )
+    assert shown_duration(switched_open, now=t0 + timedelta(minutes=5)) == 300
+    finished_total, _r = save_pump(
+        actor=parent,
+        baby=baby,
+        occurred_at=t0,
+        mode='total',
+        notes='after mode switch',
+        left_ml='',
+        right_ml='',
+        total_ml='70',
+        total_seconds=None,
+        idempotency_key='rev-switch-save-total',
+        event_id=switched_open.pk,
+        expected_version=switched_open.version,
+        now=t0 + timedelta(minutes=5),
+    )
+    assert finished_total.archive['duration_seconds'] == 300
+    assert finished_total.archive['total_seconds'] == 300
+    assert finished_total.archive['volume_ml'] == 70
+
+    # Switching total -> sides with blank side amounts preserves volume_ml and duration.
+    switched_sides, _r = save_pump(
+        actor=parent,
+        baby=baby,
+        occurred_at=t0,
+        mode='sides',
+        notes='switched back to sides without retyping ml',
+        left_ml='',
+        right_ml='',
+        total_ml='',
+        total_seconds=None,
+        idempotency_key='rev-switch-back-sides',
+        event_id=finished_total.pk,
+        expected_version=finished_total.version,
+        now=t0 + timedelta(minutes=6),
+    )
+    assert switched_sides.archive['volume_ml'] == 70
+    assert switched_sides.archive['duration_seconds'] == 300
+
+    # Validation error re-render echoes submitted total_hours and total_minutes.
+    err = client.post(
+        '/pumps/',
+        {
+            'action': 'save',
+            'mode': 'total',
+            'total_hours': '1',
+            'total_minutes': '25',
+            'total_ml': 'not-a-number',
+            'occurred_at': t0.strftime('%Y-%m-%dT%H:%M'),
+            'idempotency_key': 'rev-echo-duration',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert err.status_code == 400
+    body = err.content.decode()
+    assert 'name="total_hours" inputmode="numeric" value="1"' in body
+    assert 'name="total_minutes" inputmode="numeric" value="25"' in body

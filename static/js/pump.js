@@ -69,11 +69,10 @@
     if (running === 'left') left += extra;
     if (running === 'right') right += extra;
     if (running === 'total') total += extra;
-    var mode = node.getAttribute('data-mode') || 'sides';
     var overridden = node.getAttribute('data-duration');
     var shown = !running && overridden !== null && overridden !== ''
       ? Number(overridden)
-      : (mode === 'total' ? total : left + right);
+      : (left + right + total);
     if (Number.isNaN(shown) || shown < 0) shown = 0;
     var parts = clock(shown);
     var hours = node.querySelector('#pump-hours');
