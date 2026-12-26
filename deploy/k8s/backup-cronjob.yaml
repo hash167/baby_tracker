@@ -38,6 +38,27 @@ spec:
             runAsNonRoot: true
             runAsUser: 10001
             fsGroup: 10001
+          initContainers:
+            - name: chown-backups
+              image: ghcr.io/hash167/baby_tracker:REPLACE_SHA
+              imagePullPolicy: IfNotPresent
+              securityContext:
+                runAsNonRoot: false
+                runAsUser: 0
+              command:
+                - sh
+                - -c
+                - mkdir -p /var/lib/baby-tracker/backups && chown -R 10001:10001 /var/lib/baby-tracker/backups
+              volumeMounts:
+                - name: backups
+                  mountPath: /var/lib/baby-tracker/backups
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  cpu: 100m
+                  memory: 64Mi
           containers:
             - name: backup
               image: ghcr.io/hash167/baby_tracker:REPLACE_SHA
@@ -52,6 +73,11 @@ spec:
                     secretKeyRef:
                       name: baby-tracker-app
                       key: DJANGO_SECRET_KEY
+                - name: POSTGRES_DB
+                  valueFrom:
+                    secretKeyRef:
+                      name: baby-tracker-db
+                      key: POSTGRES_DB
                 - name: POSTGRES_USER
                   valueFrom:
                     secretKeyRef:

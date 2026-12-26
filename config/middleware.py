@@ -76,6 +76,7 @@ class ContentSecurityPolicyMiddleware:
 
     def __call__(self, request):
         response = self.get_response(request)
-        response.setdefault('Content-Security-Policy', self.POLICY)
+        if not request.path.startswith('/admin/'):
+            response.setdefault('Content-Security-Policy', self.POLICY)
         response.setdefault('Referrer-Policy', 'same-origin')
         return response

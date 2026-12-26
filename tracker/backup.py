@@ -1,11 +1,15 @@
-"""Encrypt a PostgreSQL custom-format dump.
+"""Encrypt a PostgreSQL custom-format dump with Encrypt-then-MAC authentication.
 
 The encryption key is read from the environment and is never printed.
-Ciphertext is AES-256-CBC via openssl. A backup cannot be read without the key.
+Ciphertext is AES-256-CBC via openssl with PBKDF2, authenticated with an
+HMAC-SHA256 trailer derived from the key. Tampered ciphertext fails before
+decryption.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
 import re
 import shutil
@@ -13,6 +17,10 @@ import subprocess  # nosec B404
 from pathlib import Path
 
 _PG_DUMP_VERSION = re.compile(r'PostgreSQL\)\s+(\d+)')
+_MAC_PREFIX = b'\nBT-HMAC-SHA256:'
+_MAC_HEX_LEN = 64
+_MAC_TRAILER_LEN = len(_MAC_PREFIX) + _MAC_HEX_LEN + 1
+_STREAM_CHUNK = 65536
 
 
 def pg_dump_major(version_text: str) -> int:
@@ -26,6 +34,14 @@ def pg_dump_major(version_text: str) -> int:
 def client_can_dump_server(client_major: int, server_major: int) -> bool:
     """pg_dump refuses to dump a newer server major."""
     return client_major >= server_major
+
+
+def _mac_key(key: str) -> bytes:
+    return hashlib.sha256(b'baby-tracker-backup-mac:v1:' + key.encode('utf-8')).digest()
+
+
+def _format_trailer(digest_hex: str) -> bytes:
+    return _MAC_PREFIX + digest_hex.encode('ascii') + b'\n'
 
 
 def _openssl(args: list[str], payload: bytes, key: str) -> bytes:
@@ -47,17 +63,80 @@ def _openssl(args: list[str], payload: bytes, key: str) -> bytes:
 def encrypt(payload: bytes, key: str) -> bytes:
     if not key:
         raise RuntimeError('BACKUP_ENCRYPTION_KEY is empty')
-    return _openssl(
+    ciphertext = _openssl(
         ['enc', '-aes-256-cbc', '-pbkdf2', '-salt'],
         payload,
         key,
     )
+    digest = hmac.new(_mac_key(key), ciphertext, hashlib.sha256).hexdigest()
+    return ciphertext + _format_trailer(digest)
+
+
+def encrypt_stream(source_stream, dest_stream, key: str) -> None:
+    """Stream plaintext from source_stream through openssl into dest_stream with HMAC."""
+    if not key:
+        raise RuntimeError('BACKUP_ENCRYPTION_KEY is empty')
+    openssl = shutil.which('openssl')
+    if openssl is None:
+        raise RuntimeError('openssl is not installed')
+    mac = hmac.new(_mac_key(key), digestmod=hashlib.sha256)
+    proc = subprocess.Popen(  # nosec B603
+        [
+            openssl,
+            'enc',
+            '-aes-256-cbc',
+            '-pbkdf2',
+            '-salt',
+            '-pass',
+            'env:BACKUP_ENCRYPTION_KEY',
+        ],
+        stdin=source_stream,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env={**os.environ, 'BACKUP_ENCRYPTION_KEY': key},
+    )
+    if proc.stdout is None or proc.stderr is None:
+        proc.kill()
+        proc.wait()
+        raise RuntimeError('openssl pipe failed')
+    try:
+        while True:
+            chunk = proc.stdout.read(_STREAM_CHUNK)
+            if not chunk:
+                break
+            mac.update(chunk)
+            dest_stream.write(chunk)
+        proc.stdout.close()
+        proc.stderr.read()
+        proc.stderr.close()
+        returncode = proc.wait()
+    except Exception:
+        proc.kill()
+        proc.wait()
+        raise
+    if returncode != 0:
+        raise RuntimeError('openssl backup command failed')
+    dest_stream.write(_format_trailer(mac.hexdigest()))
 
 
 def decrypt(payload: bytes, key: str) -> bytes:
+    if not key:
+        raise RuntimeError('BACKUP_ENCRYPTION_KEY is empty')
+    if len(payload) <= _MAC_TRAILER_LEN:
+        raise RuntimeError('backup authentication failed')
+    trailer = payload[-_MAC_TRAILER_LEN:]
+    if not trailer.startswith(_MAC_PREFIX) or not trailer.endswith(b'\n'):
+        raise RuntimeError('backup authentication failed')
+    ciphertext = payload[:-_MAC_TRAILER_LEN]
+    expected_hex = trailer[len(_MAC_PREFIX) : -1]
+    actual_hex = (
+        hmac.new(_mac_key(key), ciphertext, hashlib.sha256).hexdigest().encode('ascii')
+    )
+    if not hmac.compare_digest(expected_hex, actual_hex):
+        raise RuntimeError('backup authentication failed')
     return _openssl(
         ['enc', '-d', '-aes-256-cbc', '-pbkdf2'],
-        payload,
+        ciphertext,
         key,
     )
 

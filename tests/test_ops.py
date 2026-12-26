@@ -85,6 +85,11 @@ def test_content_security_policy_header():
     assert "default-src 'self'" in policy
     assert "frame-ancestors 'none'" in policy
     assert response['Referrer-Policy'] == 'same-origin'
+    admin_response = ContentSecurityPolicyMiddleware(app)(
+        RequestFactory().get('/admin/')
+    )
+    assert 'Content-Security-Policy' not in admin_response
+    assert admin_response['Referrer-Policy'] == 'same-origin'
     base_html = (ROOT / 'templates' / 'base.html').read_text()
     assert 'name="htmx-config"' in base_html
     assert '"includeIndicatorStyles": false' in base_html
@@ -170,6 +175,10 @@ def test_backup_ciphertext_needs_the_key():
     assert decrypt(blob, key) == secret
     with pytest.raises(RuntimeError):
         decrypt(blob, 'other-synthetic-key')
+    tampered = bytearray(blob)
+    tampered[0] ^= 0xFF
+    with pytest.raises(RuntimeError):
+        decrypt(bytes(tampered), key)
 
 
 def test_purge_old_removes_expired_backups(tmp_path):
@@ -273,12 +282,26 @@ def test_manifests_have_no_secret_values():
     assert 'baby-tracker.baby-tracker.svc.cluster.local' in config
     assert '100.67.' not in config
     assert 'OTEL_EXPORTER_OTLP_ENDPOINT' not in config
+    assert 'POSTGRES_DB:' not in config
+    assert 'TRUSTED_PROXY_IPS:' in config
     kustomization = (ROOT / 'deploy' / 'k8s' / 'kustomization.yaml').read_text()
     assert '- bootstrap-job.yaml' not in kustomization
+    assert '- migrate-job.yaml' not in kustomization
     overlay_dir = ROOT / 'deploy' / 'overlays' / 'nodeport'
     overlay = (overlay_dir / 'kustomization.yaml').read_text()
     assert '../../k8s' in overlay
     assert not (ROOT / 'deploy' / 'k8s' / 'overlays').exists()
+    overlay_cm = (overlay_dir / 'configmap-hosts.yaml').read_text()
+    assert 'DJANGO_BEHIND_PROXY: "false"' in overlay_cm
+    backup_job = (ROOT / 'deploy' / 'k8s' / 'backup-cronjob.yaml').read_text()
+    assert 'chown-backups' in backup_job
+    for name in (
+        'app.yaml',
+        'migrate-job.yaml',
+        'bootstrap-job.yaml',
+        'backup-cronjob.yaml',
+    ):
+        assert 'key: POSTGRES_DB' in (ROOT / 'deploy' / 'k8s' / name).read_text()
     bootstrap = (ROOT / 'deploy' / 'k8s' / 'bootstrap-job.yaml').read_text()
     assert 'kind: ConfigMap' in bootstrap
     assert 'configMapKeyRef' in bootstrap

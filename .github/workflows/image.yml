@@ -1,9 +1,11 @@
-# Publishes a SHA-tagged image after CI on main. This workflow does not talk
-# to the Kubernetes API and does not store a kubeconfig.
+# Publishes a SHA-tagged image only after CI succeeds on main. This workflow
+# does not talk to the Kubernetes API and does not store a kubeconfig.
 name: Image
 
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
 
 permissions:
@@ -13,10 +15,13 @@ permissions:
 jobs:
   publish:
     name: publish
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -26,4 +31,4 @@ jobs:
         with:
           context: .
           push: true
-          tags: ghcr.io/${{ github.repository }}:${{ github.sha }}
+          tags: ghcr.io/${{ github.repository }}:${{ github.event.workflow_run.head_sha }}

@@ -13,7 +13,12 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import connection
 
 from config.telemetry import record_functional_attributes
-from tracker.backup import client_can_dump_server, encrypt, pg_dump_major, purge_old
+from tracker.backup import (
+    client_can_dump_server,
+    encrypt_stream,
+    pg_dump_major,
+    purge_old,
+)
 
 
 class Command(BaseCommand):
@@ -63,32 +68,42 @@ class Command(BaseCommand):
             raise CommandError(
                 f'pg_dump {client_major} cannot dump PostgreSQL {server_major}'
             )
-        dump = subprocess.run(  # nosec B603
-            [pg_dump, '--format=custom', '--no-owner'],
-            capture_output=True,
-            check=False,
-            env=env,
-        )
-        if dump.returncode != 0:
-            record_functional_attributes(event_type='backup', outcome='failure')
-            raise CommandError('pg_dump failed')
-        try:
-            encrypted = encrypt(dump.stdout, key)
-        except Exception as exc:
-            record_functional_attributes(event_type='backup', outcome='failure')
-            raise CommandError('backup encryption failed') from exc
         stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
         target = directory / f'baby-tracker-{stamp}.sql.enc'
         tmp = directory / f'.{target.name}.{os.getpid()}.tmp'
+        dump_proc = None
         try:
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, 'wb') as handle:
-                handle.write(encrypted)
+                dump_proc = subprocess.Popen(  # nosec B603
+                    [pg_dump, '--format=custom', '--no-owner'],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    env=env,
+                )
+                if dump_proc.stdout is None or dump_proc.stderr is None:
+                    raise RuntimeError('pg_dump pipe failed')
+                try:
+                    encrypt_stream(dump_proc.stdout, handle, key)
+                finally:
+                    dump_proc.stdout.close()
+                    dump_proc.stderr.read()
+                    dump_proc.stderr.close()
+                dump_rc = dump_proc.wait()
+            if dump_rc != 0:
+                tmp.unlink(missing_ok=True)
+                record_functional_attributes(event_type='backup', outcome='failure')
+                raise CommandError('pg_dump failed')
             os.replace(tmp, target)
-        except OSError as exc:
+        except CommandError:
+            raise
+        except Exception as exc:
+            if dump_proc is not None and dump_proc.poll() is None:
+                dump_proc.kill()
+                dump_proc.wait()
             tmp.unlink(missing_ok=True)
             record_functional_attributes(event_type='backup', outcome='failure')
-            raise CommandError('could not write backup file') from exc
+            raise CommandError('backup failed') from exc
         retention = int(os.environ.get('BACKUP_RETENTION_DAYS', '14'))
         purge_old(directory, retention, now_ts=time.time())
         elapsed_ms = int((time.monotonic() - started) * 1000)

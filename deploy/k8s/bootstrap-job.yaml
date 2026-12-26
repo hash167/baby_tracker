@@ -48,6 +48,11 @@ spec:
                 secretKeyRef:
                   name: baby-tracker-app
                   key: DJANGO_SECRET_KEY
+            - name: POSTGRES_DB
+              valueFrom:
+                secretKeyRef:
+                  name: baby-tracker-db
+                  key: POSTGRES_DB
             - name: POSTGRES_USER
               valueFrom:
                 secretKeyRef:

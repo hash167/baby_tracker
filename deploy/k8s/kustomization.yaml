@@ -6,10 +6,10 @@ resources:
   - networkpolicy.yaml
   - postgres.yaml
   - app.yaml
-  - migrate-job.yaml
   - backup-cronjob.yaml
-# bootstrap-job.yaml is a one-off. Apply it by itself after migrate.
-# It is not part of this kustomization, so a redeploy does not rerun it.
+# migrate-job.yaml and bootstrap-job.yaml are Jobs with immutable specs.
+# Apply migrate-job.yaml (delete any prior run first) and wait for completion
+# before rolling the Deployment; apply bootstrap-job.yaml once on first install.
 # otel-collector.yaml is optional. Apply it only when Secret baby-tracker-otel
 # exists. The app runs with tracing export off when OTEL_EXPORTER_OTLP_ENDPOINT
 # is unset.
