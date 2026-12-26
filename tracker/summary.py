@@ -14,7 +14,6 @@ from datetime import UTC, date, datetime, timedelta
 
 from django.utils import timezone
 
-from tracker.days import zone_or_utc
 from tracker.models import Event
 
 RANGE_WINDOWS = {
@@ -47,17 +46,14 @@ def diaper_counts(events) -> dict[str, int]:
 
 def range_bounds(household, key: str, *, now=None) -> tuple[datetime, datetime]:
     """UTC interval `[start, end]` for a rolling window ending now."""
+    del household
     now = now or timezone.now()
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError('now must be timezone-aware')
     if key not in RANGE_WINDOWS:
         raise ValueError(key)
-    local_now = now.astimezone(zone_or_utc(household.timezone))
-    local_start = local_now - RANGE_WINDOWS[key]
-    return (
-        local_start.astimezone(UTC),
-        local_now.astimezone(UTC),
-    )
+    utc_now = now.astimezone(UTC)
+    return (utc_now - RANGE_WINDOWS[key], utc_now)
 
 
 def latest_diaper(baby):

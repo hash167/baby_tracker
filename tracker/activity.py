@@ -230,12 +230,33 @@ def activity_board(baby, *, now=None) -> dict:
         .filter(kind=Event.Kind.SLEEP, occurred_at__lt=start)
         .order_by('-occurred_at', '-recorded_at')[:20]
     )
+    earlier_feeds = list(
+        _events_for(baby)
+        .filter(kind=Event.Kind.FEED, occurred_at__lt=start)
+        .prefetch_related('segments')
+        .order_by('-occurred_at', '-recorded_at')[:20]
+    )
+    earlier_pumps = list(
+        _events_for(baby)
+        .filter(kind=Event.Kind.PUMP, occurred_at__lt=start)
+        .order_by('-occurred_at', '-recorded_at')[:20]
+    )
     feeds = [_feed_row(event, zone, now) for event in events if _is_feed_card(event)]
+    for event in earlier_feeds:
+        if event.feed_state in (Event.FeedState.ACTIVE, Event.FeedState.PAUSED) or (
+            event.feed_ended_at is not None and event.feed_ended_at >= start
+        ):
+            feeds.append(_feed_row(event, zone, now))
     for row in feeds:
         row.setdefault('bar_pct', 0)
     pumps = [
         _pump_row(event, zone, now) for event in events if event.kind == Event.Kind.PUMP
     ]
+    for event in earlier_pumps:
+        if event.feed_state in (Event.FeedState.ACTIVE, Event.FeedState.PAUSED) or (
+            event.feed_ended_at is not None and event.feed_ended_at >= start
+        ):
+            pumps.append(_pump_row(event, zone, now))
     diapers = [
         _diaper_row(event, zone, now)
         for event in events

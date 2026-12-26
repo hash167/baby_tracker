@@ -75,6 +75,24 @@
       <li class="empty">Nothing yet today.</li>
     {% endfor %}
   </ul>
+  {% if pumps.rest %}
+    <details class="more">
+      <summary>Show more</summary>
+      <ul class="act-rows">
+        {% for row in pumps.rest %}
+          <li>
+            <a class="act-line" href="{% url 'history' %}" data-open-pump data-pump-id="{{ row.pk }}">
+              <span class="when">{{ row.clock }}</span>
+              <span class="meter"><span class="fill fill-pump" style="width: {{ row.bar_pct }}%"></span></span>
+              {% if row.running %}<span class="value">{% include "tracker/live_timer.html" with timer=row %}</span>{% endif %}
+              <span class="value">{{ row.value }}</span>
+              <span class="chevron" aria-hidden="true">›</span>
+            </a>
+          </li>
+        {% endfor %}
+      </ul>
+    </details>
+  {% endif %}
   <p class="card-foot"><a href="{% url 'history' %}">Earlier entries ›</a></p>
 </article>
 
@@ -145,5 +163,25 @@
       <li class="empty">Nothing yet today.</li>
     {% endfor %}
   </ul>
+  {% if sleeps.rest %}
+    <details class="more">
+      <summary>Show more</summary>
+      <ul class="act-rows">
+        {% for row in sleeps.rest %}
+          <li>
+            <a class="act-line" href="{% url 'history' %}" data-open-sleep data-sleep-id="{{ row.pk }}">
+              {% if row.yesterday %}<span class="yd">YD</span>{% endif %}
+              <span class="when">{{ row.span }}</span>
+              <span class="meter"><span class="fill fill-sleep" style="width: {{ row.bar_pct }}%"></span></span>
+              <span class="value">
+                {% if row.running %}{% include "tracker/live_timer.html" with timer=row %}{% else %}{{ row.value }}{% endif %}
+              </span>
+            </a>
+            {% if row.note %}<p class="row-note">{{ row.note }}</p>{% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    </details>
+  {% endif %}
   <p class="card-foot"><a href="{% url 'history' %}">Earlier entries ›</a></p>
 </article>
