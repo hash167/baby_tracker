@@ -32,18 +32,17 @@ body.app-shell {
 
 .app-header {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: calc(0.85rem + env(safe-area-inset-top)) 1rem 0.85rem;
+  padding: calc(0.7rem + env(safe-area-inset-top)) 1rem 0.7rem;
   background: var(--surface);
   border-bottom: 1px solid var(--line);
 }
 
 .app-header .brand,
-.account-login,
-.account-bar a {
+.account-login {
   color: var(--text);
   text-decoration: none;
   font-weight: 700;
@@ -53,13 +52,85 @@ body.app-shell {
   font-size: 1.05rem;
 }
 
-.account-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-  align-items: center;
+.avatar {
+  width: 48px;
+  height: 48px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  flex: none;
+}
+
+.who {
+  min-width: 0;
+  flex: 1;
+}
+
+.baby-name {
+  margin: 0;
+  font-size: 1.45rem;
+  line-height: 1.1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.when-date,
+.who-user {
+  margin: 0;
   color: var(--muted);
-  font-size: 0.9rem;
+  font-size: 0.85rem;
+}
+
+.header-actions {
+  margin-left: auto;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.header-icon {
+  width: 44px;
+  min-height: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 999px;
+  background: #2b303f;
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+}
+
+.more-menu {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.more-menu summary { list-style: none; }
+.more-menu summary::-webkit-details-marker { display: none; }
+.more-menu summary.header-icon { display: grid; }
+.more-panel {
+  position: absolute;
+  right: 0;
+  top: 48px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  min-width: 10rem;
+  padding: 0.4rem;
+  display: grid;
+  z-index: 6;
+}
+.more-panel a {
+  padding: 0.7rem 0.6rem;
+  min-height: 44px;
+  color: var(--text);
+  text-decoration: none;
+  font-weight: 700;
 }
 
 .app-main {
@@ -164,9 +235,9 @@ button.quiet {
   right: 0;
   bottom: 0;
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 0.35rem;
-  padding: 0.4rem 0.5rem calc(0.4rem + env(safe-area-inset-bottom));
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0.15rem;
+  padding: 0.35rem 0.35rem calc(0.35rem + env(safe-area-inset-bottom));
   background: var(--surface-bar);
   border-top: 1px solid var(--line);
   z-index: 5;
@@ -181,7 +252,7 @@ button.quiet {
   align-items: center;
   justify-content: center;
   gap: 0.15rem;
-  font-size: 0.8rem;
+  font-size: 0.72rem;
   font-weight: 700;
   border-radius: 12px;
 }
@@ -324,6 +395,16 @@ button.quiet {
 .switch-row input { display: inline-block; width: 1.4rem; height: 1.4rem; max-width: none; margin: 0; }
 
 .activity-actions { display: flex; justify-content: flex-end; margin: 0 0 0.6rem; }
+.history-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+.history-actions button,
+.history-actions a {
+  margin: 0;
+}
 .icon-button { display: inline-flex; align-items: center; gap: 0.35rem; min-height: 44px; }
 .glyph { width: 22px; height: 22px; display: block; }
 .act-card { position: relative; background: var(--card); border: 1px solid var(--line); border-radius: 18px; margin: 0.85rem 0; overflow: hidden; }

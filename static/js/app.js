@@ -89,7 +89,9 @@
         ask.hidden = true;
         return;
       }
-      var open = event.target.closest && event.target.closest('#open-summary');
+      var open =
+        event.target.closest &&
+        event.target.closest('#open-summary, .open-summary');
       if (open) {
         var dialog = document.getElementById('summary-sheet');
         if (dialog && dialog.showModal) dialog.showModal();
@@ -121,4 +123,8 @@
     }, 1000);
     paintLiveTimers();
   });
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js').catch(function () {});
+  }
 })();

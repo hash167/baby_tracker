@@ -4,8 +4,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>{% block title %}Baby Tracker{% endblock %}</title>
   <meta name="csrf-token" content="{{ csrf_token }}">
+  <meta name="theme-color" content="#1f2433">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <title>{% block title %}Baby Tracker{% endblock %}</title>
+  <link rel="manifest" href="{% url 'manifest' %}">
+  <link rel="icon" href="{% static 'icons/icon-192.png' %}">
+  <link rel="apple-touch-icon" href="{% static 'icons/icon-192.png' %}">
   <link rel="stylesheet" href="{% static 'css/app.css' %}">
   <script src="{% static 'js/htmx.min.js' %}" defer></script>
   <script src="{% static 'js/app.js' %}" defer></script>
@@ -15,20 +21,38 @@
   <script src="{% static 'js/diaper.js' %}" defer></script>
 </head>
 <body class="app-shell" hx-boost="true">
-  <header class="app-header">
-    <a class="brand" href="{% url 'home' %}">Baby Tracker</a>
-    {% if nav_membership %}
-      <nav class="account-bar" aria-label="Account">
-        <span>{{ nav_membership.household.name }} · {% if nav_baby %}{{ nav_baby.name }}{% else %}Baby{% endif %} · {{ nav_today }}</span>
-        <span id="home-username">{{ request.user.username }}</span>
-        <a href="{% url 'session-list' %}">Account</a>
-        {% if can_import %}<a href="{% url 'import-home' %}">Import</a>{% endif %}
-        {% if can_admin_portal %}<a href="{% url 'portal' %}">Admin</a>{% endif %}
-      </nav>
-    {% else %}
+  {% if nav_membership %}
+    <header class="app-header">
+      <div class="avatar" aria-hidden="true">{% if nav_baby %}{{ nav_baby.name|slice:":1" }}{% else %}B{% endif %}</div>
+      <div class="who">
+        <p class="baby-name">{% if nav_baby %}{{ nav_baby.name }}{% else %}Baby{% endif %}</p>
+        <p class="when-date">{{ nav_membership.household.name }} · {{ nav_today }}</p>
+        <p class="who-user" id="home-username">{{ request.user.username }}</p>
+      </div>
+      <div class="header-actions">
+        <button type="button" class="icon-button header-icon open-summary" aria-label="Summary"
+                hx-get="{% url 'activity-summary' %}?range=today"
+                hx-target="#summary-body"
+                hx-swap="innerHTML">
+          {% include "tracker/icon_summary.html" %}
+        </button>
+        <details class="more-menu">
+          <summary class="icon-button header-icon" aria-label="More">{% include "tracker/icon_more.html" %}</summary>
+          <div class="more-panel">
+            <a href="{% url 'timeline' %}">History ranges</a>
+            <a href="{% url 'session-list' %}">Account</a>
+            {% if can_import %}<a href="{% url 'import-home' %}">Import</a>{% endif %}
+            {% if can_admin_portal %}<a href="{% url 'portal' %}">Admin</a>{% endif %}
+          </div>
+        </details>
+      </div>
+    </header>
+  {% else %}
+    <header class="app-header">
+      <a class="brand" href="{% url 'home' %}">Baby Tracker</a>
       <a class="account-login" href="{% url 'login' %}">Log in</a>
-    {% endif %}
-  </header>
+    </header>
+  {% endif %}
   {% if messages %}
     <ul class="messages">
       {% for message in messages %}
@@ -54,6 +78,19 @@
         <path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" d="M12 8v4.2l2.8 1.6"/>
       </svg>
       <span>History</span>
+    </a>
+    <a href="{% url 'trends' %}"{% if active_tab == 'trends' %} aria-current="page"{% endif %}>
+      <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">
+        <path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" d="M5 19V10M12 19V5M19 19v-7"/>
+      </svg>
+      <span>Trends</span>
+    </a>
+    <a href="{% url 'session-list' %}"{% if active_tab == 'account' %} aria-current="page"{% endif %}>
+      <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="8" r="3.2" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" d="M5.5 19c1.2-3.2 3.4-4.8 6.5-4.8s5.3 1.6 6.5 4.8"/>
+      </svg>
+      <span>Account</span>
     </a>
   </nav>
   {% if nav_membership %}

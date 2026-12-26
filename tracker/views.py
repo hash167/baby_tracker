@@ -132,6 +132,7 @@ from tracker.pumps import (
     set_pump_mode,
     shown_duration,
 )
+from tracker.pwa import manifest_payload, service_worker_script
 from tracker.sleeps import (
     log_sleep_failure,
     open_sleep,
@@ -557,7 +558,7 @@ def password_change(request):
     return render(
         request,
         'tracker/password.html',
-        {'form': form, 'error': error},
+        {'form': form, 'error': error, 'active_tab': 'account'},
         status=status,
     )
 
@@ -572,7 +573,11 @@ def session_list(request):
     return render(
         request,
         'tracker/sessions.html',
-        {'rows': rows, 'current': request.session.session_key},
+        {
+            'rows': rows,
+            'current': request.session.session_key,
+            'active_tab': 'account',
+        },
     )
 
 
@@ -775,6 +780,7 @@ def _portal_context(request, *, error=''):
         'pending_invite_ids': {item['id'] for item in invite_links},
         'error': error,
         'roles': Role.choices,
+        'active_tab': 'account',
     }
 
 
@@ -1084,7 +1090,11 @@ def trends(request):
         return denied
     if not can_view(request.membership):
         return HttpResponseForbidden('You cannot do that.')
-    return render(request, 'tracker/trends.html', _trends_context(request))
+    return render(
+        request,
+        'tracker/trends.html',
+        {**_trends_context(request), 'active_tab': 'trends'},
+    )
 
 
 @require_safe
@@ -2767,6 +2777,7 @@ def _import_home_context(request, baby, *, error=''):
         'page_count': page_count,
         'batch_count': total,
         'status_filter': status_filter,
+        'active_tab': 'account',
     }
 
 
@@ -2812,6 +2823,7 @@ def _import_preview_context(request, batch, *, error=''):
         'page': page,
         'page_count': page_count,
         'row_count': row_count,
+        'active_tab': 'account',
     }
 
 
@@ -3181,6 +3193,7 @@ def _rollback_context(request, batch, edited, *, error='', can_rollback=True):
         'page_count': page_count,
         'can_rollback': can_rollback,
         'error': error,
+        'active_tab': 'account',
     }
 
 
@@ -3295,4 +3308,23 @@ def import_file(request, batch_id):
         filename,
     )
     response['Cache-Control'] = 'no-store'
+    return response
+
+
+@require_safe
+def manifest(request):
+    return JsonResponse(
+        manifest_payload(),
+        content_type='application/manifest+json',
+    )
+
+
+@require_safe
+def service_worker(request):
+    response = HttpResponse(
+        service_worker_script(),
+        content_type='application/javascript',
+    )
+    response['Service-Worker-Allowed'] = '/'
+    response['Cache-Control'] = 'no-cache'
     return response

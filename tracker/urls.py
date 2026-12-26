@@ -72,4 +72,6 @@ urlpatterns = [
         views.portal_invite_reissue,
         name='portal-invite-reissue',
     ),
+    path('manifest.webmanifest', views.manifest, name='manifest'),
+    path('sw.js', views.service_worker, name='service-worker'),
 ]
