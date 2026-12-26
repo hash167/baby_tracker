@@ -115,6 +115,25 @@ button {
   font-weight: 700;
 }
 
+button.quiet {
+  background: transparent;
+  color: var(--warn);
+  border: 1px solid var(--warn);
+}
+
+.import-page input[type="checkbox"],
+.import-page input[type="radio"],
+.import-page input[type="file"] {
+  width: auto;
+  max-width: none;
+}
+
+.import-page label.choice {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
 .tabbar {
   position: fixed;
   left: 0;

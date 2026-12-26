@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+
+{% block title %}Import · Baby Tracker{% endblock %}
+
+{% block content %}
+<section class="card import-page">
+  <h1>Import</h1>
+  <p class="muted">Upload a Nara Baby CSV. Nothing is added to the timeline until you commit a preview.</p>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  <form method="post" action="{% url 'import-upload' %}" enctype="multipart/form-data" hx-boost="false">
+    {% csrf_token %}
+    <label>CSV file
+      <input type="file" name="export" accept=".csv,text/csv" required>
+    </label>
+    <button type="submit">Stage preview</button>
+  </form>
+  <h2>Batches</h2>
+  <p class="muted">
+    <a href="{% url 'import-home' %}">All batches</a> ·
+    <a href="{% url 'import-home' %}?status=committed">Committed batches</a>
+  </p>
+  {% if page_count > 1 %}
+    <p class="muted">Showing page {{ page }} of {{ page_count }} · {{ batch_count }} batches.</p>
+    <p>
+      {% if page > 1 %}<a href="{% url 'import-home' %}?page={{ page|add:'-1' }}{% if status_filter %}&status={{ status_filter }}{% endif %}">Previous batches</a>{% endif %}
+      {% if page < page_count %}<a href="{% url 'import-home' %}?page={{ page|add:'1' }}{% if status_filter %}&status={{ status_filter }}{% endif %}">Next batches</a>{% endif %}
+    </p>
+  {% endif %}
+  <ul class="events">
+    {% for batch in batches %}
+      <li>
+        <a href="{% url 'import-preview' batch.pk %}">{{ batch.status }}</a>
+        · {{ batch.original_name|default:"CSV" }}
+        · {{ batch.created_at|date:"N j, g:i A" }}
+      </li>
+    {% empty %}
+      <li>No batches yet.</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endblock %}

@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+
+{% block title %}Import preview · Baby Tracker{% endblock %}
+
+{% block content %}
+<section class="card import-page">
+  <h1>Preview</h1>
+  <p>Status: {{ batch.status }}. Rows: {{ batch.summary.rows }}.</p>
+  {% if batch.original_name %}<p class="muted">{{ batch.original_name }}</p>{% endif %}
+  {% if has_file %}
+    <p><a href="{% url 'import-file' batch.pk %}">Download original CSV</a></p>
+  {% endif %}
+  {% if batch.profile %}
+    <p>Profile in file: {{ batch.profile.profile_name }} · birth {{ batch.profile.birth_date }}</p>
+  {% endif %}
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% if batch.status == 'staged' %}
+  <form method="post" action="{% url 'import-preview' batch.pk %}{% if page > 1 %}?page={{ page }}{% endif %}" hx-boost="false">
+    {% csrf_token %}
+  {% endif %}
+    {% if name_rows %}
+      <h2>Caregiver names</h2>
+      <p class="muted">Leave a name unmapped to keep it as history. This does not create an account.</p>
+      {% for item in name_rows %}
+        <label>{{ item.name }}
+          {% if batch.status == 'staged' %}
+          <select name="map-{{ item.name }}">
+            <option value="">Keep as attribution</option>
+            {% for member in members %}
+              <option value="{{ member.user_id }}" {% if item.mapped == member.user_id|stringformat:"s" %}selected{% endif %}>{{ member.user.username }} ({{ member.role }})</option>
+            {% endfor %}
+          </select>
+          {% else %}
+            {% if item.mapped %}mapped{% else %}kept as attribution{% endif %}
+          {% endif %}
+        </label>
+      {% endfor %}
+    {% endif %}
+    <h2>Rows</h2>
+    {% if changed_count and batch.status == 'staged' %}
+      <p class="muted">Changed/reimport rows: {{ changed_count }} ({{ apply_count }} apply, {{ keep_count }} keep, {{ pending_changed_count }} pending).</p>
+    {% endif %}
+    {% if page_count > 1 %}
+      <p class="muted">Showing page {{ page }} of {{ page_count }} · {{ row_count }} rows.</p>
+      <p>
+        {% if batch.status == 'staged' %}
+          {% if page > 1 %}<button type="submit" name="next_page" value="{{ page|add:'-1' }}" class="quiet">Save and previous rows</button>{% endif %}
+          {% if page < page_count %}<button type="submit" name="next_page" value="{{ page|add:'1' }}" class="quiet">Save and next rows</button>{% endif %}
+        {% else %}
+          {% if page > 1 %}<a href="{% url 'import-preview' batch.pk %}?page={{ page|add:'-1' }}">Previous rows</a>{% endif %}
+          {% if page < page_count %}<a href="{% url 'import-preview' batch.pk %}?page={{ page|add:'1' }}">Next rows</a>{% endif %}
+        {% endif %}
+      </p>
+    {% endif %}
+    {% regroup rows by record_type as groups %}
+    {% for group in groups %}
+      <h3>{{ group.grouper|default:"blank" }} ({{ group.list|length }})</h3>
+      <ul class="events">
+        {% for row in group.list %}
+          <li>
+            <p>Row {{ row.row_number }} · {{ row.classification }} · {{ row.disposition }}</p>
+            {% for warning in row.warnings %}
+              <p class="error">{{ warning.code }}{% if warning.readable %} readable {{ warning.readable }} epoch {{ warning.epoch }}{% endif %}{% if warning.value %} value {{ warning.value }}{% endif %}{% if warning.unit %} unit {{ warning.unit }}{% endif %}</p>
+            {% endfor %}
+            {% if batch.status == 'staged' and row.disposition == 'changed' or batch.status == 'staged' and row.disposition == 'reimport' %}
+              <label>Changed record
+                <select name="decision-{{ row.pk }}">
+                  <option value="keep" {% if row.decision != 'apply' %}selected{% endif %}>Keep existing</option>
+                  <option value="apply" {% if row.decision == 'apply' %}selected{% endif %}>Apply update</option>
+                </select>
+              </label>
+            {% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    {% endfor %}
+    {% if batch.status == 'staged' %}
+      <button type="submit">Save choices</button>
+      <label class="choice"><input type="checkbox" name="skip_errors" value="1"> Skip rows with errors</label>
+      <button type="submit" formaction="{% url 'import-commit' batch.pk %}">Commit</button>
+  </form>
+    <form method="post" action="{% url 'import-abandon' batch.pk %}" hx-boost="false">
+      {% csrf_token %}
+      <button type="submit" class="quiet">Abandon</button>
+    </form>
+    {% endif %}
+  {% if batch.status == 'committed' %}
+    <p><a href="{% url 'import-rollback' batch.pk %}">Roll back this batch</a></p>
+  {% endif %}
+  <p><a href="{% url 'import-home' %}">Back to import</a></p>
+</section>
+{% endblock %}

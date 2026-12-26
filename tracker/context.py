@@ -1,7 +1,7 @@
 from django.utils import timezone
 
 from tracker.days import local_date, zone_or_utc
-from tracker.policy import can_admin
+from tracker.policy import can_admin, can_import
 
 
 def shell(request):
@@ -24,5 +24,6 @@ def shell(request):
         'nav_membership': membership,
         'nav_baby': baby,
         'nav_today': today,
+        'can_import': can_import(membership),
         'can_admin_portal': can_admin(membership),
     }

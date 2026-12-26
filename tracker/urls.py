@@ -35,6 +35,21 @@ urlpatterns = [
         views.revoke_other_sessions_view,
         name='revoke-other-sessions',
     ),
+    path('import/', views.import_home, name='import-home'),
+    path('import/upload/', views.import_upload, name='import-upload'),
+    path('import/<uuid:batch_id>/', views.import_preview, name='import-preview'),
+    path('import/<uuid:batch_id>/commit/', views.import_commit, name='import-commit'),
+    path(
+        'import/<uuid:batch_id>/abandon/',
+        views.import_abandon,
+        name='import-abandon',
+    ),
+    path(
+        'import/<uuid:batch_id>/rollback/',
+        views.import_rollback,
+        name='import-rollback',
+    ),
+    path('import/<uuid:batch_id>/file/', views.import_file, name='import-file'),
     path('portal/', views.portal, name='portal'),
     path(
         'portal/members/<uuid:membership_id>/',
