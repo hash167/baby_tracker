@@ -6,24 +6,36 @@
 <section class="card import-page">
   <h1>Roll back</h1>
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% if can_rollback %}
   <form method="post" hx-boost="false">
     {% csrf_token %}
-    {% if edited %}
-      <p>These records were edited after import. Choose what to do.</p>
+    {% if edited_rows %}
+      <p>These records were edited after import. Choose what to do. ({{ remaining_count }} remaining of {{ edited_count }}.)</p>
+      {% if page_count > 1 %}
+        <p class="muted">Showing page {{ page }} of {{ page_count }}.</p>
+        <p>
+          {% if page > 1 %}<button type="submit" name="next_page" value="{{ page|add:'-1' }}" class="quiet">Save and previous</button>{% endif %}
+          {% if page < page_count %}<button type="submit" name="next_page" value="{{ page|add:'1' }}" class="quiet">Save and next</button>{% endif %}
+        </p>
+      {% endif %}
       <ul class="events">
-        {% for event in edited %}
+        {% for item in edited_rows %}
           <li>
-            {{ event.kind }} {{ event.occurred_at|date:"N j, g:i A" }}
-            <label class="choice"><input type="radio" name="choice-{{ event.pk }}" value="keep" required> Keep edited</label>
-            <label class="choice"><input type="radio" name="choice-{{ event.pk }}" value="remove"> Remove</label>
+            {{ item.event.kind }} {{ item.event.occurred_at|date:"N j, g:i A" }}
+            <label class="choice"><input type="radio" name="choice-{{ item.event.pk }}" value="keep" {% if item.choice == 'keep' %}checked{% endif %}> Keep edited</label>
+            <label class="choice"><input type="radio" name="choice-{{ item.event.pk }}" value="remove" {% if item.choice == 'remove' %}checked{% endif %}> Remove</label>
           </li>
         {% endfor %}
       </ul>
+      {% if page_count > 1 %}
+        <button type="submit" name="action" value="save" class="quiet">Save choices</button>
+      {% endif %}
     {% else %}
       <p>Unedited records from this batch will be removed or reverted. Other entries stay.</p>
     {% endif %}
     <button type="submit">Roll back</button>
   </form>
+  {% endif %}
   <p><a href="{% url 'import-preview' batch.pk %}">Back to preview</a></p>
 </section>
 {% endblock %}

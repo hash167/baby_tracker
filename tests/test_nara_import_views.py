@@ -382,3 +382,124 @@ def test_commit_saves_posted_choices_before_importing(client):
     assert batch.name_map.get('Caregiver One') == str(parent.pk)
     diaper = Event.objects.get(source_activity_id='act-diaper-1')
     assert diaper.notes == 'synthetic note changed'
+
+
+def test_preview_page_change_saves_choices_and_bounds_form_to_current_page(client):
+    household, baby, parent = _parent_client(client, username='synth_import_page_save')
+    rows_v1 = [
+        'Type,Start Date/time,Time Zone,_activityKey,[Diaper] Status,Note,Created By Caregiver'
+    ]
+    rows_v2 = [
+        'Type,Start Date/time,Time Zone,_activityKey,[Diaper] Status,Note,Created By Caregiver'
+    ]
+    for idx in range(105):
+        rows_v1.append(
+            f'Diaper,2026-06-15 16:{idx % 60:02d}:00,UTC,act-p-{idx:03d},Wet,v1-{idx},Caregiver One'
+        )
+        rows_v2.append(
+            f'Diaper,2026-06-15 16:{idx % 60:02d}:00,UTC,act-p-{idx:03d},Wet,v2-{idx},Caregiver One'
+        )
+    first = stage_text(
+        actor=parent,
+        household=household,
+        baby=baby,
+        text='\n'.join(rows_v1) + '\n',
+    )
+    commit_batch(first, actor=parent)
+    batch = stage_text(
+        actor=parent,
+        household=household,
+        baby=baby,
+        text='\n'.join(rows_v2) + '\n',
+    )
+    page1 = client.get(f'/import/{batch.pk}/')
+    assert page1.status_code == 200
+    body = page1.content.decode()
+    assert 'Save and next rows' in body
+    assert 'Changed records on other pages' not in body
+    assert body.count('name="decision-') == 100
+
+    first_row = batch.rows.order_by('record_type', 'row_number').first()
+    moved = client.post(
+        f'/import/{batch.pk}/',
+        {
+            f'decision-{first_row.pk}': 'apply',
+            'map-Caregiver One': str(parent.pk),
+            'next_page': '2',
+        },
+    )
+    assert moved.status_code == 302
+    assert moved['Location'] == f'/import/{batch.pk}/?page=2'
+    first_row.refresh_from_db()
+    batch.refresh_from_db()
+    assert first_row.decision == 'apply'
+    assert batch.name_map.get('Caregiver One') == str(parent.pk)
+
+
+def test_rollback_rejects_non_committed_batches_and_persists_saved_choices(client):
+    household, baby, parent = _parent_client(client, username='synth_import_rb_guard')
+    staged = stage_text(
+        actor=parent,
+        household=household,
+        baby=baby,
+        text=FIXTURE.read_text(),
+    )
+    get_staged = client.get(f'/import/{staged.pk}/rollback/')
+    assert get_staged.status_code == 400
+    assert b'Only a committed batch can be rolled back.' in get_staged.content
+    assert b'<form' not in get_staged.content
+
+    commit_batch(staged, actor=parent, skip_errors=True)
+    edited_a = Event.objects.get(source_activity_id='act-diaper-1')
+    edited_a.notes = 'edited a'
+    edited_a.save(actor=parent, expected_version=edited_a.version)
+    edited_b = Event.objects.get(source_activity_id='act-feed-1')
+    edited_b.notes = 'edited b'
+    edited_b.save(actor=parent, expected_version=edited_b.version)
+
+    saved = client.post(
+        f'/import/{staged.pk}/rollback/',
+        {f'choice-{edited_a.pk}': 'keep', 'action': 'save'},
+    )
+    assert saved.status_code == 302
+    rolled = client.post(
+        f'/import/{staged.pk}/rollback/',
+        {f'choice-{edited_b.pk}': 'remove'},
+    )
+    assert rolled.status_code == 302
+    edited_a.refresh_from_db()
+    assert edited_a.deleted_at is None
+    assert edited_a.notes == 'edited a'
+    assert not Event.objects.filter(pk=edited_b.pk).exists()
+
+    post_again = client.post(f'/import/{staged.pk}/rollback/')
+    assert post_again.status_code == 400
+    assert b'Only a committed batch can be rolled back.' in post_again.content
+
+
+def test_import_home_paginates_and_filters_committed_batches(client):
+    household, baby, parent = _parent_client(client, username='synth_import_home_page')
+    committed = stage_text(
+        actor=parent,
+        household=household,
+        baby=baby,
+        text=FIXTURE.read_text(),
+        filename='older-committed.csv',
+    )
+    commit_batch(committed, actor=parent, skip_errors=True)
+    for idx in range(21):
+        stage_text(
+            actor=parent,
+            household=household,
+            baby=baby,
+            text='Type,Start Date/time,Time Zone,_activityKey,[Diaper] Status\n'
+            f'Diaper,2026-06-15 16:00:00,UTC,act-extra-{idx},Wet\n',
+            filename=f'draft-{idx}.csv',
+        )
+    page2 = client.get('/import/?page=2')
+    assert page2.status_code == 200
+    assert any(b.pk == committed.pk for b in page2.context['batches'])
+
+    only_committed = client.get('/import/?status=committed')
+    assert only_committed.status_code == 200
+    assert [b.pk for b in only_committed.context['batches']] == [committed.pk]

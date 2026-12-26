@@ -15,6 +15,17 @@
     <button type="submit">Stage preview</button>
   </form>
   <h2>Batches</h2>
+  <p class="muted">
+    <a href="{% url 'import-home' %}">All batches</a> ·
+    <a href="{% url 'import-home' %}?status=committed">Committed batches</a>
+  </p>
+  {% if page_count > 1 %}
+    <p class="muted">Showing page {{ page }} of {{ page_count }} · {{ batch_count }} batches.</p>
+    <p>
+      {% if page > 1 %}<a href="?page={{ page|add:'-1' }}{% if status_filter %}&status={{ status_filter }}{% endif %}">Previous batches</a>{% endif %}
+      {% if page < page_count %}<a href="?page={{ page|add:'1' }}{% if status_filter %}&status={{ status_filter }}{% endif %}">Next batches</a>{% endif %}
+    </p>
+  {% endif %}
   <ul class="events">
     {% for batch in batches %}
       <li>

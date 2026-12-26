@@ -2434,8 +2434,11 @@ CSV_CONTENT_TYPES = frozenset(
     }
 )
 PREVIEW_PAGE_SIZE = 100
+BATCH_PAGE_SIZE = 20
+ROLLBACK_PAGE_SIZE = 100
 UPLOAD_OVERHEAD_BYTES = 65536
 DECISION_CHOICES = frozenset({'keep', 'apply'})
+ROLLBACK_CHOICES = frozenset({'keep', 'remove'})
 
 
 def _import_or_deny(request):
@@ -2454,19 +2457,39 @@ def _import_batch(request, batch_id):
     ).first()
 
 
-def _import_home_context(request, baby, *, error=''):
-    batches = ImportBatch.objects.filter(household=request.household).order_by(
-        '-created_at'
-    )[:20]
-    return {'batches': batches, 'baby': baby, 'error': error}
-
-
-def _preview_page(request) -> int:
+def _page_number(raw) -> int:
     try:
-        page = int(request.GET.get('page') or '1')
+        page = int(raw or '1')
     except ValueError:
         return 1
     return max(page, 1)
+
+
+def _preview_page(request) -> int:
+    return _page_number(request.GET.get('page'))
+
+
+def _import_home_context(request, baby, *, error=''):
+    qs = ImportBatch.objects.filter(household=request.household).order_by('-created_at')
+    status_filter = (request.GET.get('status') or '').strip()
+    if status_filter == ImportBatch.Status.COMMITTED:
+        qs = qs.filter(status=ImportBatch.Status.COMMITTED)
+    else:
+        status_filter = ''
+    total = qs.count()
+    page_count = max((total + BATCH_PAGE_SIZE - 1) // BATCH_PAGE_SIZE, 1)
+    page = min(_page_number(request.GET.get('page')), page_count)
+    start = (page - 1) * BATCH_PAGE_SIZE
+    batches = list(qs[start : start + BATCH_PAGE_SIZE])
+    return {
+        'batches': batches,
+        'baby': baby,
+        'error': error,
+        'page': page,
+        'page_count': page_count,
+        'batch_count': total,
+        'status_filter': status_filter,
+    }
 
 
 def _import_preview_context(request, batch, *, error=''):
@@ -2492,16 +2515,18 @@ def _import_preview_context(request, batch, *, error=''):
     page = min(_preview_page(request), page_count)
     start = (page - 1) * PREVIEW_PAGE_SIZE
     page_rows = list(rows_qs[start : start + PREVIEW_PAGE_SIZE])
-    page_pks = [row.pk for row in page_rows]
-    off_page_changed = list(
-        batch.rows.filter(disposition='changed')
-        .exclude(pk__in=page_pks)
-        .order_by('row_number')
-    )
+    decision_rows = batch.rows.filter(disposition__in={'changed', 'reimport'})
+    changed_count = decision_rows.count()
+    apply_count = decision_rows.filter(decision='apply').count()
+    keep_count = decision_rows.filter(decision='keep').count()
+    pending_changed_count = changed_count - apply_count - keep_count
     return {
         'batch': batch,
         'rows': page_rows,
-        'off_page_changed': off_page_changed,
+        'changed_count': changed_count,
+        'apply_count': apply_count,
+        'keep_count': keep_count,
+        'pending_changed_count': pending_changed_count,
         'members': members,
         'name_rows': name_rows,
         'error': error,
@@ -2688,7 +2713,7 @@ def _apply_preview_choices(request, batch) -> None:
         merged_map = dict(batch.name_map or {})
         for name, user_id in posted_map.items():
             merged_map[name] = user_id if user_id in member_ids else ''
-        set_name_map(batch, merged_map)
+        set_name_map(batch, merged_map, actor=request.user)
 
 
 @require_http_methods(['GET', 'POST'])
@@ -2712,7 +2737,10 @@ def import_preview(request, batch_id):
                 status=400,
             )
         _apply_preview_choices(request, batch)
-        page = _preview_page(request)
+        next_page = request.POST.get('next_page')
+        page = (
+            _page_number(next_page) if next_page is not None else _preview_page(request)
+        )
         target = reverse('import-preview', kwargs={'batch_id': batch.pk})
         if page > 1:
             target = f'{target}?page={page}'
@@ -2788,6 +2816,58 @@ def import_abandon(request, batch_id):
     return redirect('import-home')
 
 
+def _save_rollback_choices(request, batch, edited) -> dict[str, str]:
+    allowed_ids = {str(event.pk) for event in edited}
+    by_choice: dict[str, list[str]] = {choice: [] for choice in ROLLBACK_CHOICES}
+    for key, value in request.POST.items():
+        if not key.startswith('choice-'):
+            continue
+        event_id = key.removeprefix('choice-')
+        if event_id in allowed_ids and value in ROLLBACK_CHOICES:
+            by_choice[value].append(event_id)
+    for choice, event_ids in by_choice.items():
+        if event_ids:
+            batch.links.filter(event_id__in=event_ids).update(rollback_choice=choice)
+    return {
+        str(event_id): choice
+        for event_id, choice in batch.links.filter(
+            rollback_choice__in=ROLLBACK_CHOICES
+        ).values_list('event_id', 'rollback_choice')
+    }
+
+
+def _rollback_context(request, batch, edited, *, error='', can_rollback=True):
+    saved = {
+        str(event_id): choice
+        for event_id, choice in batch.links.filter(
+            rollback_choice__in=ROLLBACK_CHOICES
+        ).values_list('event_id', 'rollback_choice')
+    }
+    edited_count = len(edited)
+    page_count = max((edited_count + ROLLBACK_PAGE_SIZE - 1) // ROLLBACK_PAGE_SIZE, 1)
+    page = min(_page_number(request.GET.get('page')), page_count)
+    start = (page - 1) * ROLLBACK_PAGE_SIZE
+    page_events = edited[start : start + ROLLBACK_PAGE_SIZE]
+    edited_rows = [
+        {'event': event, 'choice': saved.get(str(event.pk), '')}
+        for event in page_events
+    ]
+    remaining_count = sum(
+        1 for event in edited if saved.get(str(event.pk)) not in ROLLBACK_CHOICES
+    )
+    return {
+        'batch': batch,
+        'edited': page_events,
+        'edited_rows': edited_rows,
+        'edited_count': edited_count,
+        'remaining_count': remaining_count,
+        'page': page,
+        'page_count': page_count,
+        'can_rollback': can_rollback,
+        'error': error,
+    }
+
+
 @require_http_methods(['GET', 'POST'])
 def import_rollback(request, batch_id):
     denied, _baby_obj = _import_or_deny(request)
@@ -2796,18 +2876,62 @@ def import_rollback(request, batch_id):
     batch = _import_batch(request, batch_id)
     if batch is None:
         raise Http404()
-    edited = rollback_preview(batch)
+    if batch.status != ImportBatch.Status.COMMITTED:
+        return render(
+            request,
+            'tracker/import_rollback.html',
+            _rollback_context(
+                request,
+                batch,
+                [],
+                error='Only a committed batch can be rolled back.',
+                can_rollback=False,
+            ),
+            status=400,
+        )
+    if batch.purged_at is not None:
+        return render(
+            request,
+            'tracker/import_rollback.html',
+            _rollback_context(
+                request,
+                batch,
+                [],
+                error='A purged batch cannot be rolled back.',
+                can_rollback=False,
+            ),
+            status=400,
+        )
+    try:
+        edited = rollback_preview(batch)
+    except ValidationError as exc:
+        return render(
+            request,
+            'tracker/import_rollback.html',
+            _rollback_context(
+                request,
+                batch,
+                [],
+                error=' '.join(exc.messages),
+                can_rollback=False,
+            ),
+            status=400,
+        )
     error = ''
     status = 200
     if request.method == 'POST':
-        allowed_ids = {str(event.pk) for event in edited}
-        decisions = {}
-        for key, value in request.POST.items():
-            if not key.startswith('choice-'):
-                continue
-            event_id = key.removeprefix('choice-')
-            if event_id in allowed_ids and value in {'keep', 'remove'}:
-                decisions[event_id] = value
+        decisions = _save_rollback_choices(request, batch, edited)
+        next_page = request.POST.get('next_page')
+        if request.POST.get('action') == 'save' or next_page is not None:
+            page = (
+                _page_number(next_page)
+                if next_page is not None
+                else _page_number(request.GET.get('page'))
+            )
+            target = reverse('import-rollback', kwargs={'batch_id': batch.pk})
+            if page > 1:
+                target = f'{target}?page={page}'
+            return redirect(target)
         try:
             rollback_batch(batch, actor=request.user, decisions=decisions)
         except RollbackNeedsDecision as exc:
@@ -2832,7 +2956,7 @@ def import_rollback(request, batch_id):
     return render(
         request,
         'tracker/import_rollback.html',
-        {'batch': batch, 'edited': edited, 'error': error},
+        _rollback_context(request, batch, edited, error=error),
         status=status,
     )
 

@@ -37,11 +37,19 @@
       {% endfor %}
     {% endif %}
     <h2>Rows</h2>
+    {% if changed_count and batch.status == 'staged' %}
+      <p class="muted">Changed/reimport rows: {{ changed_count }} ({{ apply_count }} apply, {{ keep_count }} keep, {{ pending_changed_count }} pending).</p>
+    {% endif %}
     {% if page_count > 1 %}
       <p class="muted">Showing page {{ page }} of {{ page_count }} · {{ row_count }} rows.</p>
       <p>
-        {% if page > 1 %}<a href="?page={{ page|add:'-1' }}">Previous rows</a>{% endif %}
-        {% if page < page_count %}<a href="?page={{ page|add:'1' }}">Next rows</a>{% endif %}
+        {% if batch.status == 'staged' %}
+          {% if page > 1 %}<button type="submit" name="next_page" value="{{ page|add:'-1' }}" class="quiet">Save and previous rows</button>{% endif %}
+          {% if page < page_count %}<button type="submit" name="next_page" value="{{ page|add:'1' }}" class="quiet">Save and next rows</button>{% endif %}
+        {% else %}
+          {% if page > 1 %}<a href="?page={{ page|add:'-1' }}">Previous rows</a>{% endif %}
+          {% if page < page_count %}<a href="?page={{ page|add:'1' }}">Next rows</a>{% endif %}
+        {% endif %}
       </p>
     {% endif %}
     {% regroup rows by record_type as groups %}
@@ -54,7 +62,7 @@
             {% for warning in row.warnings %}
               <p class="error">{{ warning.code }}{% if warning.readable %} readable {{ warning.readable }} epoch {{ warning.epoch }}{% endif %}{% if warning.value %} value {{ warning.value }}{% endif %}{% if warning.unit %} unit {{ warning.unit }}{% endif %}</p>
             {% endfor %}
-            {% if row.disposition == 'changed' and batch.status == 'staged' %}
+            {% if batch.status == 'staged' and row.disposition == 'changed' or batch.status == 'staged' and row.disposition == 'reimport' %}
               <label>Changed record
                 <select name="decision-{{ row.pk }}">
                   <option value="keep" {% if row.decision != 'apply' %}selected{% endif %}>Keep existing</option>
@@ -66,22 +74,6 @@
         {% endfor %}
       </ul>
     {% endfor %}
-    {% if off_page_changed and batch.status == 'staged' %}
-      <h2>Changed records on other pages ({{ off_page_changed|length }})</h2>
-      <ul class="events">
-        {% for row in off_page_changed %}
-          <li>
-            <p>Row {{ row.row_number }} · {{ row.record_type|default:"blank" }} · {{ row.classification }} · {{ row.disposition }}</p>
-            <label>Changed record
-              <select name="decision-{{ row.pk }}">
-                <option value="keep" {% if row.decision != 'apply' %}selected{% endif %}>Keep existing</option>
-                <option value="apply" {% if row.decision == 'apply' %}selected{% endif %}>Apply update</option>
-              </select>
-            </label>
-          </li>
-        {% endfor %}
-      </ul>
-    {% endif %}
     {% if batch.status == 'staged' %}
       <button type="submit">Save choices</button>
       <label class="choice"><input type="checkbox" name="skip_errors" value="1"> Skip rows with errors</label>
