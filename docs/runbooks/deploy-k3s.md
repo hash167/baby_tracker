@@ -53,7 +53,7 @@ kubectl -n baby-tracker wait --for=condition=complete job/baby-tracker-bootstrap
 
 Do not commit the edited names. Running the command again exits 0 when a household or that admin already exists, and it does not change the existing password. To apply the Job a second time, delete it first (`kubectl -n baby-tracker delete job baby-tracker-bootstrap`).
 
-The app Service is a NodePort on 30820. The base ConfigMap allows the public hostname, localhost, and the in-cluster Service DNS names. For browser access through a node address, copy `deploy/overlays/nodeport/configmap-hosts.yaml`, replace `NODE1`, `NODE2`, and `NODE3`, and apply that overlay instead of the base:
+The base app Service is `ClusterIP` on port 8000 (for in-cluster access and Cloudflare Tunnel, where `DJANGO_BEHIND_PROXY="true"`). The base ConfigMap allows the public hostname, localhost, and the in-cluster Service DNS names. For direct LAN browser access on NodePort 30820 (which also disables `DJANGO_BEHIND_PROXY`), copy `deploy/overlays/nodeport/configmap-hosts.yaml`, replace `NODE1`, `NODE2`, and `NODE3`, and apply that overlay instead of the base:
 
 ```bash
 kubectl apply -k deploy/overlays/nodeport

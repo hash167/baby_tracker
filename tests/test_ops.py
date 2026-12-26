@@ -202,17 +202,46 @@ def test_backup_ciphertext_needs_the_key():
 
 
 def test_purge_old_removes_expired_backups(tmp_path):
+    from tracker.backup import purge_temp_files
+
     stale = tmp_path / 'baby-tracker-old.sql.enc'
     fresh = tmp_path / 'baby-tracker-new.sql.enc'
+    stale_tmp = tmp_path / '.baby-tracker-20260101T000000Z.sql.enc.42.tmp'
+    fresh_tmp = tmp_path / '.baby-tracker-20260102T000000Z.sql.enc.43.tmp'
     stale.write_bytes(b'old')
     fresh.write_bytes(b'new')
+    stale_tmp.write_bytes(b'partial')
+    fresh_tmp.write_bytes(b'partial')
     now = time.time()
     os.utime(stale, (now - 20 * 86400, now - 20 * 86400))
     os.utime(fresh, (now, now))
+    os.utime(stale_tmp, (now - 7200, now - 7200))
+    os.utime(fresh_tmp, (now, now))
     removed = purge_old(tmp_path, 14, now_ts=now)
-    assert removed == 1
+    assert removed == 2
     assert not stale.exists()
+    assert not stale_tmp.exists()
     assert fresh.exists()
+    assert fresh_tmp.exists()
+    assert purge_temp_files(tmp_path) == 1
+    assert not fresh_tmp.exists()
+
+
+def test_readyz_recovers_after_repeated_timed_out_probes():
+    import threading
+
+    release = threading.Event()
+
+    def hung():
+        release.wait(timeout=2)
+        return False
+
+    try:
+        assert database_ready(0.01, ping=hung) is False
+        assert database_ready(0.01, ping=hung) is False
+        assert database_ready(0.01, ping=lambda: True) is True
+    finally:
+        release.set()
 
 
 def test_backup_command_requires_a_key(monkeypatch):
@@ -286,7 +315,8 @@ def test_manifests_have_no_secret_values():
     app = (ROOT / 'deploy' / 'k8s' / 'app.yaml').read_text()
     assert 'path: /readyz' in app
     assert 'path: /healthz' in app
-    assert 'nodePort: 30820' in app
+    assert 'type: ClusterIP' in app
+    assert 'nodePort' not in app
     assert 'nodeSelector' not in app
     assert 'baby-tracker-imports' not in app
     assert 'emptyDir' not in app
@@ -310,9 +340,17 @@ def test_manifests_have_no_secret_values():
     overlay_dir = ROOT / 'deploy' / 'overlays' / 'nodeport'
     overlay = (overlay_dir / 'kustomization.yaml').read_text()
     assert '../../k8s' in overlay
+    assert 'service-nodeport.yaml' in overlay
     assert not (ROOT / 'deploy' / 'k8s' / 'overlays').exists()
     overlay_cm = (overlay_dir / 'configmap-hosts.yaml').read_text()
     assert 'DJANGO_BEHIND_PROXY: "false"' in overlay_cm
+    overlay_svc = (overlay_dir / 'service-nodeport.yaml').read_text()
+    assert 'type: NodePort' in overlay_svc
+    assert 'nodePort: 30820' in overlay_svc
+    image_wf = (ROOT / '.github' / 'workflows' / 'image.yml').read_text()
+    assert "workflow_run.event == 'push'" in image_wf
+    assert "head_branch == 'main'" in image_wf
+    assert 'head_repository.full_name == github.repository' in image_wf
     backup_job = (ROOT / 'deploy' / 'k8s' / 'backup-cronjob.yaml').read_text()
     assert 'chown-backups' in backup_job
     for name in (

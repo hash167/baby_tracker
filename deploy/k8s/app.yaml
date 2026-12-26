@@ -4,7 +4,7 @@ metadata:
   name: baby-tracker
   namespace: baby-tracker
 spec:
-  type: NodePort
+  type: ClusterIP
   selector:
     app.kubernetes.io/name: baby-tracker
     app.kubernetes.io/component: app
@@ -12,7 +12,6 @@ spec:
     - name: http
       port: 8000
       targetPort: http
-      nodePort: 30820
 ---
 apiVersion: apps/v1
 kind: Deployment

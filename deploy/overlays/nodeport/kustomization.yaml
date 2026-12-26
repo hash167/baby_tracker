@@ -4,3 +4,4 @@ resources:
   - ../../k8s
 patches:
   - path: configmap-hosts.yaml
+  - path: service-nodeport.yaml

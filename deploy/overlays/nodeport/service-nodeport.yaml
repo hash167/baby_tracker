@@ -1,0 +1,14 @@
+# Expose the app on NodePort 30820 only in the nodeport overlay, which also
+# sets DJANGO_BEHIND_PROXY="false" so gunicorn never trusts spoofed proxy headers.
+apiVersion: v1
+kind: Service
+metadata:
+  name: baby-tracker
+  namespace: baby-tracker
+spec:
+  type: NodePort
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+      nodePort: 30820

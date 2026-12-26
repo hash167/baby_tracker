@@ -165,13 +165,29 @@ def decrypt(payload: bytes, key: str) -> bytes:
     )
 
 
+def purge_temp_files(directory: Path) -> int:
+    """Delete leftover `.baby-tracker-*.sql.enc.*.tmp` files from killed backup runs."""
+    if not directory.exists():
+        return 0
+    removed = 0
+    for path in directory.glob('.baby-tracker-*.sql.enc.*.tmp'):
+        path.unlink(missing_ok=True)
+        removed += 1
+    return removed
+
+
 def purge_old(directory: Path, retention_days: int, *, now_ts: float) -> int:
     removed = 0
     cutoff = now_ts - retention_days * 86400
+    temp_cutoff = now_ts - 3600
     if not directory.exists():
         return 0
     for path in directory.glob('*.sql.enc'):
         if path.stat().st_mtime < cutoff:
             path.unlink()
+            removed += 1
+    for path in directory.glob('.baby-tracker-*.sql.enc.*.tmp'):
+        if path.stat().st_mtime < temp_cutoff:
+            path.unlink(missing_ok=True)
             removed += 1
     return removed

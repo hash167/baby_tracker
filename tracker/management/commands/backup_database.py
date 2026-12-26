@@ -19,6 +19,7 @@ from tracker.backup import (
     encrypt_stream,
     pg_dump_major,
     purge_old,
+    purge_temp_files,
     read_stderr_snippet,
 )
 
@@ -34,6 +35,7 @@ class Command(BaseCommand):
             raise CommandError('BACKUP_ENCRYPTION_KEY is not set')
         directory = Path(os.environ.get('BACKUP_DIR', settings.BACKUP_DIR))
         directory.mkdir(parents=True, exist_ok=True)
+        purge_temp_files(directory)
         pg_password = os.environ.get('POSTGRES_PASSWORD', '')
         env = os.environ.copy()
         env.update(

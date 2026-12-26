@@ -75,6 +75,15 @@ def database_ready(timeout: float, ping=None) -> bool:
         return False
     done = threading.Event()
     result = [False]
+    slot_lock = threading.Lock()
+    slot_released = False
+
+    def release_slot() -> None:
+        nonlocal slot_released
+        with slot_lock:
+            if not slot_released:
+                slot_released = True
+                _PROBE_SLOTS.release()
 
     def runner() -> None:
         try:
@@ -83,10 +92,11 @@ def database_ready(timeout: float, ping=None) -> bool:
             result[0] = False
         finally:
             done.set()
-            _PROBE_SLOTS.release()
+            release_slot()
 
     worker = threading.Thread(target=runner, name='readyz-probe', daemon=True)
     worker.start()
     if not done.wait(timeout=timeout + 0.5):
+        release_slot()
         return False
     return result[0]
