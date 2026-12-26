@@ -153,9 +153,12 @@ jobs:
         run: |
           npm ci
           npx playwright install --with-deps chromium
-      - name: Migrate and start the app
+      - name: Migrate, seed, and start the app
+        env:
+          DJANGO_DEBUG_TOOLBAR: "0"
         run: |
           uv run python manage.py migrate --noinput
+          uv run python manage.py seed_e2e
           uv run python manage.py runserver 127.0.0.1:8000 --noreload > /tmp/runserver.log 2>&1 &
           for _ in $(seq 1 40); do
             if curl -fsS http://127.0.0.1:8000/healthz >/dev/null; then

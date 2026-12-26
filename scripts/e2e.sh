@@ -1,5 +1,6 @@
 #!/usr/bin/env sh
-# Playwright smoke test. The app must already be serving BASE_URL.
+# Playwright browser tests. The app must already be serving BASE_URL.
+# Seed synthetic users first: uv run python manage.py seed_e2e
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -11,7 +12,7 @@ if [ "$major" -lt 22 ]; then
 fi
 
 if ! curl -fsS "$base/healthz" >/dev/null; then
-  echo "App is not reachable at $base. Start PostgreSQL, migrate, and runserver first." >&2
+  echo "App is not reachable at $base. Start PostgreSQL, migrate, seed_e2e, and runserver first." >&2
   exit 1
 fi
 

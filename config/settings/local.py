@@ -19,13 +19,14 @@ DATABASES = {
 }
 require_postgresql(DATABASES)
 
-INSTALLED_APPS += [
-    'debug_toolbar',
-]
+if os.environ.get('DJANGO_DEBUG_TOOLBAR', '1').lower() not in ('0', 'false', 'no'):
+    INSTALLED_APPS += [
+        'debug_toolbar',
+    ]
 
-MIDDLEWARE += [
-    'debug_toolbar.middleware.DebugToolbarMiddleware',
-]
+    MIDDLEWARE += [
+        'debug_toolbar.middleware.DebugToolbarMiddleware',
+    ]
 
 INTERNAL_IPS = [
     '127.0.0.1',

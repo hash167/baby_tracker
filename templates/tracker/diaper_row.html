@@ -1,6 +1,6 @@
 {% load care %}
 <li class="{% if row.note %}has-note{% endif %}">
-  <a class="act-line" href="{% url 'history' %}" data-open-diaper data-diaper-id="{{ row.pk }}">
+  <a class="act-line" href="{% url 'history' %}" hx-boost="false" data-open-diaper data-diaper-id="{{ row.pk }}">
     <span class="when">{{ row.clock }}</span>
     <strong class="diaper-type diaper-{{ row.type }}">
       <span class="diaper-mark" aria-hidden="true">{{ row.type|diaper_mark }}</span>

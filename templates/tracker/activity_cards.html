@@ -63,7 +63,7 @@
   <ul class="act-rows">
     {% for row in pumps.preview %}
       <li>
-        <a class="act-line" href="{% url 'history' %}" data-open-pump data-pump-id="{{ row.pk }}">
+        <a class="act-line" href="{% url 'history' %}" hx-boost="false" data-open-pump data-pump-id="{{ row.pk }}">
           <span class="when">{{ row.clock }}</span>
           <span class="meter"><span class="fill fill-pump" data-bar-pct="{{ row.bar_pct }}"></span></span>
           {% if row.running %}<span class="value">{% include "tracker/live_timer.html" with timer=row %}</span>{% endif %}
@@ -81,7 +81,7 @@
       <ul class="act-rows">
         {% for row in pumps.rest %}
           <li>
-            <a class="act-line" href="{% url 'history' %}" data-open-pump data-pump-id="{{ row.pk }}">
+            <a class="act-line" href="{% url 'history' %}" hx-boost="false" data-open-pump data-pump-id="{{ row.pk }}">
               <span class="when">{{ row.clock }}</span>
               <span class="meter"><span class="fill fill-pump" data-bar-pct="{{ row.bar_pct }}"></span></span>
               {% if row.running %}<span class="value">{% include "tracker/live_timer.html" with timer=row %}</span>{% endif %}
@@ -149,7 +149,7 @@
   <ul class="act-rows">
     {% for row in sleeps.preview %}
       <li>
-        <a class="act-line" href="{% url 'history' %}" data-open-sleep data-sleep-id="{{ row.pk }}">
+        <a class="act-line" href="{% url 'history' %}" hx-boost="false" data-open-sleep data-sleep-id="{{ row.pk }}">
           {% if row.yesterday %}<span class="yd">YD</span>{% endif %}
           <span class="when">{{ row.span }}</span>
           <span class="meter"><span class="fill fill-sleep" data-bar-pct="{{ row.bar_pct }}"></span></span>
@@ -169,7 +169,7 @@
       <ul class="act-rows">
         {% for row in sleeps.rest %}
           <li>
-            <a class="act-line" href="{% url 'history' %}" data-open-sleep data-sleep-id="{{ row.pk }}">
+            <a class="act-line" href="{% url 'history' %}" hx-boost="false" data-open-sleep data-sleep-id="{{ row.pk }}">
               {% if row.yesterday %}<span class="yd">YD</span>{% endif %}
               <span class="when">{{ row.span }}</span>
               <span class="meter"><span class="fill fill-sleep" data-bar-pct="{{ row.bar_pct }}"></span></span>
