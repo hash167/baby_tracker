@@ -72,9 +72,23 @@ class Command(BaseCommand):
         if dump.returncode != 0:
             record_functional_attributes(event_type='backup', outcome='failure')
             raise CommandError('pg_dump failed')
+        try:
+            encrypted = encrypt(dump.stdout, key)
+        except Exception as exc:
+            record_functional_attributes(event_type='backup', outcome='failure')
+            raise CommandError('backup encryption failed') from exc
         stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
         target = directory / f'baby-tracker-{stamp}.sql.enc'
-        target.write_bytes(encrypt(dump.stdout, key))
+        tmp = directory / f'.{target.name}.{os.getpid()}.tmp'
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, 'wb') as handle:
+                handle.write(encrypted)
+            os.replace(tmp, target)
+        except OSError as exc:
+            tmp.unlink(missing_ok=True)
+            record_functional_attributes(event_type='backup', outcome='failure')
+            raise CommandError('could not write backup file') from exc
         retention = int(os.environ.get('BACKUP_RETENTION_DAYS', '14'))
         purge_old(directory, retention, now_ts=time.time())
         elapsed_ms = int((time.monotonic() - started) * 1000)
