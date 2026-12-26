@@ -1,0 +1,120 @@
+<div class="feed-sheet" id="feed-breast"
+     data-feed-sheet
+     data-left="{{ left_seconds }}"
+     data-right="{{ right_seconds }}"
+     data-running-side="{{ running_side }}"
+     data-clock-edited="{{ clock_edited }}"
+     data-server-now="{{ server_now }}"
+     data-zone="{{ zone }}">
+  <header class="feed-bar">
+    <button type="button" class="feed-close sheet-x" data-close-feed aria-label="Close">×</button>
+    <h2 class="feed-title">Breastfeed</h2>
+    {% if editable %}
+      <button type="submit" class="feed-save" form="breast-save">Save</button>
+    {% else %}
+      <span></span>
+    {% endif %}
+  </header>
+  <div class="feed-body">
+    {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    <div class="side-grid">
+      <div class="side-col" data-side="left">
+        {% if last_side == 'left' %}<p class="last-side">last side</p>{% else %}<p class="last-side last-side-empty" aria-hidden="true">last side</p>{% endif %}
+        <p class="side-name">Left</p>
+        <p class="side-count">
+          <span class="side-clock" data-clock="left">
+            <input class="clock-part" name="left_minutes" form="breast-save" inputmode="numeric" autocomplete="off" aria-label="Left minutes" data-minutes="left" value="{{ left_minutes }}"{% if running_side %} readonly{% endif %}>
+            <span class="unit">M</span>
+            <input class="clock-part clock-seconds" name="left_seconds" form="breast-save" inputmode="numeric" autocomplete="off" aria-label="Left seconds" data-seconds="left" value="{{ left_remainder }}"{% if running_side %} readonly{% endif %}>
+            <span class="unit">S</span>
+          </span>
+        </p>
+        {% if show_timer and editable %}
+          {% if running_side == 'left' %}
+            <form method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#feed-sheet-host" hx-swap="innerHTML" data-idempotent>
+              {% csrf_token %}
+              <input type="hidden" name="idempotency_key" value="{{ left_key }}">
+              <input type="hidden" name="kind" value="breast">
+              <input type="hidden" name="action" value="pause">
+              <input type="hidden" name="side" value="left">
+              {% if event %}<input type="hidden" name="version" value="{{ event.version }}">{% endif %}
+              <button type="submit" class="side-pill">Pause</button>
+            </form>
+          {% else %}
+            <form method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#feed-sheet-host" hx-swap="innerHTML" data-idempotent>
+              {% csrf_token %}
+              <input type="hidden" name="idempotency_key" value="{{ left_key }}">
+              <input type="hidden" name="kind" value="breast">
+              <input type="hidden" name="action" value="start">
+              <input type="hidden" name="side" value="left">
+              {% if event %}<input type="hidden" name="version" value="{{ event.version }}">{% endif %}
+              <button type="submit" class="side-pill">Start Left</button>
+            </form>
+          {% endif %}
+        {% endif %}
+      </div>
+      <div class="side-col" data-side="right">
+        {% if last_side == 'right' %}<p class="last-side">last side</p>{% else %}<p class="last-side last-side-empty" aria-hidden="true">last side</p>{% endif %}
+        <p class="side-name">Right</p>
+        <p class="side-count">
+          <span class="side-clock" data-clock="right">
+            <input class="clock-part" name="right_minutes" form="breast-save" inputmode="numeric" autocomplete="off" aria-label="Right minutes" data-minutes="right" value="{{ right_minutes }}"{% if running_side %} readonly{% endif %}>
+            <span class="unit">M</span>
+            <input class="clock-part clock-seconds" name="right_seconds" form="breast-save" inputmode="numeric" autocomplete="off" aria-label="Right seconds" data-seconds="right" value="{{ right_remainder }}"{% if running_side %} readonly{% endif %}>
+            <span class="unit">S</span>
+          </span>
+        </p>
+        {% if show_timer and editable %}
+          {% if running_side == 'right' %}
+            <form method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#feed-sheet-host" hx-swap="innerHTML" data-idempotent>
+              {% csrf_token %}
+              <input type="hidden" name="idempotency_key" value="{{ right_key }}">
+              <input type="hidden" name="kind" value="breast">
+              <input type="hidden" name="action" value="pause">
+              <input type="hidden" name="side" value="right">
+              {% if event %}<input type="hidden" name="version" value="{{ event.version }}">{% endif %}
+              <button type="submit" class="side-pill">Pause</button>
+            </form>
+          {% else %}
+            <form method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#feed-sheet-host" hx-swap="innerHTML" data-idempotent>
+              {% csrf_token %}
+              <input type="hidden" name="idempotency_key" value="{{ right_key }}">
+              <input type="hidden" name="kind" value="breast">
+              <input type="hidden" name="action" value="start">
+              <input type="hidden" name="side" value="right">
+              {% if event %}<input type="hidden" name="version" value="{{ event.version }}">{% endif %}
+              <button type="submit" class="side-pill">Start Right</button>
+            </form>
+          {% endif %}
+        {% endif %}
+      </div>
+    </div>
+    <form id="breast-save" method="post" action="{{ act_url }}" hx-post="{{ act_url }}" hx-target="#feed-sheet-host" hx-swap="innerHTML" data-idempotent data-feed-form>
+      {% csrf_token %}
+      <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+      <input type="hidden" name="kind" value="breast">
+      <input type="hidden" name="action" value="save">
+      <input type="hidden" name="version" value="{{ event.version|default:'' }}">
+      <input type="hidden" name="event_id" value="{{ event.pk|default:'' }}">
+      <input type="hidden" name="clock_edited" value="{{ clock_edited }}" data-clock-edited>
+      <input type="hidden" name="occurred_at" id="feed-start-value" value="{{ start.local_value }}">
+      <button type="button" class="sleep-row" data-toggle-picker="start" aria-expanded="false">
+        <span>Start Time</span>
+        <span data-start-label>{{ start_label }}</span>
+        <span class="sleep-row-action" data-row-action="start" hidden>Done</span>
+      </button>
+      <div class="wheel" data-picker="start" hidden>
+        {% include "tracker/sleep_wheel.html" with picked=start %}
+      </div>
+      <p class="sleep-row static-row"><span>Total Time</span><span id="feed-total"><span data-total-minutes>{{ total_minutes }}</span> <span class="unit">M</span> <span data-total-seconds>{{ total_remainder }}</span> <span class="unit">S</span></span></p>
+      <label class="sleep-notes" for="breast-notes">Notes
+        <textarea id="breast-notes" name="notes" maxlength="2000" rows="3">{{ notes }}</textarea>
+      </label>
+    </form>
+    {% if event %}
+      <p class="sheet-links">
+        <a href="{% url 'event-history' event.pk %}">History</a>
+      </p>
+    {% endif %}
+  </div>
+</div>

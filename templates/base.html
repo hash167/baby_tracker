@@ -10,6 +10,7 @@
   <script src="{% static 'js/htmx.min.js' %}" defer></script>
   <script src="{% static 'js/app.js' %}" defer></script>
   <script src="{% static 'js/sleep.js' %}" defer></script>
+  <script src="{% static 'js/feed.js' %}" defer></script>
 </head>
 <body class="app-shell" hx-boost="true">
   <header class="app-header">
@@ -35,6 +36,7 @@
   <main class="app-main">
     {% block content %}{% endblock %}
   </main>
+  <div id="log-toast" class="log-toast" aria-live="polite"></div>
   <nav class="tabbar" aria-label="Primary">
     <a href="{% url 'home' %}"{% if active_tab == 'activity' %} aria-current="page"{% endif %}>
       <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">
@@ -54,6 +56,9 @@
   {% if nav_membership %}
     <dialog id="sleep-dialog" class="sleep-dialog" data-sheet-url="{% url 'sleep-sheet' %}">
       <div id="sleep-sheet-host"></div>
+    </dialog>
+    <dialog id="feed-dialog" class="feed-dialog" data-sheet-url="{% url 'feed-sheet' %}">
+      <div id="feed-sheet-host"></div>
     </dialog>
   {% endif %}
 </body>

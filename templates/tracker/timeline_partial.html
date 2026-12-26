@@ -26,6 +26,9 @@
           {% if event.kind == 'sleep' %}
             <button type="button" data-open-sleep data-sleep-id="{{ event.pk }}">Sleep</button>
           {% endif %}
+          {% if event.kind == 'feed' %}
+            <button type="button" data-open-feed data-event-id="{{ event.pk }}">Breastfeed</button>
+          {% endif %}
         </p>
       </li>
     {% endfor %}

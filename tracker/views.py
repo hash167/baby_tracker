@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import uuid
 from datetime import date, datetime, timedelta
 from urllib.parse import quote, unquote, urlencode
@@ -55,8 +56,18 @@ from tracker.access import (
 from tracker.clock import ensure_aware, reject_if_too_far_future
 from tracker.days import validate_iana_timezone, zone_or_utc
 from tracker.diapers import DIAPER_LABELS, create_diaper, log_save_failure
-from tracker.exceptions import VersionConflict
+from tracker.exceptions import DeletedRecord, VersionConflict
 from tracker.extra_models import Invitation, Membership, Role, TrackedSession
+from tracker.feed_sheets import press_side, save_breast
+from tracker.feeds import (
+    MAX_SIDE_SECONDS,
+    apply_timer,
+    current_side,
+    display_totals,
+    last_side_used,
+    log_timer_failure,
+    open_feed,
+)
 from tracker.models import Event
 from tracker.policy import can_admin, can_create, can_edit_event, can_view
 from tracker.sleeps import (
@@ -1130,4 +1141,328 @@ def sleep_act(request):
         request,
         'tracker/sleep_sheet.html',
         _sleep_sheet_context(request, event=event),
+    )
+
+
+def _clock_number(text, field):
+    try:
+        value = float(text)
+    except ValueError as exc:
+        raise ValidationError({field: 'Enter a number.'}) from exc
+    if not math.isfinite(value):
+        raise ValidationError({field: 'Enter a finite number.'})
+    return value
+
+
+def _posted_side_seconds(request, side):
+    """Minutes plus optional seconds from the breastfeed clock."""
+    minutes_raw = request.POST.get(f'{side}_minutes')
+    seconds_key = f'{side}_seconds'
+    if request.POST.get('clock_edited') != '1':
+        return None
+    if seconds_key not in request.POST:
+        text = (minutes_raw or '').strip()
+        if text == '':
+            return None
+        minutes = _clock_number(text, f'{side}_minutes')
+        if minutes < 0:
+            raise ValidationError(
+                {f'{side}_minutes': 'Enter a time that is not negative.'}
+            )
+        total = minutes * 60
+        if not math.isfinite(total) or total > MAX_SIDE_SECONDS:
+            raise ValidationError(
+                {f'{side}_minutes': 'Side durations cannot exceed 24 hours.'}
+            )
+        return int(round(total))
+    minutes_text = (minutes_raw or '').strip()
+    seconds_text = (request.POST.get(seconds_key) or '').strip()
+    if minutes_text == '' and seconds_text == '':
+        return None
+    minutes = (
+        0.0 if minutes_text == '' else _clock_number(minutes_text, f'{side}_minutes')
+    )
+    seconds = 0.0 if seconds_text == '' else _clock_number(seconds_text, seconds_key)
+    if minutes < 0 or seconds < 0:
+        raise ValidationError({f'{side}_minutes': 'Enter a time that is not negative.'})
+    total = minutes * 60 + seconds
+    if not math.isfinite(total) or total > MAX_SIDE_SECONDS:
+        raise ValidationError(
+            {f'{side}_minutes': 'Side durations cannot exceed 24 hours.'}
+        )
+    return int(round(total))
+
+
+def _feed_error_event(baby, event_id):
+    if not event_id:
+        return None
+    try:
+        parsed_id = uuid.UUID(str(event_id))
+    except ValueError:
+        return None
+    return Event.objects.filter(pk=parsed_id, baby=baby, kind=Event.Kind.FEED).first()
+
+
+def _feed_error_overrides(request):
+    overrides = {'notes': request.POST.get('notes') or ''}
+    if request.POST.get('clock_edited') == '1':
+        overrides['clock_edited'] = '1'
+        for key, target in (
+            ('left_minutes', 'left_minutes'),
+            ('left_seconds', 'left_remainder'),
+            ('right_minutes', 'right_minutes'),
+            ('right_seconds', 'right_remainder'),
+        ):
+            if key in request.POST:
+                overrides[target] = (request.POST.get(key) or '').strip()
+    raw_when = (request.POST.get('occurred_at') or '').strip()
+    if raw_when:
+        overrides['occurred_at'] = raw_when
+    return overrides
+
+
+def _feed_sheet_context(request, *, event=None, error='', overrides=None):
+    baby = _baby(request)
+    now = timezone.now()
+    zone = zone_or_utc(request.household.timezone)
+    local_now = now.astimezone(zone)
+    session = open_feed(baby) if baby is not None else None
+    editing = event if event is not None else session
+    start_at = editing.occurred_at if editing is not None else now
+    left = right = 0
+    running_side = ''
+    if editing is not None and editing.kind == Event.Kind.FEED:
+        shown_left, shown_right = display_totals(editing, now=now)
+        left = int(shown_left or 0)
+        right = int(shown_right or 0)
+        if editing.feed_state == Event.FeedState.ACTIVE:
+            running_side = current_side(editing, now=now)
+    editable = (
+        can_create(request.membership)
+        if editing is None
+        else can_edit_event(request.membership, editing)
+    )
+    show_timer = editing is None or editing.feed_state in (
+        Event.FeedState.ACTIVE,
+        Event.FeedState.PAUSED,
+    )
+    overrides = overrides or {}
+    if overrides.get('occurred_at'):
+        try:
+            parsed = datetime.fromisoformat(overrides['occurred_at'])
+            if 2 <= parsed.year <= 9998:
+                start_at = (
+                    parsed.replace(tzinfo=zone) if parsed.tzinfo is None else parsed
+                )
+        except ValueError:
+            pass
+    return {
+        'event': editing,
+        'error': error,
+        'editable': editable,
+        'show_timer': show_timer,
+        'running_side': running_side,
+        'clock_edited': overrides.get('clock_edited', ''),
+        'left_seconds': left,
+        'right_seconds': right,
+        'left_minutes': overrides.get('left_minutes', left // 60),
+        'right_minutes': overrides.get('right_minutes', right // 60),
+        'left_remainder': overrides.get('left_remainder', left % 60),
+        'right_remainder': overrides.get('right_remainder', right % 60),
+        'total_minutes': (left + right) // 60,
+        'total_remainder': (left + right) % 60,
+        'last_side': last_side_used(baby) if baby is not None else '',
+        'notes': overrides.get('notes', editing.notes if editing is not None else ''),
+        'zone': getattr(zone, 'key', str(zone)),
+        'server_now': now.isoformat(timespec='milliseconds'),
+        'start': _clock_parts(start_at, zone),
+        'start_label': when_label(start_at),
+        'days': _sleep_days(local_now.date(), start_at.astimezone(zone).date()),
+        'hours': [str(hour) for hour in range(1, 13)],
+        'minutes': [f'{minute:02d}' for minute in range(60)],
+        'ampm': ('AM', 'PM'),
+        'act_url': reverse('feed-act'),
+        'left_key': str(uuid.uuid4()),
+        'right_key': str(uuid.uuid4()),
+        'idempotency_key': str(uuid.uuid4()),
+    }
+
+
+@require_GET
+def feed_sheet(request):
+    denied = _require(request)
+    if denied:
+        return denied
+    if not can_view(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    event = None
+    raw = (request.GET.get('event') or '').strip()
+    if raw:
+        event = _event_for(request, raw)
+        if event.kind != Event.Kind.FEED:
+            raise Http404()
+    return render(
+        request,
+        'tracker/feed_breast.html',
+        _feed_sheet_context(request, event=event),
+    )
+
+
+@require_POST
+def feed_act(request):
+    denied = _require(request, next_url=reverse('history'))
+    if denied:
+        return denied
+    if not can_create(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    baby = _baby(request)
+    if baby is None:
+        return HttpResponseForbidden('You cannot do that.')
+    action = (request.POST.get('action') or 'save').strip()
+    event_id = (request.POST.get('event_id') or '').strip() or None
+    record_functional_attributes(event_type='feed', role=request.membership.role)
+    event = None
+    try:
+        version_raw = (request.POST.get('version') or '').strip()
+        expected = int(version_raw) if version_raw else None
+        key = request.POST.get('idempotency_key') or ''
+        if action in {'start', 'pause', 'switch', 'resume', 'finish'}:
+            current = open_feed(baby)
+            if current is not None and not can_edit_event(request.membership, current):
+                return HttpResponseForbidden('You cannot do that.')
+            if action in {'start', 'pause'}:
+                event, _replay = press_side(
+                    actor=request.user,
+                    baby=baby,
+                    side=request.POST.get('side') or '',
+                    idempotency_key=key,
+                    expected_version=expected,
+                    requested_action=action,
+                )
+            else:
+                event, _replay = apply_timer(
+                    actor=request.user,
+                    baby=baby,
+                    action=action,
+                    side=request.POST.get('side') or '',
+                    idempotency_key=key,
+                    expected_version=expected,
+                )
+        elif action == 'save':
+            target_id = event_id
+            current = open_feed(baby)
+            if target_id:
+                current = (
+                    Event.all_objects.filter(pk=target_id, baby=baby).first() or current
+                )
+            if current is not None and not can_edit_event(request.membership, current):
+                return HttpResponseForbidden('You cannot do that.')
+            event, replay = save_breast(
+                actor=request.user,
+                baby=baby,
+                occurred_at=_parse_when(request),
+                left_seconds=_posted_side_seconds(request, 'left'),
+                right_seconds=_posted_side_seconds(request, 'right'),
+                notes=request.POST.get('notes') or '',
+                idempotency_key=key,
+                event_id=event_id,
+                expected_version=expected,
+            )
+        else:
+            raise ValidationError({'action': 'Unknown feed action.'})
+    except VersionConflict:
+        record_functional_attributes(event_type='feed', outcome='conflict')
+        return render(
+            request,
+            'tracker/feed_breast.html',
+            _feed_sheet_context(
+                request,
+                event=_feed_error_event(baby, event_id),
+                error='This entry changed. Reload and try again.',
+                overrides=_feed_error_overrides(request),
+            ),
+            status=409,
+        )
+    except (ValidationError, ValueError) as exc:
+        record_functional_attributes(event_type='feed', outcome='failure')
+        message = (
+            ' '.join(exc.messages) if isinstance(exc, ValidationError) else str(exc)
+        )
+        return render(
+            request,
+            'tracker/feed_breast.html',
+            _feed_sheet_context(
+                request,
+                event=_feed_error_event(baby, event_id),
+                error=message,
+                overrides=_feed_error_overrides(request),
+            ),
+            status=400,
+        )
+    except DeletedRecord:
+        record_functional_attributes(event_type='feed', outcome='conflict')
+        return render(
+            request,
+            'tracker/feed_breast.html',
+            _feed_sheet_context(
+                request,
+                event=None,
+                error='This entry was deleted.',
+                overrides=_feed_error_overrides(request),
+            ),
+            status=409,
+        )
+    except Exception as exc:
+        log_timer_failure(exc)
+        record_functional_attributes(event_type='feed', outcome='save_failed')
+        return render(
+            request,
+            'tracker/feed_breast.html',
+            _feed_sheet_context(
+                request,
+                event=_feed_error_event(baby, event_id),
+                error='Not saved',
+                overrides=_feed_error_overrides(request),
+            ),
+            status=500,
+        )
+    record_functional_attributes(event_type='feed', outcome='success')
+    if action == 'save':
+        if not request.headers.get('HX-Request'):
+            return redirect('history')
+        if event.feed_state == Event.FeedState.ACTIVE:
+            response = render(
+                request,
+                'tracker/feed_breast.html',
+                _feed_sheet_context(request, event=event),
+            )
+            response['HX-Trigger'] = '{"refresh-timeline": true}'
+            return response
+        response = render(
+            request,
+            'tracker/save_result.html',
+            {
+                'saved': True,
+                'replay': replay,
+                'label': 'Breastfeed',
+                'when': when_label(event.occurred_at),
+            },
+        )
+        response['HX-Retarget'] = '#log-toast'
+        response['HX-Reswap'] = 'innerHTML'
+        response['HX-Trigger'] = '{"refresh-timeline": true, "close-feed": true}'
+        return response
+    if not request.headers.get('HX-Request'):
+        return redirect('history')
+    return render(
+        request,
+        'tracker/feed_breast.html',
+        _feed_sheet_context(
+            request,
+            event=(
+                event
+                if event is not None and event.feed_state != Event.FeedState.FINISHED
+                else None
+            ),
+        ),
     )

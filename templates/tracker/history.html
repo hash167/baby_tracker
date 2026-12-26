@@ -13,7 +13,10 @@
   <p>Since last diaper: {{ since_diaper|ago }}</p>
 
   {% if nav_membership %}
-  <p><button type="button" data-open-sleep>Sleep</button></p>
+  <p>
+    <button type="button" data-open-feed>Breastfeed</button>
+    <button type="button" data-open-sleep>Sleep</button>
+  </p>
   <h2>Diaper</h2>
   {% if save_error %}<p class="error" role="alert">{{ save_error }}</p>{% endif %}
   <form method="post" action="{% url 'diaper-create' %}" hx-boost="false">
