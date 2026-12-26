@@ -1666,6 +1666,9 @@ def rollback_batch(batch, *, actor, decisions: dict | None = None):
 
 
 def _revert_update(event, link, actor):
+    if event.deleted_at is not None:
+        event.restore(actor=actor, expected_version=event.version)
+        event.refresh_from_db()
     preimage = link.preimage or {}
     for name in MUTABLE_REVERT:
         source_name = 'attributed_to' if name == 'attributed_to_id' else name
@@ -1678,6 +1681,10 @@ def _revert_update(event, link, actor):
             value = _parse_iso(value)
         setattr(event, name, value)
     event.save(actor=actor, expected_version=event.version)
+    if preimage.get('deleted_at') is not None:
+        event.refresh_from_db()
+        if event.deleted_at is None:
+            event.delete(actor=actor, expected_version=event.version)
 
 
 def backfill_import_fields(*, dry_run: bool = False, batch_id=None, actor=None) -> dict:
@@ -1835,9 +1842,14 @@ def _fill_archive(event, fresh: dict, *, keys=(), volume: bool = False) -> bool:
         'total',
         'left',
         'right',
+        'left_ml',
+        'right_ml',
         'breast_milk',
         'formula',
         'bottle_type',
+        'bottle_type_raw',
+        'formula_name',
+        'mode',
         'duration_seconds',
         'ended_at',
     )

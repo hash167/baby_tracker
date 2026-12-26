@@ -695,3 +695,55 @@ def test_backfill_command_accepts_operator_actor():
     )
     assert latest is not None
     assert latest.actor_id == operator.pk
+
+
+def test_rollback_handles_soft_deleted_updated_event_and_backfill_fills_pump_ml():
+    household, baby, actor = make_household()
+    first = _stage(actor, household, baby)
+    commit_batch(first, actor=actor, skip_errors=True)
+    changed = FIXTURE.read_text().replace('synthetic note', 'updated before delete')
+    follow = _stage(actor, household, baby, text=changed)
+    set_decisions(follow, {'act-diaper-1': 'apply'})
+    commit_batch(follow, actor=actor, skip_errors=True)
+    diaper = Event.objects.get(source_activity_id='act-diaper-1')
+    diaper.delete(actor=actor, expected_version=diaper.version)
+
+    rollback_batch(follow, actor=actor, decisions={str(diaper.pk): 'remove'})
+    diaper = Event.all_objects.get(pk=diaper.pk)
+    assert diaper.deleted_at is None
+    assert diaper.notes == 'synthetic note'
+    follow.refresh_from_db()
+    assert follow.status == ImportBatch.Status.ROLLED_BACK
+
+    pump_batch = stage_text(
+        actor=actor,
+        household=household,
+        baby=baby,
+        text=REAL_HEADERS.read_text(),
+        filename='synthetic_real_headers.csv',
+    )
+    commit_batch(pump_batch, actor=actor, skip_errors=True)
+    pump = Event.objects.get(source_activity_id='act-pump')
+    archive = dict(pump.archive or {})
+    archive.pop('left_ml', None)
+    archive.pop('right_ml', None)
+    archive.pop('mode', None)
+    pump.archive = archive
+    pump.save(actor=actor, expected_version=pump.version)
+    link = pump.import_links.get()
+    link.imported_version = pump.version
+    link.save(update_fields=['imported_version'])
+
+    out = StringIO()
+    call_command(
+        'backfill_import_durations',
+        '--batch',
+        str(pump_batch.pk),
+        '--actor',
+        actor.username,
+        stdout=out,
+    )
+    pump.refresh_from_db()
+    assert pump.archive['left_ml'] == 40
+    assert pump.archive['right_ml'] == 80
+    assert pump.archive['mode'] == 'sides'
