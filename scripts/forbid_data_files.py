@@ -27,6 +27,7 @@ DUMP_SUFFIXES = (
     '.sql.bz2',
     '.sql.xz',
     '.sql.zip',
+    '.sql.enc',
     '.dump',
     '.dump.gz',
     '.dump.bz2',

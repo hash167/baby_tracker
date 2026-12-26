@@ -1,6 +1,7 @@
 # Jobs: lint, pytest, migrations, playwright, dependency-audit, bandit,
-# deploy-check, secrets, and ci-required. ci-required succeeds only when the
-# other eight jobs succeed, so branch protection can require that one check.
+# deploy-check, secrets, manifests, image, and ci-required. ci-required
+# succeeds only when the other ten jobs succeed, so branch protection can
+# require that one check.
 # Branch protection itself is a repository setting and is not configured here.
 # Credentials match docker-compose.yml. They are local/dev values, not production secrets.
 name: CI
@@ -247,6 +248,112 @@ jobs:
       - name: Pre-commit hooks
         run: uvx pre-commit==4.7.0 run --all-files
 
+  manifests:
+    name: manifests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install kubeconform
+        run: |
+          curl -sL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar -xz
+          sudo mv kubeconform /usr/local/bin/kubeconform
+      - name: Fetch Kubernetes JSON schemas
+        run: |
+          retry() {
+            attempt=1
+            while [ "$attempt" -le 5 ]; do
+              if "$@"; then
+                return 0
+              fi
+              echo "attempt $attempt failed; retrying" >&2
+              sleep $((attempt * 2))
+              attempt=$((attempt + 1))
+            done
+            return 1
+          }
+          retry git clone --depth 1 --filter=blob:none --sparse \
+            https://github.com/yannh/kubernetes-json-schema.git /tmp/kubernetes-json-schema
+          git -C /tmp/kubernetes-json-schema sparse-checkout set v1.31.0-standalone-strict
+      - name: Lint Kubernetes manifests
+        run: |
+          find deploy/k8s deploy/overlays -name '*.yaml' \
+            ! -name 'kustomization.yaml' \
+            -print0 | xargs -0 kubeconform -strict -summary -kubernetes-version 1.31.0 \
+            -ignore-missing-schemas \
+            -schema-location '/tmp/kubernetes-json-schema/{{ .NormalizedKubernetesVersion }}-standalone-strict/{{ .ResourceKind }}{{ .KindSuffix }}.json'
+      - name: Install kubectl
+        run: |
+          curl -sL -o kubectl "https://dl.k8s.io/release/v1.31.0/bin/linux/amd64/kubectl"
+          sudo install -m 0755 kubectl /usr/local/bin/kubectl
+          kubectl version --client
+      - name: Render base and nodeport overlay
+        run: |
+          kubectl kustomize deploy/k8s > /tmp/base.yaml
+          kubectl kustomize deploy/overlays/nodeport > /tmp/nodeport.yaml
+          kubeconform -strict -summary -kubernetes-version 1.31.0 -ignore-missing-schemas \
+            -schema-location '/tmp/kubernetes-json-schema/{{ .NormalizedKubernetesVersion }}-standalone-strict/{{ .ResourceKind }}{{ .KindSuffix }}.json' \
+            /tmp/base.yaml /tmp/nodeport.yaml
+          python3 - <<'PY'
+          from pathlib import Path
+          base = Path('/tmp/base.yaml').read_text()
+          overlay = Path('/tmp/nodeport.yaml').read_text()
+          if 'name: baby-tracker-bootstrap' in base:
+              raise SystemExit('bootstrap Job must stay out of the base kustomization')
+          if 'NODE1' not in overlay:
+              raise SystemExit('nodeport overlay did not patch allowed hosts')
+          if 'baby-tracker.baby-tracker.svc.cluster.local' not in overlay:
+              raise SystemExit('nodeport overlay dropped the service DNS name')
+          PY
+
+  image:
+    name: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: baby_tracker
+          POSTGRES_USER: baby_tracker
+          POSTGRES_PASSWORD: baby_tracker
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U baby_tracker -d baby_tracker"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the production image
+        run: docker build -t baby-tracker:ci .
+      - name: Check pg_dump major
+        run: |
+          version="$(docker run --rm --entrypoint pg_dump baby-tracker:ci --version)"
+          echo "$version"
+          printf '%s' "$version" | python3 -c 'import re,sys; text=sys.stdin.read(); match=re.search(r"PostgreSQL\)\s+(\d+)", text); major=int(match.group(1)) if match else 0; sys.exit(0 if major >= 16 else f"pg_dump major {major} cannot dump PostgreSQL 16")'
+      - name: Confirm the entrypoint does not migrate
+        run: |
+          docker run --rm --entrypoint cat baby-tracker:ci /app/docker/entrypoint.sh | tee /tmp/entrypoint.sh
+          if grep -E 'manage\.py migrate|python /app/docker/migrate\.py' /tmp/entrypoint.sh; then
+            echo "container entrypoint must not run migrations" >&2
+            exit 1
+          fi
+      - name: Migrate the way the Kubernetes Job does
+        run: |
+          docker run --rm --network host \
+            -e PYTHONPATH=/tmp/not-the-app \
+            -e DJANGO_SECRET_KEY=ci-not-a-production-secret \
+            -e DJANGO_ALLOWED_HOSTS=localhost \
+            -e POSTGRES_HOST=127.0.0.1 \
+            -e POSTGRES_PORT=5432 \
+            -e POSTGRES_DB=baby_tracker \
+            -e POSTGRES_USER=baby_tracker \
+            -e POSTGRES_PASSWORD=baby_tracker \
+            --entrypoint python \
+            baby-tracker:ci /app/docker/migrate.py
+
   ci-required:
     name: ci-required
     if: always()
@@ -259,6 +366,8 @@ jobs:
       - bandit
       - deploy-check
       - secrets
+      - manifests
+      - image
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

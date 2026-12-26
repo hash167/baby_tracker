@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -67,8 +68,12 @@ def test_accept_prefers_a_newly_posted_invite_over_the_session():
     assert b'first-invite@example.com' not in switched.content
     page = client.get('/invite/accept/')
     assert b'second-invite@example.com' in page.content
-    assert b'shown.value !== hash' in page.content
-    assert b'hashchange' in page.content
+    assert b'invite.js' in page.content
+    script = (
+        Path(__file__).resolve().parents[1] / 'static' / 'js' / 'invite.js'
+    ).read_text()
+    assert 'shown.value !== hash' in script
+    assert 'hashchange' in script
     assert page['Referrer-Policy'] == 'same-origin'
 
 

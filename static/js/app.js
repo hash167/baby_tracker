@@ -47,6 +47,16 @@
     return minutes + 'm';
   }
 
+  function paintBars() {
+    document.querySelectorAll('[data-bar-pct]').forEach(function (node) {
+      var pct = Number(node.getAttribute('data-bar-pct') || 0);
+      if (Number.isNaN(pct)) pct = 0;
+      if (pct < 0) pct = 0;
+      if (pct > 100) pct = 100;
+      node.style.width = pct + '%';
+    });
+  }
+
   function paintLiveTimers() {
     document.querySelectorAll('[data-live-timer]').forEach(function (node) {
       var stamp = node.getAttribute('data-server-now') || '';
@@ -113,8 +123,12 @@
     document.body.addEventListener('htmx:afterSwap', function () {
       syncHistoryPartialUrl();
       paintLiveTimers();
+      paintBars();
     });
-    window.addEventListener('pageshow', paintLiveTimers);
+    window.addEventListener('pageshow', function () {
+      paintLiveTimers();
+      paintBars();
+    });
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'visible') paintLiveTimers();
     });
@@ -122,6 +136,7 @@
       if (document.visibilityState === 'visible') paintLiveTimers();
     }, 1000);
     paintLiveTimers();
+    paintBars();
   });
 
   if ('serviceWorker' in navigator) {

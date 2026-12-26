@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from django.test import Client
 
@@ -23,14 +25,19 @@ def test_signed_in_invite_logout_returns_to_accept():
     assert page.status_code == 200
     assert b'name="next"' in page.content
     assert b'value="/invite/accept/"' in page.content
-    assert b'pending_invite_token' in page.content
+    assert b'invite.js' in page.content
     signed_out = client.post('/logout/', {'next': '/invite/accept/'})
     assert signed_out.status_code == 302
     assert signed_out['Location'] == '/invite/accept/'
     again = client.get('/invite/accept/')
     assert again.status_code == 200
     assert b'id="invite-token"' in again.content
-    assert b'sessionStorage' in again.content
+    assert b'invite.js' in again.content
+    script = (
+        Path(__file__).resolve().parents[1] / 'static' / 'js' / 'invite.js'
+    ).read_text()
+    assert 'pending_invite_token' in script
+    assert 'sessionStorage' in script
 
 
 def test_logout_rejects_an_external_next_url():

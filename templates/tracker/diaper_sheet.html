@@ -44,7 +44,7 @@
           <label class="color-swatch">
             <input type="radio" name="color" value="{{ code }}" {% if color == code %}checked{% endif %} {% if not editable %}disabled{% endif %}>
             <span>
-              <span class="swatch-dot" style="background: {{ swatch }}" aria-hidden="true"></span>
+              <span class="swatch-dot swatch-{{ code }}" aria-hidden="true"></span>
               {{ label }}
             </span>
           </label>

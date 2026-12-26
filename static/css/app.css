@@ -391,6 +391,12 @@ button.quiet {
 .texture-chip span, .color-swatch span { display: inline-flex; align-items: center; gap: 0.35rem; min-height: 44px; padding: 0.35rem 0.7rem; border: 2px solid #efe9dc; border-radius: 999px; }
 .texture-chip input:checked + span, .color-swatch input:checked + span { background: #efe9dc; color: #2a2418; }
 .swatch-dot { width: 18px; height: 18px; border-radius: 999px; border: 1px solid #2a2418; }
+.swatch-black { background: #1c1c1c; }
+.swatch-green { background: #3d7a3a; }
+.swatch-yellow { background: #e0b000; }
+.swatch-brown { background: #6a3412; }
+.swatch-red { background: #a32020; }
+.swatch-gray { background: #8a8f98; }
 .switch-row { display: flex; align-items: center; gap: 0.6rem; min-height: 44px; font-weight: 700; }
 .switch-row input { display: inline-block; width: 1.4rem; height: 1.4rem; max-width: none; margin: 0; }
 

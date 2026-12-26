@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 from datetime import timedelta
 from io import StringIO
+from pathlib import Path
 
 import pytest
 from django.core.exceptions import ValidationError
@@ -173,7 +174,12 @@ def test_invite_token_is_not_a_url_path():
     assert missing.status_code == 404
     page = guest.get('/invite/accept/')
     assert b'invite-token' in page.content
-    assert b'location.hash' in page.content
+    assert b'invite.js' in page.content
+    script = (
+        Path(__file__).resolve().parents[1] / 'static' / 'js' / 'invite.js'
+    ).read_text()
+    assert 'location.hash' in script
+    assert 'replaceState' not in script
     assert b'replaceState' not in page.content
     opened = guest.post('/invite/accept/', {'token': token})
     assert b'fragment@example.com' in opened.content

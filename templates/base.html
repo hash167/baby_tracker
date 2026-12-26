@@ -5,6 +5,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="csrf-token" content="{{ csrf_token }}">
+  <meta name="htmx-config" content='{"includeIndicatorStyles": false, "allowEval": false}'>
   <meta name="theme-color" content="#1f2433">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
@@ -19,6 +20,7 @@
   <script src="{% static 'js/feed.js' %}" defer></script>
   <script src="{% static 'js/pump.js' %}" defer></script>
   <script src="{% static 'js/diaper.js' %}" defer></script>
+  {% block extra_js %}{% endblock %}
 </head>
 <body class="app-shell" hx-boost="true">
   {% if nav_membership %}

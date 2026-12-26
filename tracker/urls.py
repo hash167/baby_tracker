@@ -26,6 +26,7 @@ urlpatterns = [
     path('events/<uuid:event_id>/restore/', views.event_restore, name='event-restore'),
     path('events/<uuid:event_id>/history/', views.event_history, name='event-history'),
     path('healthz', views.healthz, name='healthz'),
+    path('readyz', views.readyz, name='readyz'),
     path('login/', views.login_view, name='login'),
     path('logout/', views.logout_view, name='logout'),
     path('signup/', views.signup_closed, name='signup'),

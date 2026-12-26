@@ -296,7 +296,15 @@ def history(request, day=None):
 
 
 def healthz(request):
-    return HttpResponse('ok', content_type='text/plain')
+    from tracker.health import healthz as healthz_view
+
+    return healthz_view(request)
+
+
+def readyz(request):
+    from tracker.health import readyz as readyz_view
+
+    return readyz_view(request)
 
 
 @require_http_methods(['GET', 'POST'])
