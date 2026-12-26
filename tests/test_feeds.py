@@ -165,7 +165,7 @@ def test_press_side_and_save_breast_keep_one_open_feed():
 
 def test_breastfeed_sheet_routes_audit_actor_and_cross_household(client):
     _household, baby, parent = _parent(client)
-    sheet = client.get('/feeds/sheet/')
+    sheet = client.get('/feeds/sheet/?kind=breast')
     assert sheet.status_code == 200
     body = sheet.content.decode()
     assert 'Start Left' in body and 'Start Right' in body
@@ -440,7 +440,7 @@ def test_feed_atomicity_concurrency_running_edit_error_echo_and_bounds(client):
         assert f'name="event_id" value="{edited.pk}"' in res.content.decode()
 
     # Each form in the breastfeed sheet has its own idempotency key.
-    sheet_html = client.get('/feeds/sheet/').content.decode()
+    sheet_html = client.get('/feeds/sheet/?kind=breast').content.decode()
     keys = re.findall(r'name="idempotency_key" value="([^"]+)"', sheet_html)
     assert len(keys) == 3 and len(set(keys)) == 3
 
