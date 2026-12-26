@@ -219,3 +219,12 @@ def test_trends_skip_unreadable_volumes():
     assert sum(row['bottle_ml'] for row in report['rows']) == 0
     assert sum(row['pumps'] for row in report['rows']) == 1
     assert sum(row['pump_ml'] for row in report['rows']) == 30
+    _save(
+        actor,
+        baby,
+        when + timedelta(minutes=10),
+        kind=Event.Kind.SLEEP,
+        archive={'ended_at': 12345},
+    )
+    report = build_trends(baby, 7)
+    assert sum(row['sleep_hours'] for row in report['rows']) == 0

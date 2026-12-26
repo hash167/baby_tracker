@@ -249,7 +249,7 @@ def _sleep_hours(event) -> float:
         return 0.0
     try:
         end = datetime.fromisoformat(ended)
-    except ValueError:
+    except TypeError, ValueError:
         return 0.0
     if end.tzinfo is None or end.utcoffset() is None:
         return 0.0
