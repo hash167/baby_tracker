@@ -108,13 +108,6 @@ def save_breast(
         and session.feed_state == Event.FeedState.ACTIVE
         and (not event_id or str(session.pk) == str(event_id))
     ):
-        if expected_version is None:
-            raise VersionConflict(
-                model_label=Event._meta.label,
-                pk=session.pk,
-                expected_version=-1,
-                current_version=session.version,
-            )
         if typed:
             raise ValidationError('Pause the timer before editing side durations.')
         return _keep_running_breast(
@@ -341,11 +334,13 @@ def _keep_running_breast(
             session.refresh_from_db()
             if session.deleted_at is not None:
                 raise DeletedRecord(model_label=Event._meta.label, pk=session.pk)
-            if session.version != expected_version:
+            if expected_version is None or session.version != expected_version:
                 raise VersionConflict(
                     model_label=Event._meta.label,
                     pk=session.pk,
-                    expected_version=expected_version,
+                    expected_version=expected_version
+                    if expected_version is not None
+                    else -1,
                     current_version=session.version,
                 )
             if session.feed_state != Event.FeedState.ACTIVE:

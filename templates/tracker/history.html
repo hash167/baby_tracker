@@ -10,7 +10,6 @@
          data-partial-url="{% url 'timeline-partial' %}?day={{ day|date:'Y-m-d' }}">
   <h1>History</h1>
   {% if baby %}<p class="muted">{{ baby.name }}</p>{% endif %}
-  <p>Since last diaper: {{ since_diaper|ago }}</p>
 
   {% if nav_membership %}
   <p>
@@ -45,7 +44,6 @@
     <h2>{{ day|date:"l, N j, Y" }}</h2>
     <a href="{% url 'timeline-day' next_day|date:'Y-m-d' %}">Next day</a>
   </div>
-  <p>Diapers this day: Wet {{ diaper_counts.wet }}, Dirty {{ diaper_counts.dirty }}, Wet + dirty {{ diaper_counts.both }}, Dry {{ diaper_counts.dry }}.</p>
   <div id="timeline">{% include "tracker/timeline_partial.html" %}</div>
 </section>
 {% endblock %}

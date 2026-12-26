@@ -19,5 +19,13 @@
 
   document.addEventListener('DOMContentLoaded', function () {
     document.body.addEventListener('refresh-timeline', refreshTimeline);
+    document.body.addEventListener('click', function (event) {
+      var ask = event.target.closest && event.target.closest('[data-ask-delete]');
+      if (!ask) return;
+      var box = ask.parentElement;
+      var form = box && box.querySelector('[data-delete-form]');
+      if (form) form.hidden = false;
+      ask.hidden = true;
+    });
   });
 })();

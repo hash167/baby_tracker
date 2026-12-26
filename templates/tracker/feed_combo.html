@@ -49,4 +49,11 @@
       <textarea id="combo-notes" name="notes" maxlength="2000" rows="2">{{ notes }}</textarea>
     </label>
   </form>
+  {% if event %}
+    <div class="sheet-links">
+      {% if editable %}
+        {% include "tracker/delete_entry.html" %}
+      {% endif %}
+    </div>
+  {% endif %}
 </div>
