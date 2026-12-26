@@ -142,3 +142,6 @@ INVITE_TTL_HOURS = int(os.environ.get('INVITE_TTL_HOURS', '72'))
 EVENT_FUTURE_TOLERANCE_SECONDS = int(
     os.environ.get('EVENT_FUTURE_TOLERANCE_SECONDS', '120')
 )
+IMPORT_RETENTION_DAYS = int(os.environ.get('IMPORT_RETENTION_DAYS', '14'))
+IMPORT_MAX_BYTES = int(os.environ.get('IMPORT_MAX_BYTES', '5000000'))
+IMPORT_MAX_ROWS = int(os.environ.get('IMPORT_MAX_ROWS', '20000'))
