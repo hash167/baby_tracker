@@ -214,13 +214,17 @@ def _unescape_csv_cell(value: str) -> str:
 
 
 def _parse_raw(number: int, raw: dict) -> ParsedRow:
-    cleaned = {
+    stripped = {
         (key or '').lstrip('\ufeff').strip(): (
-            '' if value is None else _unescape_csv_cell(str(value).strip())
+            '' if value is None else str(value).strip()
         )
         for key, value in raw.items()
         if key is not None
     }
+    if stripped.get('_familyKey', '').startswith('bt-family-'):
+        cleaned = {key: _unescape_csv_cell(value) for key, value in stripped.items()}
+    else:
+        cleaned = stripped
     row = ParsedRow(row_number=number, raw=cleaned)
     record_type = cleaned.get('Type', '')
     row.record_type = record_type
