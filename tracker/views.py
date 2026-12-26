@@ -74,6 +74,7 @@ from tracker.diapers import (
     update_diaper,
 )
 from tracker.exceptions import DeletedRecord, RecordNotDeleted, VersionConflict
+from tracker.exporting import csv_for_household, export_filename, json_for_household
 from tracker.extra_models import (
     ImportBatch,
     ImportRow,
@@ -116,6 +117,7 @@ from tracker.policy import (
     can_create,
     can_delete_event,
     can_edit_event,
+    can_export,
     can_import,
     can_restore_event,
     can_view,
@@ -2422,6 +2424,61 @@ def pump_act(request):
         request,
         'tracker/pump_sheet.html',
         _pump_sheet_context(request, event=event),
+    )
+
+
+def _export_or_deny(request):
+    denied = _require(request)
+    if denied:
+        return denied
+    if not can_export(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    return None
+
+
+def _export_response(body: str, content_type: str, filename: str):
+    response = HttpResponse(body, content_type=content_type)
+    response['Content-Disposition'] = f'attachment; filename="{filename}"'
+    response['Cache-Control'] = 'no-store'
+    response['X-Content-Type-Options'] = 'nosniff'
+    return response
+
+
+@require_GET
+def export_csv(request):
+    denied = _export_or_deny(request)
+    if denied:
+        return denied
+    household = request.household
+    body = csv_for_household(household)
+    record_functional_attributes(
+        event_type='export',
+        outcome='success',
+        role=request.membership.role,
+    )
+    return _export_response(
+        body,
+        'text/csv; charset=utf-8',
+        export_filename(household, 'csv'),
+    )
+
+
+@require_GET
+def export_json(request):
+    denied = _export_or_deny(request)
+    if denied:
+        return denied
+    household = request.household
+    body = json_for_household(household)
+    record_functional_attributes(
+        event_type='export',
+        outcome='success',
+        role=request.membership.role,
+    )
+    return _export_response(
+        body,
+        'application/json',
+        export_filename(household, 'json'),
     )
 
 

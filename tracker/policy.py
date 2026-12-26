@@ -63,6 +63,10 @@ def can_import(membership) -> bool:
     return _role(membership) in (Role.ADMIN, Role.PARENT)
 
 
+def can_export(membership) -> bool:
+    return can_view(membership)
+
+
 def can_admin(membership) -> bool:
     return _role(membership) == Role.ADMIN
 

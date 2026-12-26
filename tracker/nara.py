@@ -194,14 +194,37 @@ def parse_csv(stream) -> list[ParsedRow]:
     return rows
 
 
+_FORMULA_MARKERS = frozenset('=+-@\t\r\n')
+
+
+def _unescape_csv_cell(value: str) -> str:
+    """Drop one leading apostrophe that export adds before a formula-like cell."""
+    if len(value) < 2 or value[0] != "'":
+        return value
+    rest = value[1:]
+    body = rest.lstrip("'")
+    if not body:
+        return value
+    stripped = body.lstrip(' \t\r\n')
+    if body[0] in _FORMULA_MARKERS or (
+        bool(stripped) and stripped[0] in _FORMULA_MARKERS
+    ):
+        return rest
+    return value
+
+
 def _parse_raw(number: int, raw: dict) -> ParsedRow:
-    cleaned = {
+    stripped = {
         (key or '').lstrip('\ufeff').strip(): (
             '' if value is None else str(value).strip()
         )
         for key, value in raw.items()
         if key is not None
     }
+    if stripped.get('_familyKey', '').startswith('bt-family-'):
+        cleaned = {key: _unescape_csv_cell(value) for key, value in stripped.items()}
+    else:
+        cleaned = stripped
     row = ParsedRow(row_number=number, raw=cleaned)
     record_type = cleaned.get('Type', '')
     row.record_type = record_type
