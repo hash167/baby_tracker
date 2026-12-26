@@ -363,6 +363,39 @@ def sheet(baby, key: str, *, now=None) -> dict:
     }
 
 
+def _overlapping_earlier(baby, *, start) -> tuple[list, list, list]:
+    earlier_sleeps = [
+        event
+        for event in _events_for(baby)
+        .filter(kind=Event.Kind.SLEEP, occurred_at__lt=start)
+        .order_by('-occurred_at', '-recorded_at')[:20]
+        if event.sleep_active
+        or (
+            (ended_at := _parse_instant((event.archive or {}).get('ended_at')))
+            is not None
+            and ended_at >= start
+        )
+    ]
+    earlier_feeds = [
+        event
+        for event in _events_for(baby)
+        .filter(kind=Event.Kind.FEED, occurred_at__lt=start)
+        .prefetch_related('segments')
+        .order_by('-occurred_at', '-recorded_at')[:20]
+        if event.feed_state in (Event.FeedState.ACTIVE, Event.FeedState.PAUSED)
+        or (event.feed_ended_at is not None and event.feed_ended_at >= start)
+    ]
+    earlier_pumps = [
+        event
+        for event in _events_for(baby)
+        .filter(kind=Event.Kind.PUMP, occurred_at__lt=start)
+        .order_by('-occurred_at', '-recorded_at')[:20]
+        if event.feed_state in (Event.FeedState.ACTIVE, Event.FeedState.PAUSED)
+        or (event.feed_ended_at is not None and event.feed_ended_at >= start)
+    ]
+    return earlier_sleeps, earlier_feeds, earlier_pumps
+
+
 def _sheet_events(baby, key: str, *, now):
     if key == 'today':
         zone = zone_or_utc(baby.household.timezone).key
@@ -372,12 +405,22 @@ def _sheet_events(baby, key: str, *, now):
     else:
         start, end = range_bounds(baby.household, key, now=now)
         window = dict(occurred_at__gte=start, occurred_at__lte=end)
-    return (
+    events = list(
         _events_for(baby)
         .filter(**window)
         .prefetch_related('segments')
         .order_by('-occurred_at')
     )
+    seen = {event.pk for event in events}
+    earlier_sleeps, earlier_feeds, earlier_pumps = _overlapping_earlier(
+        baby, start=start
+    )
+    for event in (*earlier_sleeps, *earlier_feeds, *earlier_pumps):
+        if event.pk not in seen:
+            seen.add(event.pk)
+            events.append(event)
+    events.sort(key=lambda item: item.occurred_at, reverse=True)
+    return events
 
 
 def _split(rows: list[dict]) -> dict:
@@ -543,7 +586,7 @@ def _feed_row(event, zone: str, now) -> dict:
         label = {
             'breast_milk': 'Breast Milk',
             'formula': 'Formula',
-            'mixed': 'Breast Milk',
+            'mixed': 'Mixed',
         }.get(bottle_type, 'Bottle')
         return {
             'pk': event.pk,
@@ -662,6 +705,9 @@ def _seconds(value) -> int:
     return max(int(value), 0)
 
 
+_NUMBER_ERRORS = (TypeError, ValueError)
+
+
 def _event_ml(event) -> float:
     archive = event.archive if isinstance(event.archive, dict) else {}
     stored = archive.get('volume_ml')
@@ -669,7 +715,7 @@ def _event_ml(event) -> float:
         return 0.0
     try:
         return max(float(stored), 0.0)
-    except TypeError, ValueError:
+    except _NUMBER_ERRORS:
         return 0.0
 
 
@@ -679,7 +725,7 @@ def _sleep_hours(event, *, now=None) -> float:
     if raw not in (None, ''):
         try:
             return max(float(raw), 0) / 3600
-        except TypeError, ValueError:
+        except _NUMBER_ERRORS:
             return 0.0
     if event.sleep_active:
         now = now or timezone.now()

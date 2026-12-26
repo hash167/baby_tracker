@@ -260,3 +260,34 @@ def test_activity_and_summary_hide_the_other_household(client):
 def test_summary_and_partial_require_login(client):
     assert client.get('/activity/partial/').status_code == 302
     assert client.get('/activity/summary/').status_code == 302
+
+
+def test_summary_includes_overnight_overlap_and_mixed_bottle_is_labeled_mixed():
+    _household, baby, actor = make_household(timezone='UTC')
+    now = datetime(2026, 6, 15, 9, 0, tzinfo=UTC)
+    save_sleep(
+        actor=actor,
+        baby=baby,
+        occurred_at=datetime(2026, 6, 14, 22, 0, tzinfo=UTC),
+        ended_at=datetime(2026, 6, 15, 6, 0, tzinfo=UTC),
+        notes='',
+        idempotency_key='overnight-summary-sleep',
+        now=now,
+    )
+    create_bottle(
+        actor=actor,
+        baby=baby,
+        bottle_type='mixed',
+        volume='120',
+        unit='ml',
+        occurred_at=datetime(2026, 6, 15, 8, 0, tzinfo=UTC),
+        notes='',
+        idempotency_key='mixed-bottle-label',
+        now=now,
+    )
+    today = sheet(baby, 'today', now=now)
+    assert today['sleep']['count'] == 1
+    assert today['sleep']['hours'] == '8.0 h'
+    board = activity_board(baby, now=now)
+    labels = [row['label'] for row in board['feeds']['all']]
+    assert 'Mixed' in labels
