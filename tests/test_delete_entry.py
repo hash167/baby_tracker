@@ -58,6 +58,10 @@ def test_delete_confirms_in_the_edit_sheet_and_undo_restores(client):
     delete_row = event.history().filter(action=AuditEntry.Action.DELETE).get()
     assert delete_row.actor_id == parent.pk
     assert delete_row.seq is not None
+    day = baby.household.local_date(event.occurred_at).isoformat()
+    after_delete = client.get(f'/timeline/partial/?day={day}').content.decode()
+    assert 'Since last diaper: —' in after_delete
+    assert 'Diapers this day: Wet 0,' in after_delete
     restored = client.post(
         f'/events/{event.pk}/restore/',
         {},
@@ -67,6 +71,9 @@ def test_delete_confirms_in_the_edit_sheet_and_undo_restores(client):
     event.refresh_from_db()
     assert event.deleted_at is None
     assert Event.objects.filter(pk=event.pk).exists()
+    after_restore = client.get(f'/timeline/partial/?day={day}').content.decode()
+    assert 'Since last diaper: —' not in after_restore
+    assert 'Diapers this day: Wet 1,' in after_restore
     restore_row = event.history().filter(action=AuditEntry.Action.RESTORE).get()
     assert restore_row.actor_id == parent.pk
     assert restore_row.seq is not None

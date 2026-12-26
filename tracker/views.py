@@ -782,19 +782,27 @@ def _etag_matches(header: str | None, etag: str) -> bool:
     return False
 
 
-def _timeline_context(request, day):
+def _timeline_partial_context(request, day):
     baby = _baby(request)
     events = list(events_on_day(baby, day)) if baby is not None else []
     last_diaper = latest_diaper(baby) if baby else None
     return {
-        'active_tab': 'history',
         'baby': baby,
         'day': day,
-        'previous_day': day - timedelta(days=1),
-        'next_day': day + timedelta(days=1),
         'events': events,
         'diaper_counts': diaper_counts(events),
         'since_diaper': time_since(last_diaper.occurred_at) if last_diaper else None,
+    }
+
+
+def _timeline_context(request, day):
+    context = _timeline_partial_context(request, day)
+    baby = context['baby']
+    return {
+        **context,
+        'active_tab': 'history',
+        'previous_day': day - timedelta(days=1),
+        'next_day': day + timedelta(days=1),
         'marker': change_marker(baby) if baby else '0',
         'idempotency_key': str(uuid.uuid4()),
     }
@@ -838,7 +846,9 @@ def timeline_partial(request):
         return HttpResponseForbidden('You cannot do that.')
     day = _day_from(request, request.GET.get('day'))
     return render(
-        request, 'tracker/timeline_partial.html', _timeline_context(request, day)
+        request,
+        'tracker/timeline_partial.html',
+        _timeline_partial_context(request, day),
     )
 
 
@@ -2061,7 +2071,7 @@ def feed_act(request):
                 'tracker/feed_breast.html',
                 _feed_sheet_context(request, event=event),
             )
-            response['HX-Trigger'] = '{"refresh-timeline": true}'
+            response['HX-Trigger'] = json.dumps({'refresh-timeline': True})
             return response
         return _saved_toast(
             request,
