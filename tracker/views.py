@@ -1197,11 +1197,10 @@ def _feed_error_event(baby, event_id):
     if not event_id:
         return None
     try:
-        return Event.objects.filter(
-            pk=event_id, baby=baby, kind=Event.Kind.FEED
-        ).first()
-    except ValidationError, ValueError:
+        parsed_id = uuid.UUID(str(event_id))
+    except ValueError:
         return None
+    return Event.objects.filter(pk=parsed_id, baby=baby, kind=Event.Kind.FEED).first()
 
 
 def _feed_error_overrides(request):
