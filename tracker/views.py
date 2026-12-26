@@ -1634,7 +1634,7 @@ def feed_act(request):
     if action == 'save':
         if not request.headers.get('HX-Request'):
             return redirect('history')
-        if event.feed_state == Event.FeedState.ACTIVE:
+        if kind == 'breast' and event.feed_state == Event.FeedState.ACTIVE:
             response = render(
                 request,
                 'tracker/feed_breast.html',
