@@ -287,6 +287,13 @@
     var target = event.detail && event.detail.target;
     if (!target || target.id !== 'feed-sheet-host') return;
     bindTick();
+    var config = event.detail.requestConfig || {};
+    var verb = String(config.verb || '').toLowerCase();
+    var xhr = event.detail.xhr;
+    var ok = !xhr || (xhr.status >= 200 && xhr.status < 400);
+    if (verb && verb !== 'get' && ok) {
+      document.body.dispatchEvent(new CustomEvent('refresh-timeline'));
+    }
     if (pendingOpen) {
       pendingOpen = false;
       var openDialog = hostDialog();
