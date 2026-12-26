@@ -23,9 +23,9 @@
         <p class="side-name">Left</p>
         <p class="side-count">
           <span class="side-clock" data-clock="left">
-            <input class="clock-part" name="left_minutes" form="breast-save" inputmode="numeric" autocomplete="off" aria-label="Left minutes" data-minutes="left" value="{{ left_minutes }}">
+            <input class="clock-part" name="left_minutes" form="breast-save" inputmode="numeric" autocomplete="off" aria-label="Left minutes" data-minutes="left" value="{{ left_minutes }}"{% if running_side %} readonly{% endif %}>
             <span class="unit">M</span>
-            <input class="clock-part clock-seconds" name="left_seconds" form="breast-save" inputmode="numeric" autocomplete="off" aria-label="Left seconds" data-seconds="left" value="{{ left_remainder }}">
+            <input class="clock-part clock-seconds" name="left_seconds" form="breast-save" inputmode="numeric" autocomplete="off" aria-label="Left seconds" data-seconds="left" value="{{ left_remainder }}"{% if running_side %} readonly{% endif %}>
             <span class="unit">S</span>
           </span>
         </p>
@@ -58,9 +58,9 @@
         <p class="side-name">Right</p>
         <p class="side-count">
           <span class="side-clock" data-clock="right">
-            <input class="clock-part" name="right_minutes" form="breast-save" inputmode="numeric" autocomplete="off" aria-label="Right minutes" data-minutes="right" value="{{ right_minutes }}">
+            <input class="clock-part" name="right_minutes" form="breast-save" inputmode="numeric" autocomplete="off" aria-label="Right minutes" data-minutes="right" value="{{ right_minutes }}"{% if running_side %} readonly{% endif %}>
             <span class="unit">M</span>
-            <input class="clock-part clock-seconds" name="right_seconds" form="breast-save" inputmode="numeric" autocomplete="off" aria-label="Right seconds" data-seconds="right" value="{{ right_remainder }}">
+            <input class="clock-part clock-seconds" name="right_seconds" form="breast-save" inputmode="numeric" autocomplete="off" aria-label="Right seconds" data-seconds="right" value="{{ right_remainder }}"{% if running_side %} readonly{% endif %}>
             <span class="unit">S</span>
           </span>
         </p>

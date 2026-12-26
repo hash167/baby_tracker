@@ -329,38 +329,44 @@ def _keep_running_breast(
     """Store start time and notes. Leave the open side running."""
     key = require_key(idempotency_key)
     notes = _short_notes(notes)
-    with transaction.atomic():
-        _lock_baby(baby)
+    try:
+        with transaction.atomic():
+            _lock_baby(baby)
+            prior = _replay(actor, 'feed', key, baby)
+            if prior is not None:
+                return prior, True
+            session.refresh_from_db()
+            if session.deleted_at is not None:
+                raise DeletedRecord(model_label=Event._meta.label, pk=session.pk)
+            if session.version != expected_version:
+                raise VersionConflict(
+                    model_label=Event._meta.label,
+                    pk=session.pk,
+                    expected_version=expected_version,
+                    current_version=session.version,
+                )
+            if session.feed_state != Event.FeedState.ACTIVE:
+                raise ValidationError('The feed is not running.')
+            session.notes = notes
+            start_changed = occurred_at.replace(
+                second=0, microsecond=0
+            ) != session.occurred_at.replace(second=0, microsecond=0)
+            if start_changed:
+                earliest = session.segments.order_by('started_at').first()
+                if earliest is not None and occurred_at > earliest.started_at:
+                    raise ValidationError(
+                        {'occurred_at': 'Start time cannot be after the first segment.'}
+                    )
+                session.occurred_at = occurred_at
+            session.save(actor=actor, expected_version=session.version)
+            _remember(actor, 'feed', key, 'save', session)
+            session.refresh_from_db()
+            return session, False
+    except IntegrityError:
         prior = _replay(actor, 'feed', key, baby)
         if prior is not None:
             return prior, True
-        session.refresh_from_db()
-        if session.deleted_at is not None:
-            raise DeletedRecord(model_label=Event._meta.label, pk=session.pk)
-        if session.version != expected_version:
-            raise VersionConflict(
-                model_label=Event._meta.label,
-                pk=session.pk,
-                expected_version=expected_version,
-                current_version=session.version,
-            )
-        if session.feed_state != Event.FeedState.ACTIVE:
-            raise ValidationError('The feed is not running.')
-        session.notes = notes
-        start_changed = occurred_at.replace(
-            second=0, microsecond=0
-        ) != session.occurred_at.replace(second=0, microsecond=0)
-        if start_changed:
-            earliest = session.segments.order_by('started_at').first()
-            if earliest is not None and occurred_at > earliest.started_at:
-                raise ValidationError(
-                    {'occurred_at': 'Start time cannot be after the first segment.'}
-                )
-            session.occurred_at = occurred_at
-        session.save(actor=actor, expected_version=session.version)
-        _remember(actor, 'feed', key, 'save', session)
-        session.refresh_from_db()
-        return session, False
+        raise
 
 
 def _feed(baby, event_id):

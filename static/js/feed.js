@@ -104,6 +104,10 @@
   function tickBreast() {
     var node = document.getElementById('feed-breast');
     if (!node) return;
+    if (node.getAttribute('data-clock-edited') === '1') {
+      paintTotal(node, readSide(node, 'left'), readSide(node, 'right'));
+      return;
+    }
     var side = node.getAttribute('data-running-side') || '';
     var extra = runningExtra(node);
     var leftLive = Number(node.getAttribute('data-left') || 0) + (side === 'left' ? extra : 0);
@@ -209,10 +213,13 @@
     writeStart(node);
     if (form.id !== 'breast-save') return;
     var sheet = document.getElementById('feed-breast');
-    if (!sheet || sheet.getAttribute('data-clock-edited') === '1') return;
-    sheet.querySelectorAll('.clock-part').forEach(function (input) {
-      input.disabled = true;
-    });
+    if (!sheet) return;
+    var runningSide = sheet.getAttribute('data-running-side') || '';
+    if (runningSide || sheet.getAttribute('data-clock-edited') !== '1') {
+      sheet.querySelectorAll('.clock-part').forEach(function (input) {
+        input.disabled = true;
+      });
+    }
   }, true);
 
   document.addEventListener('focusin', function (event) {
@@ -226,6 +233,7 @@
     if (!field || !field.classList || !field.classList.contains('clock-part')) return;
     var node = document.getElementById('feed-breast');
     if (!node || !node.contains(field)) return;
+    if (node.getAttribute('data-running-side')) return;
     node.setAttribute('data-clock-edited', '1');
     var flag = node.querySelector('[data-clock-edited]');
     if (flag) flag.value = '1';
