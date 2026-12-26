@@ -189,11 +189,13 @@ def _update_existing_breast(
             event = _feed(baby, event_id)
             if event.deleted_at is not None:
                 raise DeletedRecord(model_label=Event._meta.label, pk=event.pk)
-            if expected_version is not None and event.version != expected_version:
+            if expected_version is None or event.version != expected_version:
                 raise VersionConflict(
                     model_label=Event._meta.label,
                     pk=event.pk,
-                    expected_version=expected_version,
+                    expected_version=expected_version
+                    if expected_version is not None
+                    else -1,
                     current_version=event.version,
                 )
             start_changed = occurred_at.replace(
@@ -333,8 +335,8 @@ def _keep_running_breast(
         if prior is not None:
             return prior, True
         session.refresh_from_db()
-        if session.feed_state != Event.FeedState.ACTIVE:
-            raise ValidationError('The feed is not running.')
+        if session.deleted_at is not None:
+            raise DeletedRecord(model_label=Event._meta.label, pk=session.pk)
         if session.version != expected_version:
             raise VersionConflict(
                 model_label=Event._meta.label,
@@ -342,6 +344,8 @@ def _keep_running_breast(
                 expected_version=expected_version,
                 current_version=session.version,
             )
+        if session.feed_state != Event.FeedState.ACTIVE:
+            raise ValidationError('The feed is not running.')
         session.notes = notes
         start_changed = occurred_at.replace(
             second=0, microsecond=0

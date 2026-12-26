@@ -710,3 +710,87 @@ def test_breast_review_round_fixes(client):
     )
     assert res.status_code == 409
     assert 'deleted' in res.content.decode().lower()
+
+    # Editing an existing breastfeed without a version fails with 409.
+    existing = Event(
+        baby=baby,
+        kind=Event.Kind.FEED,
+        feed_state=Event.FeedState.FINISHED,
+        feed_source=Event.FeedSource.MANUAL,
+        occurred_at=start - timedelta(hours=2),
+        feed_ended_at=start - timedelta(hours=2) + timedelta(minutes=5),
+        left_seconds=300,
+        right_seconds=0,
+        notes='before',
+    )
+    existing.save(actor=parent)
+    with pytest.raises(VersionConflict):
+        save_breast(
+            actor=parent,
+            baby=baby,
+            occurred_at=existing.occurred_at,
+            left_seconds=None,
+            right_seconds=None,
+            notes='overwrite without version',
+            idempotency_key='r-edit-missing-ver',
+            event_id=existing.pk,
+            expected_version=None,
+            now=dj_timezone.now(),
+        )
+    res = client.post(
+        '/feeds/',
+        {
+            'action': 'save',
+            'event_id': str(existing.pk),
+            'occurred_at': existing.occurred_at.strftime('%Y-%m-%dT%H:%M'),
+            'notes': 'overwrite without version',
+            'idempotency_key': 'r-edit-missing-ver-http',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert res.status_code == 409
+    existing.refresh_from_db()
+    assert existing.notes == 'before'
+
+    # Concurrent pause/delete while keeping a running feed raises conflict/deleted before state error.
+    from tracker.exceptions import DeletedRecord
+    from tracker.feed_sheets import _keep_running_breast
+
+    live, _r = press_side(
+        actor=parent,
+        baby=baby,
+        side='left',
+        idempotency_key='r-keep-live-start',
+        expected_version=None,
+        now=dj_timezone.now(),
+    )
+    stale_ver = live.version
+    paused, _r = press_side(
+        actor=parent,
+        baby=baby,
+        side='left',
+        idempotency_key='r-keep-live-pause',
+        expected_version=live.version,
+        now=dj_timezone.now(),
+    )
+    with pytest.raises(VersionConflict):
+        _keep_running_breast(
+            actor=parent,
+            baby=baby,
+            session=live,
+            occurred_at=live.occurred_at,
+            notes='after concurrent pause',
+            idempotency_key='r-keep-stale',
+            expected_version=stale_ver,
+        )
+    paused.delete(actor=parent, expected_version=paused.version)
+    with pytest.raises(DeletedRecord):
+        _keep_running_breast(
+            actor=parent,
+            baby=baby,
+            session=live,
+            occurred_at=live.occurred_at,
+            notes='after concurrent delete',
+            idempotency_key='r-keep-deleted',
+            expected_version=stale_ver,
+        )
