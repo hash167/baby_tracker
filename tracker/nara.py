@@ -172,12 +172,16 @@ def parse_csv(stream) -> list[ParsedRow]:
             broken = ParsedRow(row_number=number)
             broken.fail('malformed')
             rows.append(broken)
+            if len(rows) > settings.IMPORT_MAX_ROWS:
+                raise ValidationError('This CSV has too many rows to import.') from None
             continue
         number += 1
         if raw and None in raw:
             broken = ParsedRow(row_number=number)
             broken.fail('malformed')
             rows.append(broken)
+            if len(rows) > settings.IMPORT_MAX_ROWS:
+                raise ValidationError('This CSV has too many rows to import.')
             continue
         rows.append(_parse_raw(number, raw or {}))
         if len(rows) > settings.IMPORT_MAX_ROWS:
@@ -754,6 +758,9 @@ def fingerprint(mapped: dict) -> str:
         'note': mapped.get('note') or '',
         'archive': mapped.get('archive') or {},
         'photo_names': mapped.get('photo_names') or [],
+        'caregiver_name': mapped.get('caregiver_name') or '',
+        'editor_name': mapped.get('editor_name') or '',
+        'manual_entry': bool(mapped.get('manual_entry')),
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(',', ':'), default=str)
     return hashlib.sha256(encoded.encode()).hexdigest()
@@ -1548,13 +1555,13 @@ def backfill_import_fields(*, dry_run: bool = False, batch_id=None, actor=None) 
     rows = ImportRow.objects.filter(
         batch__status=ImportBatch.Status.COMMITTED,
         event__isnull=False,
-    ).select_related('event', 'batch__created_by')
+    ).select_related('batch__created_by')
     if batch_id:
         rows = rows.filter(batch_id=batch_id)
     for row in rows.order_by('row_number'):
         counts['examined'] += 1
-        event = row.event
-        if event.deleted_at is not None:
+        event = Event.all_objects.filter(pk=row.event_id).first()
+        if event is None or event.deleted_at is not None:
             counts['unchanged'] += 1
             continue
         link = event.import_links.order_by('-imported_version').first()
@@ -1569,20 +1576,24 @@ def backfill_import_fields(*, dry_run: bool = False, batch_id=None, actor=None) 
         counts['updated'] += 1
         if dry_run:
             continue
-        event.save(
-            actor=actor or row.batch.created_by,
-            expected_version=event.version,
-        )
-        if link is not None:
-            link.imported_version = event.version
-            link.save(update_fields=['imported_version'])
+        with transaction.atomic():
+            event.save(
+                actor=actor or row.batch.created_by,
+                expected_version=event.version,
+            )
+            if link is not None:
+                link.imported_version = event.version
+                link.save(update_fields=['imported_version'])
     return counts
 
 
 def _fill_missing(event, mapped: dict) -> bool:
     kind = mapped.get('kind')
     if kind == Event.Kind.FEED:
-        if event.feed_source != Event.FeedSource.IMPORT:
+        if not event.source_system or event.feed_source not in (
+            Event.FeedSource.IMPORT,
+            Event.FeedSource.MANUAL,
+        ):
             return False
         changed = False
         changed |= _set_if_null(event, 'left_seconds', mapped.get('left_seconds'))
@@ -1611,6 +1622,8 @@ def _fill_missing(event, mapped: dict) -> bool:
         )
         if not event.diaper_type and mapped.get('diaper_type'):
             event.diaper_type = mapped['diaper_type']
+            if event.kind == Event.Kind.UNKNOWN:
+                event.kind = Event.Kind.DIAPER
             changed = True
         return changed
     return False
