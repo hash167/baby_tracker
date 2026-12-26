@@ -29,10 +29,14 @@ DIAPER_COLORS = (
 )
 
 
+_PARSE_ERRORS = (TypeError, ValueError)
+_NUMBER_ERRORS = (TypeError, ValueError, OverflowError)
+
+
 def trend_length(value) -> int:
     try:
         days = int(value)
-    except TypeError, ValueError:
+    except _PARSE_ERRORS:
         return 7
     if days not in TREND_LENGTHS:
         return 7
@@ -180,7 +184,7 @@ def _minutes(seconds) -> float:
 def _safe_volume_ml(archive) -> float:
     try:
         amount = volume_ml(archive)
-    except TypeError, ValueError, OverflowError:
+    except _NUMBER_ERRORS:
         return 0.0
     if not math.isfinite(amount):
         return 0.0
@@ -198,7 +202,7 @@ def volume_ml(archive) -> float:
     if stored is not None and stored != '':
         try:
             value = float(stored)
-        except TypeError, ValueError, OverflowError:
+        except _NUMBER_ERRORS:
             value = None
         if value is not None and math.isfinite(value):
             return max(value, 0.0)
@@ -220,13 +224,13 @@ def _measurement_ml(item) -> float | None:
     if item.get('ml') not in (None, ''):
         try:
             stored = float(item['ml'])
-        except TypeError, ValueError, OverflowError:
+        except _NUMBER_ERRORS:
             stored = None
         if stored is not None and math.isfinite(stored):
             return max(stored, 0)
     try:
         amount = float(item['amount'])
-    except TypeError, ValueError:
+    except _PARSE_ERRORS:
         return None
     unit = (item.get('unit') or '').strip().lower()
     if unit == 'ml':
@@ -242,14 +246,14 @@ def _sleep_hours(event) -> float:
     if raw not in (None, ''):
         try:
             return max(float(raw), 0) / 3600
-        except TypeError, ValueError:
+        except _PARSE_ERRORS:
             return 0.0
     ended = archive.get('ended_at')
     if not ended or event.occurred_at is None:
         return 0.0
     try:
         end = datetime.fromisoformat(ended)
-    except TypeError, ValueError:
+    except _PARSE_ERRORS:
         return 0.0
     if end.tzinfo is None or end.utcoffset() is None:
         return 0.0

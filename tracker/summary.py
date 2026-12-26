@@ -331,10 +331,13 @@ def range_summary(events) -> dict:
     }
 
 
+_NUMBER_ERRORS = (TypeError, ValueError, OverflowError)
+
+
 def _collect_ml(bucket: list, event) -> None:
     try:
         amount = volume_ml(event.archive or {})
-    except TypeError, ValueError, OverflowError:
+    except _NUMBER_ERRORS:
         return
     if amount and math.isfinite(amount):
         bucket.append(amount)
