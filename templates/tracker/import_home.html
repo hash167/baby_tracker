@@ -22,8 +22,8 @@
   {% if page_count > 1 %}
     <p class="muted">Showing page {{ page }} of {{ page_count }} · {{ batch_count }} batches.</p>
     <p>
-      {% if page > 1 %}<a href="?page={{ page|add:'-1' }}{% if status_filter %}&status={{ status_filter }}{% endif %}">Previous batches</a>{% endif %}
-      {% if page < page_count %}<a href="?page={{ page|add:'1' }}{% if status_filter %}&status={{ status_filter }}{% endif %}">Next batches</a>{% endif %}
+      {% if page > 1 %}<a href="{% url 'import-home' %}?page={{ page|add:'-1' }}{% if status_filter %}&status={{ status_filter }}{% endif %}">Previous batches</a>{% endif %}
+      {% if page < page_count %}<a href="{% url 'import-home' %}?page={{ page|add:'1' }}{% if status_filter %}&status={{ status_filter }}{% endif %}">Next batches</a>{% endif %}
     </p>
   {% endif %}
   <ul class="events">

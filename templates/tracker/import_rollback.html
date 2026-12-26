@@ -7,7 +7,7 @@
   <h1>Roll back</h1>
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
   {% if can_rollback %}
-  <form method="post" hx-boost="false">
+  <form method="post" action="{% url 'import-rollback' batch.pk %}{% if page > 1 %}?page={{ page }}{% endif %}" hx-boost="false">
     {% csrf_token %}
     {% if edited_rows %}
       <p>These records were edited after import. Choose what to do. ({{ remaining_count }} remaining of {{ edited_count }}.)</p>

@@ -15,7 +15,7 @@
   {% endif %}
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
   {% if batch.status == 'staged' %}
-  <form method="post" hx-boost="false">
+  <form method="post" action="{% url 'import-preview' batch.pk %}{% if page > 1 %}?page={{ page }}{% endif %}" hx-boost="false">
     {% csrf_token %}
   {% endif %}
     {% if name_rows %}
@@ -47,8 +47,8 @@
           {% if page > 1 %}<button type="submit" name="next_page" value="{{ page|add:'-1' }}" class="quiet">Save and previous rows</button>{% endif %}
           {% if page < page_count %}<button type="submit" name="next_page" value="{{ page|add:'1' }}" class="quiet">Save and next rows</button>{% endif %}
         {% else %}
-          {% if page > 1 %}<a href="?page={{ page|add:'-1' }}">Previous rows</a>{% endif %}
-          {% if page < page_count %}<a href="?page={{ page|add:'1' }}">Next rows</a>{% endif %}
+          {% if page > 1 %}<a href="{% url 'import-preview' batch.pk %}?page={{ page|add:'-1' }}">Previous rows</a>{% endif %}
+          {% if page < page_count %}<a href="{% url 'import-preview' batch.pk %}?page={{ page|add:'1' }}">Next rows</a>{% endif %}
         {% endif %}
       </p>
     {% endif %}

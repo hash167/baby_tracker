@@ -368,20 +368,24 @@ def test_commit_saves_posted_choices_before_importing(client):
         filename='changed.csv',
     )
     row = batch.rows.get(source_activity_id='act-diaper-1')
+    sleep_row = batch.rows.get(source_activity_id='act-sleep-1')
     assert row.disposition == 'changed'
     committed = client.post(
         f'/import/{batch.pk}/commit/',
         {
             f'decision-{row.pk}': 'apply',
-            'map-Caregiver One': str(parent.pk),
+            f'decision-{sleep_row.pk}': 'apply',
+            'map-Caregiver Two': str(parent.pk),
         },
     )
     assert committed.status_code == 302
     batch.refresh_from_db()
     assert batch.status == ImportBatch.Status.COMMITTED
-    assert batch.name_map.get('Caregiver One') == str(parent.pk)
+    assert batch.name_map.get('Caregiver Two') == str(parent.pk)
     diaper = Event.objects.get(source_activity_id='act-diaper-1')
     assert diaper.notes == 'synthetic note changed'
+    sleep = Event.objects.get(source_activity_id='act-sleep-1')
+    assert sleep.attributed_to_id == parent.pk
 
 
 def test_preview_page_change_saves_choices_and_bounds_form_to_current_page(client):
@@ -503,3 +507,38 @@ def test_import_home_paginates_and_filters_committed_batches(client):
     only_committed = client.get('/import/?status=committed')
     assert only_committed.status_code == 200
     assert [b.pk for b in only_committed.context['batches']] == [committed.pk]
+
+    bad_upload = client.post('/import/upload/', {})
+    assert bad_upload.status_code == 400
+    assert b'href="/import/?page=2"' in bad_upload.content
+
+
+def test_commit_blocks_pending_changed_rows_and_non_staged_batches_with_preview_action(
+    client,
+):
+    household, baby, parent = _parent_client(
+        client, username='synth_import_commit_guard'
+    )
+    first = stage_text(
+        actor=parent,
+        household=household,
+        baby=baby,
+        text=FIXTURE.read_text(),
+    )
+    commit_batch(first, actor=parent, skip_errors=True)
+    repeat_commit = client.post(f'/import/{first.pk}/commit/')
+    assert repeat_commit.status_code == 400
+    assert b'This batch is not staged.' in repeat_commit.content
+
+    changed = FIXTURE.read_text().replace('synthetic note', 'needs explicit choice')
+    batch = stage_text(
+        actor=parent,
+        household=household,
+        baby=baby,
+        text=changed,
+    )
+    blocked = client.post(f'/import/{batch.pk}/commit/')
+    assert blocked.status_code == 400
+    body = blocked.content.decode()
+    assert 'Choose Keep existing or Apply update' in body
+    assert f'action="/import/{batch.pk}/"' in body

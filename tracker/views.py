@@ -76,6 +76,7 @@ from tracker.diapers import (
 from tracker.exceptions import DeletedRecord, RecordNotDeleted, VersionConflict
 from tracker.extra_models import (
     ImportBatch,
+    ImportRow,
     Invitation,
     Membership,
     Role,
@@ -2760,9 +2761,47 @@ def import_commit(request, batch_id):
     batch = _import_batch(request, batch_id)
     if batch is None:
         raise Http404()
-    if batch.status == ImportBatch.Status.STAGED:
-        _apply_preview_choices(request, batch)
-        batch.refresh_from_db()
+    if batch.status != ImportBatch.Status.STAGED:
+        record_functional_attributes(
+            event_type='import',
+            outcome='failure',
+            role=request.membership.role,
+        )
+        return render(
+            request,
+            'tracker/import_preview.html',
+            _import_preview_context(
+                request,
+                batch,
+                error='This batch is not staged.',
+            ),
+            status=400,
+        )
+    _apply_preview_choices(request, batch)
+    batch.refresh_from_db()
+    pending_changed = batch.rows.filter(
+        disposition__in={'changed', 'reimport'},
+        decision='pending',
+    ).exclude(classification=ImportRow.Classification.ERROR)
+    if pending_changed.exists():
+        record_functional_attributes(
+            event_type='import',
+            outcome='failure',
+            role=request.membership.role,
+        )
+        return render(
+            request,
+            'tracker/import_preview.html',
+            _import_preview_context(
+                request,
+                batch,
+                error=(
+                    'Choose Keep existing or Apply update for every changed '
+                    'record before committing.'
+                ),
+            ),
+            status=400,
+        )
     skip = request.POST.get('skip_errors') == '1'
     try:
         commit_batch(batch, actor=request.user, skip_errors=skip)
