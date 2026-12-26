@@ -32,7 +32,15 @@ def readyz(_request):
 
 def _ping(timeout_ms: int) -> bool:
     global _SCHEMA_READY
+    connect_seconds = max(1, (timeout_ms + 999) // 1000)
     connection = connections['default']
+    options = connection.settings_dict.setdefault('OPTIONS', {})
+    had_timeout = 'connect_timeout' in options
+    previous_timeout = options.get('connect_timeout')
+    if connection.vendor == 'postgresql' and (
+        not had_timeout or int(previous_timeout) > connect_seconds
+    ):
+        options['connect_timeout'] = connect_seconds
     try:
         with connection.cursor() as cursor:
             cursor.execute('SET statement_timeout = %s', [timeout_ms])
@@ -48,6 +56,11 @@ def _ping(timeout_ms: int) -> bool:
                     _SCHEMA_READY = True
         return True
     finally:
+        if connection.vendor == 'postgresql':
+            if had_timeout:
+                options['connect_timeout'] = previous_timeout
+            else:
+                options.pop('connect_timeout', None)
         connection.close()
 
 

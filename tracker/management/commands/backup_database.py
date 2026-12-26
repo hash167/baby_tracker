@@ -78,17 +78,15 @@ class Command(BaseCommand):
                 dump_proc = subprocess.Popen(  # nosec B603
                     [pg_dump, '--format=custom', '--no-owner'],
                     stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
                     env=env,
                 )
-                if dump_proc.stdout is None or dump_proc.stderr is None:
+                if dump_proc.stdout is None:
                     raise RuntimeError('pg_dump pipe failed')
                 try:
                     encrypt_stream(dump_proc.stdout, handle, key)
                 finally:
                     dump_proc.stdout.close()
-                    dump_proc.stderr.read()
-                    dump_proc.stderr.close()
                 dump_rc = dump_proc.wait()
             if dump_rc != 0:
                 tmp.unlink(missing_ok=True)

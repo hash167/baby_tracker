@@ -92,10 +92,10 @@ def encrypt_stream(source_stream, dest_stream, key: str) -> None:
         ],
         stdin=source_stream,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
         env={**os.environ, 'BACKUP_ENCRYPTION_KEY': key},
     )
-    if proc.stdout is None or proc.stderr is None:
+    if proc.stdout is None:
         proc.kill()
         proc.wait()
         raise RuntimeError('openssl pipe failed')
@@ -107,8 +107,6 @@ def encrypt_stream(source_stream, dest_stream, key: str) -> None:
             mac.update(chunk)
             dest_stream.write(chunk)
         proc.stdout.close()
-        proc.stderr.read()
-        proc.stderr.close()
         returncode = proc.wait()
     except Exception:
         proc.kill()
