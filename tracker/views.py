@@ -1090,7 +1090,11 @@ def trends(request):
         return denied
     if not can_view(request.membership):
         return HttpResponseForbidden('You cannot do that.')
-    return render(request, 'tracker/trends.html', _trends_context(request))
+    return render(
+        request,
+        'tracker/trends.html',
+        {**_trends_context(request), 'active_tab': 'trends'},
+    )
 
 
 @require_safe
@@ -2819,6 +2823,7 @@ def _import_preview_context(request, batch, *, error=''):
         'page': page,
         'page_count': page_count,
         'row_count': row_count,
+        'active_tab': 'account',
     }
 
 
@@ -3188,6 +3193,7 @@ def _rollback_context(request, batch, edited, *, error='', can_rollback=True):
         'page_count': page_count,
         'can_rollback': can_rollback,
         'error': error,
+        'active_tab': 'account',
     }
 
 
