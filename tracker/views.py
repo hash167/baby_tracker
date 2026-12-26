@@ -1126,7 +1126,7 @@ def event_delete(request, event_id):
         return HttpResponseForbidden('You cannot do that.')
     try:
         expected = int(version_raw)
-    except TypeError, ValueError:
+    except ValueError:
         return render(
             request,
             'tracker/save_result.html',
@@ -1135,7 +1135,7 @@ def event_delete(request, event_id):
         )
     try:
         with transaction.atomic():
-            _soft_delete_event(
+            event = _soft_delete_event(
                 event,
                 actor=request.user,
                 expected_version=expected,
@@ -1281,7 +1281,7 @@ def _event_for(request, event_id, *, allow_deleted=False):
     manager = Event.all_objects if allow_deleted else Event.objects
     try:
         event = manager.filter(pk=event_id, household=request.household).first()
-    except ValidationError, ValueError:
+    except _LOOKUP_ERRORS:
         raise Http404() from None
     if event is None:
         raise Http404()
