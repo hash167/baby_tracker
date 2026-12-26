@@ -25,8 +25,11 @@ from django.db.utils import IntegrityError
 from django.utils import timezone as dj_timezone
 
 from tracker.audit import diff_snapshots, snapshot
+from tracker.exceptions import DeletedRecord, VersionConflict
 from tracker.extra_models import ImportBatch, ImportLink, ImportRow, Membership
 from tracker.models import AuditEntry, Event
+
+_BACKFILL_ERRORS = (ValidationError, IntegrityError, DeletedRecord)
 
 # Rows per INSERT/UPDATE. A few hundred imported events stay one or two statements.
 BULK_BATCH = 500
@@ -174,7 +177,7 @@ def parse_csv(stream) -> list[ParsedRow]:
             rows.append(broken)
             if len(rows) > settings.IMPORT_MAX_ROWS:
                 raise ValidationError('This CSV has too many rows to import.') from None
-            continue
+            break
         number += 1
         if raw and None in raw:
             broken = ParsedRow(row_number=number)
@@ -889,13 +892,26 @@ def _fill_rows(batch, text: str) -> None:
                     existing[activity_id] = event
     staged_rows = []
     for row in parsed:
-        if row.activity_id:
+        is_profile = row.mapped.get('kind') == 'profile'
+        found = existing.get(row.activity_id) if row.activity_id else None
+        if (
+            found is not None
+            and found.baby_id != batch.baby_id
+            and not is_profile
+            and row.classification != ImportRow.Classification.ERROR
+        ):
+            row.fail('different_baby')
+        if (
+            row.activity_id
+            and not is_profile
+            and row.classification != ImportRow.Classification.ERROR
+        ):
             if row.activity_id in seen:
                 row.warn('duplicate_in_file')
                 row.mapped['duplicate_of_row'] = seen[row.activity_id]
             else:
                 seen[row.activity_id] = row.row_number
-        if row.mapped.get('kind') == 'profile':
+        if is_profile:
             profile = {
                 'profile_name': row.mapped.get('profile_name', ''),
                 'birth_date': row.mapped.get('birth_date', ''),
@@ -950,6 +966,8 @@ def _disposition(batch, row: ParsedRow, *, existing=None) -> str:
     if found is None:
         return 'new'
     existing = found
+    if existing.baby_id != batch.baby_id:
+        return 'blocked'
     if existing.deleted_at is not None:
         return 'reimport'
     if existing.import_fingerprint and existing.import_fingerprint == row.mapped.get(
@@ -994,21 +1012,33 @@ def set_decisions(batch, decisions: dict[str, str]) -> None:
     One UPDATE per decision value. A row id wins over an activity id for the
     same row. Rows that were not in `decisions` are left alone.
     """
-    by_pk = {choice: [] for choice in DECISIONS}
-    by_activity = {choice: [] for choice in DECISIONS}
-    blocked_pks = []
+    parsed_keys: list[tuple[str, uuid.UUID | None, str]] = []
+    candidate_pks: list[uuid.UUID] = []
     for key, choice in decisions.items():
         text = str(key)
         try:
             parsed = uuid.UUID(text)
         except ValueError:
-            if choice in DECISIONS:
-                by_activity[choice].append(text)
-            continue
-        if choice in DECISIONS:
-            by_pk[choice].append(parsed)
+            parsed = None
         else:
-            blocked_pks.append(parsed)
+            candidate_pks.append(parsed)
+        parsed_keys.append((text, parsed, choice))
+    existing_pks = (
+        set(batch.rows.filter(pk__in=candidate_pks).values_list('pk', flat=True))
+        if candidate_pks
+        else set()
+    )
+    by_pk = {choice: [] for choice in DECISIONS}
+    by_activity = {choice: [] for choice in DECISIONS}
+    blocked_pks = []
+    for text, parsed, choice in parsed_keys:
+        if parsed is not None and parsed in existing_pks:
+            if choice in DECISIONS:
+                by_pk[choice].append(parsed)
+            else:
+                blocked_pks.append(parsed)
+        elif choice in DECISIONS:
+            by_activity[choice].append(text)
     for choice, activity_ids in by_activity.items():
         if not activity_ids:
             continue
@@ -1113,6 +1143,11 @@ def _commit_rows(
     for row in rows:
         current = existing.get(row.source_activity_id)
         if current is not None and current.baby_id != batch.baby_id:
+            if row.classification != ImportRow.Classification.ERROR:
+                exc = ValidationError('This record already belongs to another baby.')
+                if not skip_errors:
+                    raise exc
+                _record_skipped_row(row, exc, skipped, skipped_rows)
             continue
         live = _live_disposition(row, current)
         if not _row_is_committed(row, disposition=live):
@@ -1569,6 +1604,7 @@ def backfill_import_fields(*, dry_run: bool = False, batch_id=None, actor=None) 
         'updated': 0,
         'skipped_edited': 0,
         'unchanged': 0,
+        'failed': 0,
     }
     rows = ImportRow.objects.filter(
         batch__status=ImportBatch.Status.COMMITTED,
@@ -1598,17 +1634,36 @@ def backfill_import_fields(*, dry_run: bool = False, batch_id=None, actor=None) 
         if not _fill_missing(event, parsed.mapped):
             counts['unchanged'] += 1
             continue
-        counts['updated'] += 1
         if dry_run:
+            counts['updated'] += 1
             continue
-        with transaction.atomic():
-            event.save(
-                actor=actor or row.batch.created_by,
-                expected_version=event.version,
+        try:
+            with transaction.atomic():
+                event.save(
+                    actor=actor or row.batch.created_by,
+                    expected_version=event.version,
+                )
+                if link is not None:
+                    link.imported_version = event.version
+                    link.save(update_fields=['imported_version'])
+        except VersionConflict:
+            counts['skipped_edited'] += 1
+            logger.warning(
+                'import backfill conflict batch=%s event=%s',
+                row.batch_id,
+                event.pk,
             )
-            if link is not None:
-                link.imported_version = event.version
-                link.save(update_fields=['imported_version'])
+            continue
+        except _BACKFILL_ERRORS as exc:
+            counts['failed'] += 1
+            logger.warning(
+                'import backfill failed batch=%s event=%s error=%s',
+                row.batch_id,
+                event.pk,
+                type(exc).__name__,
+            )
+            continue
+        counts['updated'] += 1
     return counts
 
 

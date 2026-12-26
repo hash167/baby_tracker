@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import timedelta
 from io import StringIO
 from pathlib import Path
@@ -11,8 +12,8 @@ from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.utils import timezone
 
-from tests.helpers import make_household
-from tracker.extra_models import ImportBatch, ImportLink, ImportRow
+from tests.helpers import add_member, make_household
+from tracker.extra_models import ImportBatch, ImportLink, ImportRow, Role
 from tracker.models import AuditEntry, BabyProfile, Event
 from tracker.nara import (
     RollbackNeedsDecision,
@@ -20,6 +21,7 @@ from tracker.nara import (
     parse_csv,
     purge_expired,
     rollback_batch,
+    set_decisions,
     set_name_map,
     stage_text,
 )
@@ -510,3 +512,118 @@ def test_name_map_rejects_users_outside_the_household():
     set_name_map(batch, {'Caregiver One': actor.pk}, actor=actor)
     batch.refresh_from_db()
     assert batch.name_map['Caregiver One'] == str(actor.pk)
+
+
+def test_set_decisions_handles_uuid_activity_keys():
+    household, baby, actor = make_household()
+    activity_uuid = str(uuid.uuid4())
+    csv_v1 = (
+        'Type,Start Date/time,Time Zone,_activityKey,Diaper Status,Note\n'
+        f'Diaper,2026-06-15 16:00:00,UTC,{activity_uuid},Wet,first note\n'
+    )
+    csv_v2 = (
+        'Type,Start Date/time,Time Zone,_activityKey,Diaper Status,Note\n'
+        f'Diaper,2026-06-15 16:00:00,UTC,{activity_uuid},Wet,second note\n'
+    )
+    first = _stage(actor, household, baby, text=csv_v1)
+    commit_batch(first, actor=actor)
+    follow = _stage(actor, household, baby, text=csv_v2)
+    row = follow.rows.get(source_activity_id=activity_uuid)
+    assert row.disposition == 'changed'
+    set_decisions(follow, {activity_uuid: 'apply'})
+    row.refresh_from_db()
+    assert row.decision == 'apply'
+    commit_batch(follow, actor=actor)
+    diaper = Event.objects.get(source_activity_id=activity_uuid)
+    assert diaper.notes == 'second note'
+
+
+def test_parse_csv_stops_after_csv_error_and_error_row_does_not_block_later_valid_key():
+    broken_mid = (
+        'Type,Start Date/time,Time Zone,_activityKey,Diaper Status\n'
+        'Diaper,2026-06-15 16:00:00,UTC,act-before,Wet\n'
+        'Diaper,"bad"quote,UTC,act-bad,Wet\n'
+        'Diaper,2026-06-15 16:05:00,UTC,act-after,Dirty\n'
+    )
+    parsed = parse_csv(broken_mid.splitlines())
+    ids = [row.activity_id for row in parsed]
+    assert 'act-before' in ids
+    assert 'act-after' not in ids
+    assert parsed[-1].classification == ImportRow.Classification.ERROR
+
+    household, baby, actor = make_household()
+    dup_after_error = (
+        'Type,Start Date/time,Time Zone,_activityKey,Diaper Status\n'
+        'Diaper,not-a-date,UTC,act-retry,Wet\n'
+        'Diaper,2026-06-15 16:10:00,UTC,act-retry,Wet\n'
+    )
+    batch = _stage(actor, household, baby, text=dup_after_error)
+    rows = list(batch.rows.order_by('row_number'))
+    assert rows[0].classification == ImportRow.Classification.ERROR
+    assert rows[0].disposition == 'blocked'
+    assert rows[1].disposition == 'new'
+    assert not any(item.get('code') == 'duplicate_in_file' for item in rows[1].warnings)
+    commit_batch(batch, actor=actor, skip_errors=True)
+    assert Event.objects.filter(baby=baby, source_activity_id='act-retry').count() == 1
+
+
+def test_cross_baby_mismatch_is_flagged_during_staging_and_blocked_without_skip():
+    household, baby, actor = make_household()
+    sibling = BabyProfile(household=household, name='Other Baby')
+    sibling.save(actor=actor)
+    csv_text = (
+        'Type,Start Date/time,Time Zone,_activityKey,Diaper Status\n'
+        'Diaper,2026-06-15 16:00:00,UTC,act-cross-baby,Wet\n'
+    )
+    first = _stage(actor, household, baby, text=csv_text)
+    commit_batch(first, actor=actor)
+    staged_for_sibling = _stage(actor, household, sibling, text=csv_text)
+    row = staged_for_sibling.rows.get(source_activity_id='act-cross-baby')
+    assert row.classification == ImportRow.Classification.ERROR
+    assert row.disposition == 'blocked'
+    assert any(item.get('code') == 'different_baby' for item in row.warnings)
+    with pytest.raises(ValidationError):
+        commit_batch(staged_for_sibling, actor=actor, skip_errors=False)
+
+
+def test_backfill_command_accepts_operator_actor():
+    household, baby, actor = make_household()
+    operator, _membership = add_member(
+        household, Role.ADMIN, actor=actor, username='synth_backfill_op'
+    )
+    batch = stage_text(
+        actor=actor,
+        household=household,
+        baby=baby,
+        text=REAL_HEADERS.read_text(),
+        filename='synthetic_real_headers.csv',
+    )
+    commit_batch(batch, actor=actor, skip_errors=True)
+    feed = Event.objects.get(source_activity_id='act-nontimer')
+    feed.feed_source = Event.FeedSource.IMPORT
+    feed.left_seconds = None
+    feed.right_seconds = None
+    feed.start_side = ''
+    feed.end_side = ''
+    feed.save(actor=actor, expected_version=feed.version)
+    link = feed.import_links.get()
+    link.imported_version = feed.version
+    link.save(update_fields=['imported_version'])
+
+    out = StringIO()
+    call_command(
+        'backfill_import_durations',
+        '--batch',
+        str(batch.pk),
+        '--actor',
+        operator.username,
+        stdout=out,
+    )
+    assert 'failed=0' in out.getvalue()
+    feed.refresh_from_db()
+    assert feed.left_seconds == 600
+    latest = (
+        feed.history().filter(action=AuditEntry.Action.UPDATE).order_by('-seq').first()
+    )
+    assert latest is not None
+    assert latest.actor_id == operator.pk
