@@ -473,10 +473,25 @@ def test_csv_keeps_dash_activity_keys_and_round_trips_formula_notes():
         source_activity_id='-NxSynthKey1',
     )
     imported.save(actor=actor)
+    quoted_formula = Event(
+        baby=baby,
+        kind=Event.Kind.DIAPER,
+        diaper_type='dry',
+        occurred_at=_when(10),
+        recorded_at=_when(10),
+        notes="'=hello",
+        source_system='nara',
+        source_activity_id='act-quoted-formula',
+    )
+    quoted_formula.save(actor=actor)
     text = csv_for_household(household)
     rows = _rows(text)
-    row = next(item for item in rows if item['_activityKey'] == '-NxSynthKey1')
+    row = next(item for item in rows if item['_activityKey'] == "'-NxSynthKey1")
     assert row['Note'] == "'- spat up"
+    quoted_row = next(
+        item for item in rows if item['_activityKey'] == 'act-quoted-formula'
+    )
+    assert quoted_row['Note'] == "''=hello"
     before = Event.objects.filter(household=household).count()
     batch = stage_text(
         actor=actor,
@@ -487,9 +502,11 @@ def test_csv_keeps_dash_activity_keys_and_round_trips_formula_notes():
     )
     commit_batch(batch, actor=actor)
     imported.refresh_from_db()
+    quoted_formula.refresh_from_db()
     assert Event.objects.filter(household=household).count() == before
     assert imported.notes == '- spat up'
     assert imported.source_activity_id == '-NxSynthKey1'
+    assert quoted_formula.notes == "'=hello"
 
 
 def test_csv_round_trip_does_not_duplicate_events():

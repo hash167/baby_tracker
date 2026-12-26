@@ -198,12 +198,17 @@ _FORMULA_MARKERS = frozenset('=+-@\t\r\n')
 
 
 def _unescape_csv_cell(value: str) -> str:
-    """Drop the apostrophe export adds before a spreadsheet formula cell."""
+    """Drop one leading apostrophe that export adds before a formula-like cell."""
     if len(value) < 2 or value[0] != "'":
         return value
     rest = value[1:]
-    stripped = rest.lstrip(' \t\r\n')
-    if rest[:1] in _FORMULA_MARKERS or (stripped and stripped[0] in _FORMULA_MARKERS):
+    body = rest.lstrip("'")
+    if not body:
+        return value
+    stripped = body.lstrip(' \t\r\n')
+    if body[0] in _FORMULA_MARKERS or (
+        bool(stripped) and stripped[0] in _FORMULA_MARKERS
+    ):
         return rest
     return value
 

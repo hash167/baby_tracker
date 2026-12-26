@@ -131,6 +131,20 @@ BOTTLE_LABEL = {
 
 # Excel and similar tools treat a leading =, +, -, @, tab, or CR as a formula.
 _FORMULA_MARKERS = frozenset('=+-@\t\r\n')
+_PARSE_DATE_ERRORS = (TypeError, ValueError)
+_NUMBER_ERRORS = (TypeError, ValueError, OverflowError)
+
+
+def _needs_formula_escape(text: str) -> bool:
+    if not text:
+        return False
+    body = text.lstrip("'")
+    if not body:
+        return False
+    stripped = body.lstrip(' \t\r\n')
+    return body[0] in _FORMULA_MARKERS or (
+        bool(stripped) and stripped[0] in _FORMULA_MARKERS
+    )
 
 
 def csv_safe(value) -> str:
@@ -138,10 +152,7 @@ def csv_safe(value) -> str:
     if value is None:
         return ''
     text = str(value)
-    if not text:
-        return ''
-    stripped = text.lstrip(' \t\r\n')
-    if text[0] in _FORMULA_MARKERS or (stripped and stripped[0] in _FORMULA_MARKERS):
+    if _needs_formula_escape(text):
         return f"'{text}"
     return text
 
@@ -211,7 +222,7 @@ def json_for_household(household) -> str:
 
 _KEY_COLUMNS = frozenset({'_familyKey', '_profileKey', '_activityKey'})
 _PLAIN_NUMBER_RE = re.compile(r'^-?\d+(?:\.\d+)?$')
-_SAFE_KEY_RE = re.compile(r'^-?[A-Za-z0-9_.:-]+$')
+_SAFE_KEY_RE = re.compile(r'^[A-Za-z0-9_.:][A-Za-z0-9_.:-]*$')
 
 
 def _safe_row(row: dict) -> dict:
@@ -413,7 +424,7 @@ def _end_instant(event):
             return None
         try:
             parsed = datetime.fromisoformat(str(raw))
-        except TypeError, ValueError:
+        except _PARSE_DATE_ERRORS:
             return None
         if parsed.tzinfo is None:
             return None
@@ -462,7 +473,7 @@ def _volume(archive, measured_key, ml_key):
 def _plain_number(value) -> str:
     try:
         number = float(value)
-    except TypeError, ValueError, OverflowError:
+    except _NUMBER_ERRORS:
         return '' if value is None else str(value)
     if not math.isfinite(number):
         return ''
@@ -474,7 +485,7 @@ def _plain_number(value) -> str:
 def _safe_seconds(raw) -> str | None:
     try:
         number = float(raw)
-    except TypeError, ValueError, OverflowError:
+    except _NUMBER_ERRORS:
         return None
     if not math.isfinite(number):
         return None
