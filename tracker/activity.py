@@ -16,7 +16,7 @@ from tracker.days import local_date, local_day_bounds, zone_or_utc
 from tracker.diapers import diaper_bits
 from tracker.feeds import display_totals, open_feed
 from tracker.models import Event
-from tracker.pumps import open_pump, pump_elapsed, shown_duration
+from tracker.pumps import open_pump, shown_duration
 from tracker.sleeps import open_sleep, sleep_end
 from tracker.summary import range_bounds
 
@@ -156,17 +156,21 @@ def _pump_live(event, now) -> dict:
     archive = event.archive or {}
     running = archive.get('running') or ''
     since = _parse_instant(archive.get('running_since'))
-    if not running or since is None or event.feed_state != Event.FeedState.ACTIVE:
+    if (
+        running not in ('left', 'right', 'total')
+        or since is None
+        or event.feed_state != Event.FeedState.ACTIVE
+    ):
         return _clock_timer(
             now,
             started=None,
             base_seconds=shown_duration(event, now=now),
             running=False,
         )
-    left, right, total, _name = pump_elapsed(event, now=now)
+    # Only one pump target ('left', 'right', or 'total') runs at a time, so
+    # shown_duration advances 1:1 with wall-clock seconds from `since`.
+    shown = shown_duration(event, now=now)
     extra = max(int((now - since).total_seconds()), 0)
-    mode = archive.get('mode') or 'sides'
-    shown = total if mode == 'total' or running == 'total' else left + right
     return _clock_timer(
         now,
         started=since,
@@ -306,9 +310,10 @@ def _scale_all(rows: list[dict]) -> None:
 def sheet(baby, key: str, *, now=None) -> dict:
     now = now or timezone.now()
     key = summary_range(key)
-    events = list(_sheet_events(baby, key, now=now))
+    start, end, events = _sheet_events(baby, key, now=now)
     breast = [event for event in events if event.kind == Event.Kind.FEED]
     bottles = [event for event in events if event.kind == Event.Kind.BOTTLE]
+    solids = [event for event in events if event.kind == Event.Kind.SOLIDS]
     pumps = [event for event in events if event.kind == Event.Kind.PUMP]
     diapers = [event for event in events if event.kind == Event.Kind.DIAPER]
     sleeps = [event for event in events if event.kind == Event.Kind.SLEEP]
@@ -337,7 +342,9 @@ def sheet(baby, key: str, *, now=None) -> dict:
     for event in diapers:
         if event.diaper_type in diaper_counts:
             diaper_counts[event.diaper_type] += 1
-    sleep_hours = sum(_sleep_hours(event, now=now) for event in sleeps)
+    sleep_hours = sum(
+        _sleep_hours(event, now=now, start=start, end=end) for event in sleeps
+    )
     return {
         'key': key,
         'label': SUMMARY_LABELS[key],
@@ -354,6 +361,7 @@ def sheet(baby, key: str, *, now=None) -> dict:
             'breast_ml': ml_label(breast_ml),
             'formula_ml': ml_label(formula_ml),
         },
+        'solids': {'count': len(solids)},
         'pump': {'count': len(pumps), 'ml': ml_label(pump_ml)},
         'diaper': {'count': len(diapers), **diaper_counts},
         'sleep': {
@@ -363,8 +371,8 @@ def sheet(baby, key: str, *, now=None) -> dict:
     }
 
 
-def _overlapping_earlier(baby, *, start) -> tuple[list, list, list]:
-    earlier_sleeps = [
+def _overlapping_earlier_sleeps(baby, *, start) -> list:
+    return [
         event
         for event in _events_for(baby)
         .filter(kind=Event.Kind.SLEEP, occurred_at__lt=start)
@@ -376,24 +384,6 @@ def _overlapping_earlier(baby, *, start) -> tuple[list, list, list]:
             and ended_at >= start
         )
     ]
-    earlier_feeds = [
-        event
-        for event in _events_for(baby)
-        .filter(kind=Event.Kind.FEED, occurred_at__lt=start)
-        .prefetch_related('segments')
-        .order_by('-occurred_at', '-recorded_at')[:20]
-        if event.feed_state in (Event.FeedState.ACTIVE, Event.FeedState.PAUSED)
-        or (event.feed_ended_at is not None and event.feed_ended_at >= start)
-    ]
-    earlier_pumps = [
-        event
-        for event in _events_for(baby)
-        .filter(kind=Event.Kind.PUMP, occurred_at__lt=start)
-        .order_by('-occurred_at', '-recorded_at')[:20]
-        if event.feed_state in (Event.FeedState.ACTIVE, Event.FeedState.PAUSED)
-        or (event.feed_ended_at is not None and event.feed_ended_at >= start)
-    ]
-    return earlier_sleeps, earlier_feeds, earlier_pumps
 
 
 def _sheet_events(baby, key: str, *, now):
@@ -412,15 +402,12 @@ def _sheet_events(baby, key: str, *, now):
         .order_by('-occurred_at')
     )
     seen = {event.pk for event in events}
-    earlier_sleeps, earlier_feeds, earlier_pumps = _overlapping_earlier(
-        baby, start=start
-    )
-    for event in (*earlier_sleeps, *earlier_feeds, *earlier_pumps):
+    for event in _overlapping_earlier_sleeps(baby, start=start):
         if event.pk not in seen:
             seen.add(event.pk)
             events.append(event)
     events.sort(key=lambda item: item.occurred_at, reverse=True)
-    return events
+    return start, end, events
 
 
 def _split(rows: list[dict]) -> dict:
@@ -719,7 +706,19 @@ def _event_ml(event) -> float:
         return 0.0
 
 
-def _sleep_hours(event, *, now=None) -> float:
+def _sleep_hours(event, *, now=None, start=None, end=None) -> float:
+    if event.occurred_at is None:
+        return 0.0
+    if start is not None or end is not None:
+        finished = (now or timezone.now()) if event.sleep_active else sleep_end(event)
+        if finished is not None:
+            clipped_start = (
+                max(event.occurred_at, start)
+                if start is not None
+                else event.occurred_at
+            )
+            clipped_end = min(finished, end) if end is not None else finished
+            return max((clipped_end - clipped_start).total_seconds(), 0) / 3600
     archive = event.archive if isinstance(event.archive, dict) else {}
     raw = archive.get('duration_seconds')
     if raw not in (None, ''):
@@ -731,6 +730,6 @@ def _sleep_hours(event, *, now=None) -> float:
         now = now or timezone.now()
         return max((now - event.occurred_at).total_seconds(), 0) / 3600
     ended = sleep_end(event)
-    if ended is None or event.occurred_at is None:
+    if ended is None:
         return 0.0
     return max((ended - event.occurred_at).total_seconds(), 0) / 3600

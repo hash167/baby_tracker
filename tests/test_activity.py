@@ -262,8 +262,8 @@ def test_summary_and_partial_require_login(client):
     assert client.get('/activity/summary/').status_code == 302
 
 
-def test_summary_includes_overnight_overlap_and_mixed_bottle_is_labeled_mixed():
-    _household, baby, actor = make_household(timezone='UTC')
+def test_summary_includes_overnight_overlap_and_mixed_bottle_is_labeled_mixed(client):
+    household, baby, actor = make_household(timezone='UTC')
     now = datetime(2026, 6, 15, 9, 0, tzinfo=UTC)
     save_sleep(
         actor=actor,
@@ -272,6 +272,19 @@ def test_summary_includes_overnight_overlap_and_mixed_bottle_is_labeled_mixed():
         ended_at=datetime(2026, 6, 15, 6, 0, tzinfo=UTC),
         notes='',
         idempotency_key='overnight-summary-sleep',
+        now=now,
+    )
+    # A feed started before midnight belongs to yesterday's summary, not today's.
+    create_manual_feed(
+        actor=actor,
+        baby=baby,
+        occurred_at=datetime(2026, 6, 14, 23, 50, tzinfo=UTC),
+        left_seconds=1200,
+        right_seconds=0,
+        start_side='left',
+        end_side='left',
+        notes='',
+        idempotency_key='overnight-summary-feed',
         now=now,
     )
     create_bottle(
@@ -285,9 +298,52 @@ def test_summary_includes_overnight_overlap_and_mixed_bottle_is_labeled_mixed():
         idempotency_key='mixed-bottle-label',
         now=now,
     )
+    solids_event = Event(
+        baby=baby,
+        kind=Event.Kind.SOLIDS,
+        occurred_at=datetime(2026, 6, 15, 8, 30, tzinfo=UTC),
+        recorded_at=datetime(2026, 6, 15, 8, 30, tzinfo=UTC),
+        archive={'foods': 'oatmeal', 'amount': '2 tbsp'},
+    )
+    solids_event.save(actor=actor)
+
     today = sheet(baby, 'today', now=now)
     assert today['sleep']['count'] == 1
-    assert today['sleep']['hours'] == '8.0 h'
+    assert today['sleep']['hours'] == '6.0 h'
+    assert today['breast']['count'] == 0
+    assert today['solids']['count'] == 1
     board = activity_board(baby, now=now)
     labels = [row['label'] for row in board['feeds']['all']]
     assert 'Mixed' in labels
+
+    # Paused feed hero must render its elapsed duration even when not running.
+    parent, _membership = add_member(
+        household, Role.PARENT, actor=actor, username='synth_act_paused'
+    )
+    login(client, parent)
+    real_now = datetime.now(UTC)
+    started, _r = press_side(
+        actor=parent,
+        baby=baby,
+        side='left',
+        idempotency_key='paused-hero-start',
+        expected_version=None,
+        now=real_now - timedelta(minutes=4),
+    )
+    press_side(
+        actor=parent,
+        baby=baby,
+        side='left',
+        idempotency_key='paused-hero-pause',
+        expected_version=started.version,
+        now=real_now - timedelta(minutes=1),
+    )
+    partial = client.get('/activity/partial/')
+    assert partial.status_code == 200
+    body = partial.content.decode()
+    assert 'Feeding' in body
+    assert '<span>3m</span>' in body
+
+    summary_page = client.get('/activity/summary/?range=24h')
+    assert summary_page.status_code == 200
+    assert b'Solids' in summary_page.content

@@ -35,6 +35,14 @@
       <span class="pill pill-feed">{{ summary.bottle.count }}</span>
     </li>
     <li>
+      <span class="blob blob-feed">{% include "tracker/icon_bottle.html" %}</span>
+      <div>
+        <p class="sheet-name">Solids</p>
+        <p>{{ summary.solids.count }} {% if summary.solids.count == 1 %}meal{% else %}meals{% endif %}</p>
+      </div>
+      <span class="pill pill-feed">{{ summary.solids.count }}</span>
+    </li>
+    <li>
       <span class="blob blob-pump">{% include "tracker/icon_pump.html" %}</span>
       <div>
         <p class="sheet-name">Pump</p>
