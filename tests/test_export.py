@@ -508,6 +508,39 @@ def test_csv_keeps_dash_activity_keys_and_round_trips_formula_notes():
     assert imported.source_activity_id == '-NxSynthKey1'
     assert quoted_formula.notes == "'=hello"
 
+    # Original Nara exports (non-bt-family) must keep literal leading apostrophes.
+    original_nara = (
+        'Type,Start Date/time,Time Zone,_familyKey,_activityKey,[Diaper] Status,Note\n'
+        "Diaper,2026-06-15 16:00:00,UTC,nara-fam-1,act-nara-literal,Wet,'- literal\n"
+    )
+    nara_batch = stage_text(
+        actor=actor,
+        household=household,
+        baby=baby,
+        text=original_nara,
+        filename='nara-original.csv',
+    )
+    commit_batch(nara_batch, actor=actor)
+    nara_event = Event.objects.get(source_activity_id='act-nara-literal')
+    assert nara_event.notes == "'- literal"
+
+    zero_med = Event(
+        baby=baby,
+        kind=Event.Kind.MEDICAL,
+        occurred_at=_when(11),
+        recorded_at=_when(11),
+        archive={'name': 'Temp check', 'dose': 0, 'temperature': 0},
+        source_system='nara',
+        source_activity_id='act-zero-med',
+    )
+    zero_med.save(actor=actor)
+    zero_rows = _rows(csv_for_household(household))
+    zero_row = next(
+        item for item in zero_rows if item['_activityKey'] == 'act-zero-med'
+    )
+    assert zero_row['[Medical] Dose'] == '0'
+    assert zero_row['[Temperature] Value'] == '0'
+
 
 def test_csv_round_trip_does_not_duplicate_events():
     household, baby, actor = make_household(baby_name='Synth One')

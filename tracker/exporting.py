@@ -320,22 +320,26 @@ def _event_row(event, zone, family: str) -> dict:
         row['[Baby First] Baby First'] = archive.get('milestone') or ''
     elif kind == Event.Kind.SOLIDS:
         row['[Solids] Foods'] = archive.get('foods') or ''
-        row['[Solids] Amount'] = archive.get('amount') or ''
+        row['[Solids] Amount'] = _cell(archive.get('amount'))
         row['[Solids] Reaction'] = archive.get('reaction') or ''
     elif kind == Event.Kind.GROWTH:
-        row['[Growth] Weight'] = archive.get('weight') or ''
+        row['[Growth] Weight'] = _cell(archive.get('weight'))
         row['[Growth] Weight Unit'] = archive.get('weight_unit') or ''
-        row['[Growth] Height'] = archive.get('height') or ''
+        row['[Growth] Height'] = _cell(archive.get('height'))
         row['[Growth] Height Unit'] = archive.get('height_unit') or ''
-        row['[Growth] Head Size'] = archive.get('head') or ''
+        row['[Growth] Head Size'] = _cell(archive.get('head'))
         row['[Growth] Head Size Unit'] = archive.get('head_unit') or ''
     elif kind == Event.Kind.MEDICAL:
         row['[Medical] Name'] = archive.get('name') or ''
-        row['[Medical] Dose'] = archive.get('dose') or ''
+        row['[Medical] Dose'] = _cell(archive.get('dose'))
         row['[Medical] Dose Unit'] = archive.get('dose_unit') or ''
-        row['[Temperature] Value'] = archive.get('temperature') or ''
+        row['[Temperature] Value'] = _cell(archive.get('temperature'))
         row['[Temperature] Unit'] = archive.get('temperature_unit') or ''
     return row
+
+
+def _cell(value) -> str:
+    return '' if value in (None, '') else str(value)
 
 
 def _event_payload(event) -> dict:
