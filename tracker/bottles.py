@@ -109,12 +109,14 @@ def update_bottle(
     elif new_ml is None or old_ml in (None, ''):
         volume_changed = True
     else:
-        try:
-            volume_changed = not math.isclose(
-                float(old_ml), float(new_ml), rel_tol=1e-4, abs_tol=0.01
-            )
-        except TypeError, ValueError:
+        old_num = _as_float(old_ml)
+        new_num = _as_float(new_ml)
+        if old_num is None or new_num is None:
             volume_changed = True
+        else:
+            volume_changed = not math.isclose(
+                old_num, new_num, rel_tol=1e-4, abs_tol=0.01
+            )
     if type_changed or volume_changed:
         for stale_key in ('breast_milk', 'formula', 'bottle_type_raw'):
             archive.pop(stale_key, None)
@@ -132,6 +134,15 @@ def update_bottle(
     return event
 
 
+def _as_float(value) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        return float(value)
+    except ValueError:
+        return None
+
+
 def last_bottle_ml(baby, *, exclude=None):
     rows = Event.objects.filter(baby=baby, kind=Event.Kind.BOTTLE).order_by(
         '-occurred_at'
@@ -143,11 +154,8 @@ def last_bottle_ml(baby, *, exclude=None):
         raw = archive.get('volume_ml')
         if raw in (None, ''):
             continue
-        try:
-            amount = float(raw)
-        except TypeError, ValueError:
-            continue
-        if math.isfinite(amount):
+        amount = _as_float(raw)
+        if amount is not None and math.isfinite(amount):
             return amount
     return None
 

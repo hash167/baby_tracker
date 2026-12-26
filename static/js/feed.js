@@ -327,6 +327,7 @@
     if (pendingOpen) pendingOpen = false;
   });
 
+  document.body.addEventListener('refresh-timeline', refreshHistory);
   document.body.addEventListener('htmx:afterRequest', function (event) {
     enableClockInputs();
     var xhr = event.detail && event.detail.xhr;
@@ -341,6 +342,8 @@
     }
     var form = event.detail.elt;
     if (!form || !form.matches || !form.matches('[data-feed-form]')) return;
+    var trigger = xhr.getResponseHeader('HX-Trigger') || '';
+    if (trigger.indexOf('close-feed') === -1) return;
     closeFeed();
     refreshHistory();
   });

@@ -1458,9 +1458,10 @@ def _feed_error_event(baby, event_id, kind='breast'):
     if not event_id or expected is None:
         return None
     try:
-        return Event.objects.filter(pk=event_id, baby=baby, kind=expected).first()
-    except ValidationError, ValueError:
+        parsed_id = uuid.UUID(str(event_id))
+    except ValueError:
         return None
+    return Event.objects.filter(pk=parsed_id, baby=baby, kind=expected).first()
 
 
 def _feed_error_overrides(request):
@@ -1494,6 +1495,15 @@ def _feed_error_overrides(request):
     if raw_when:
         overrides['occurred_at'] = raw_when
     return overrides
+
+
+def _sheet_ml(amount):
+    if amount is None:
+        return None
+    number = float(amount)
+    if number.is_integer():
+        return int(number)
+    return number
 
 
 def _feed_sheet_context(
@@ -1554,8 +1564,12 @@ def _feed_sheet_context(
         'clock_edited': overrides.get('clock_edited', ''),
         'left_seconds': left,
         'right_seconds': right,
-        'left_minutes': overrides.get('left_minutes', left // 60),
-        'right_minutes': overrides.get('right_minutes', right // 60),
+        'left_minutes': overrides.get(
+            'left_minutes', '' if kind == 'combo' else left // 60
+        ),
+        'right_minutes': overrides.get(
+            'right_minutes', '' if kind == 'combo' else right // 60
+        ),
         'left_remainder': overrides.get('left_remainder', left % 60),
         'right_remainder': overrides.get('right_remainder', right % 60),
         'total_minutes': (left + right) // 60,
@@ -1593,7 +1607,7 @@ def _feed_sheet_context(
         'unit': overrides.get('unit', volume.get('unit') or 'ml'),
         'foods': overrides.get('foods', archive.get('foods') or ''),
         'reaction': overrides.get('reaction', archive.get('reaction') or ''),
-        'last_ml': None if last_ml is None else int(round(last_ml)),
+        'last_ml': _sheet_ml(last_ml),
         'zone': getattr(zone, 'key', str(zone)),
         'server_now': now.isoformat(timespec='milliseconds'),
         'start': _clock_parts(start_at, zone),
@@ -1811,9 +1825,10 @@ def feed_act(request):
         record_functional_attributes(event_type='feed', outcome='conflict')
         return render(
             request,
-            'tracker/feed_breast.html',
+            FEED_TEMPLATES.get(kind, 'tracker/feed_breast.html'),
             _feed_sheet_context(
                 request,
+                kind=kind,
                 event=None,
                 error='This entry was deleted.',
                 overrides=_feed_error_overrides(request),
@@ -1839,6 +1854,14 @@ def feed_act(request):
     if action == 'save':
         if not request.headers.get('HX-Request'):
             return redirect('history')
+        if kind == 'breast' and event.feed_state == Event.FeedState.ACTIVE:
+            response = render(
+                request,
+                'tracker/feed_breast.html',
+                _feed_sheet_context(request, event=event),
+            )
+            response['HX-Trigger'] = '{"refresh-timeline": true}'
+            return response
         response = render(
             request,
             'tracker/save_result.html',

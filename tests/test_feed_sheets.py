@@ -303,6 +303,43 @@ def test_feed_menu_and_sheet_routes_audit_and_cross_household(client):
     assert b'Bottle Feed' in opened.content
 
 
+def test_bottle_sheet_keeps_decimal_last_amount_and_plain_save_redirects(client):
+    _household, baby, parent = _parent(client)
+    when = timezone.now() - timedelta(minutes=10)
+    save_bottle_sheet(
+        actor=parent,
+        baby=baby,
+        bottle_type='formula',
+        volume='90.5',
+        unit='ml',
+        occurred_at=when,
+        notes='',
+        idempotency_key='last-decimal-bottle',
+        now=when,
+    )
+    sheet = client.get('/feeds/sheet/?kind=bottle')
+    assert sheet.status_code == 200
+    html = sheet.content.decode()
+    assert 'Use last amount: 90.5 mL?' in html
+    assert 'data-use-last="90.5"' in html
+    saved = client.post(
+        '/feeds/',
+        {
+            'kind': 'bottle',
+            'action': 'save',
+            'bottle_type': 'formula',
+            'volume': '90.5',
+            'unit': 'ml',
+            'occurred_at': when.strftime('%Y-%m-%dT%H:%M'),
+            'notes': 'plain bottle',
+            'idempotency_key': 'plain-bottle-save',
+        },
+    )
+    assert saved.status_code == 302
+    assert saved['Location'].endswith('/history/')
+    assert Event.objects.filter(baby=baby, notes='plain bottle').exists()
+
+
 def test_feed_sheets_volume_bounds_edit_replay_combo_echo_and_404(client):
     _household, baby, parent = _parent(client)
     when = timezone.now() - timedelta(minutes=20)

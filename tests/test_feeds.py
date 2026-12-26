@@ -196,6 +196,26 @@ def test_breastfeed_sheet_routes_audit_actor_and_cross_household(client):
     assert switched.status_code == 200
     event.refresh_from_db()
     assert event.end_side == Event.Side.RIGHT
+    running_save = client.post(
+        '/feeds/',
+        {
+            'action': 'save',
+            'event_id': str(event.pk),
+            'version': event.version,
+            'occurred_at': event.occurred_at.strftime('%Y-%m-%dT%H:%M'),
+            'notes': 'still running',
+            'idempotency_key': 'http-keep-running',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert running_save.status_code == 200
+    running_body = running_save.content.decode()
+    assert 'Pause' in running_body
+    assert 'readonly' in running_body
+    assert 'close-feed' not in (running_save.get('HX-Trigger') or '')
+    event.refresh_from_db()
+    assert event.notes == 'still running'
+    assert event.feed_state == Event.FeedState.ACTIVE
     paused = client.post(
         '/feeds/',
         {
