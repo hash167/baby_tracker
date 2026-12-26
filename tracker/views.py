@@ -1281,6 +1281,15 @@ def _feed_error_overrides(request):
     return overrides
 
 
+def _sheet_ml(amount):
+    if amount is None:
+        return None
+    number = float(amount)
+    if number.is_integer():
+        return int(number)
+    return number
+
+
 def _feed_sheet_context(
     request, *, kind='breast', event=None, error='', overrides=None
 ):
@@ -1378,7 +1387,7 @@ def _feed_sheet_context(
         'unit': overrides.get('unit', volume.get('unit') or 'ml'),
         'foods': overrides.get('foods', archive.get('foods') or ''),
         'reaction': overrides.get('reaction', archive.get('reaction') or ''),
-        'last_ml': None if last_ml is None else int(round(last_ml)),
+        'last_ml': _sheet_ml(last_ml),
         'zone': getattr(zone, 'key', str(zone)),
         'server_now': now.isoformat(timespec='milliseconds'),
         'start': _clock_parts(start_at, zone),
@@ -1596,9 +1605,10 @@ def feed_act(request):
         record_functional_attributes(event_type='feed', outcome='conflict')
         return render(
             request,
-            'tracker/feed_breast.html',
+            FEED_TEMPLATES.get(kind, 'tracker/feed_breast.html'),
             _feed_sheet_context(
                 request,
+                kind=kind,
                 event=None,
                 error='This entry was deleted.',
                 overrides=_feed_error_overrides(request),
