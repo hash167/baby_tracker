@@ -32,36 +32,40 @@ def readyz(_request):
 
 def _ping(timeout_ms: int) -> bool:
     global _SCHEMA_READY
-    connect_seconds = max(1, (timeout_ms + 999) // 1000)
-    connection = connections['default']
-    options = connection.settings_dict.setdefault('OPTIONS', {})
-    had_timeout = 'connect_timeout' in options
-    previous_timeout = options.get('connect_timeout')
-    if connection.vendor == 'postgresql' and (
-        not had_timeout or int(previous_timeout) > connect_seconds
-    ):
-        options['connect_timeout'] = connect_seconds
+    bounded_ms = max(1, int(timeout_ms))
+    connect_seconds = max(1, (bounded_ms + 999) // 1000)
+    default_conn = connections['default']
+    probe_options = dict(default_conn.settings_dict.get('OPTIONS') or {})
+    if default_conn.vendor == 'postgresql':
+        existing = probe_options.get('connect_timeout')
+        if existing is None or int(existing) > connect_seconds:
+            probe_options['connect_timeout'] = connect_seconds
+    probe_settings = {
+        **default_conn.settings_dict,
+        'CONN_MAX_AGE': 0,
+        'OPTIONS': probe_options,
+    }
+    probe = default_conn.__class__(probe_settings, alias=default_conn.alias)
     try:
-        with connection.cursor() as cursor:
-            cursor.execute('SET statement_timeout = %s', [timeout_ms])
+        with probe.cursor() as cursor:
+            if probe.vendor == 'postgresql':
+                cursor.execute(
+                    "SELECT set_config('statement_timeout', %s, false)",
+                    [f'{bounded_ms}ms'],
+                )
             cursor.execute('SELECT 1')
             cursor.fetchone()
         if not _SCHEMA_READY:
             with _SCHEMA_LOCK:
                 if not _SCHEMA_READY:
-                    executor = MigrationExecutor(connection)
+                    executor = MigrationExecutor(probe)
                     targets = executor.loader.graph.leaf_nodes()
                     if executor.migration_plan(targets):
                         return False
                     _SCHEMA_READY = True
         return True
     finally:
-        if connection.vendor == 'postgresql':
-            if had_timeout:
-                options['connect_timeout'] = previous_timeout
-            else:
-                options.pop('connect_timeout', None)
-        connection.close()
+        probe.close()
 
 
 def database_ready(timeout: float, ping=None) -> bool:

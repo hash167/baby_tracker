@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import subprocess  # nosec B404
+import tempfile
 from pathlib import Path
 
 _PG_DUMP_VERSION = re.compile(r'PostgreSQL\)\s+(\d+)')
@@ -21,6 +22,27 @@ _MAC_PREFIX = b'\nBT-HMAC-SHA256:'
 _MAC_HEX_LEN = 64
 _MAC_TRAILER_LEN = len(_MAC_PREFIX) + _MAC_HEX_LEN + 1
 _STREAM_CHUNK = 65536
+_STDERR_READ_LIMIT = 4096
+_STDERR_SNIPPET_LIMIT = 240
+
+
+def read_stderr_snippet(
+    stderr_file,
+    *,
+    secrets: tuple[str, ...] = (),
+    limit: int = _STDERR_SNIPPET_LIMIT,
+) -> str:
+    """Return a bounded, secret-redacted single-line summary from a stderr temp file."""
+    stderr_file.seek(0)
+    raw = stderr_file.read(_STDERR_READ_LIMIT)
+    text = raw.decode('utf-8', errors='replace')
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, '[REDACTED]')
+    collapsed = ' '.join(text.split())
+    if len(collapsed) > limit:
+        return collapsed[:limit] + '...'
+    return collapsed
 
 
 def pg_dump_major(version_text: str) -> int:
@@ -80,40 +102,44 @@ def encrypt_stream(source_stream, dest_stream, key: str) -> None:
     if openssl is None:
         raise RuntimeError('openssl is not installed')
     mac = hmac.new(_mac_key(key), digestmod=hashlib.sha256)
-    proc = subprocess.Popen(  # nosec B603
-        [
-            openssl,
-            'enc',
-            '-aes-256-cbc',
-            '-pbkdf2',
-            '-salt',
-            '-pass',
-            'env:BACKUP_ENCRYPTION_KEY',
-        ],
-        stdin=source_stream,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        env={**os.environ, 'BACKUP_ENCRYPTION_KEY': key},
-    )
-    if proc.stdout is None:
-        proc.kill()
-        proc.wait()
-        raise RuntimeError('openssl pipe failed')
-    try:
-        while True:
-            chunk = proc.stdout.read(_STREAM_CHUNK)
-            if not chunk:
-                break
-            mac.update(chunk)
-            dest_stream.write(chunk)
-        proc.stdout.close()
-        returncode = proc.wait()
-    except Exception:
-        proc.kill()
-        proc.wait()
-        raise
-    if returncode != 0:
-        raise RuntimeError('openssl backup command failed')
+    with tempfile.TemporaryFile(mode='w+b') as stderr_file:
+        proc = subprocess.Popen(  # nosec B603
+            [
+                openssl,
+                'enc',
+                '-aes-256-cbc',
+                '-pbkdf2',
+                '-salt',
+                '-pass',
+                'env:BACKUP_ENCRYPTION_KEY',
+            ],
+            stdin=source_stream,
+            stdout=subprocess.PIPE,
+            stderr=stderr_file,
+            env={**os.environ, 'BACKUP_ENCRYPTION_KEY': key},
+        )
+        if proc.stdout is None:
+            proc.kill()
+            proc.wait()
+            raise RuntimeError('openssl pipe failed')
+        try:
+            while True:
+                chunk = proc.stdout.read(_STREAM_CHUNK)
+                if not chunk:
+                    break
+                mac.update(chunk)
+                dest_stream.write(chunk)
+            proc.stdout.close()
+            returncode = proc.wait()
+        except Exception:
+            proc.kill()
+            proc.wait()
+            raise
+        if returncode != 0:
+            detail = read_stderr_snippet(stderr_file, secrets=(key,))
+            if detail:
+                raise RuntimeError(f'openssl backup command failed: {detail}')
+            raise RuntimeError('openssl backup command failed')
     dest_stream.write(_format_trailer(mac.hexdigest()))
 
 

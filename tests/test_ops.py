@@ -56,6 +56,26 @@ def test_healthz_does_not_query_and_readyz_hides_failures(client, monkeypatch):
     assert database_ready(0.05, ping=slow) is False
 
 
+def test_readyz_probe_does_not_mutate_default_db_options():
+    before = dict(connection.settings_dict.get('OPTIONS') or {})
+    assert database_ready(1.0) is True
+    after = dict(connection.settings_dict.get('OPTIONS') or {})
+    assert after == before
+
+
+def test_read_stderr_snippet_redacts_secrets_and_bounds_length():
+    import tempfile
+
+    from tracker.backup import read_stderr_snippet
+
+    with tempfile.TemporaryFile(mode='w+b') as fh:
+        fh.write(b'pg_dump: auth failed for secret-pw-123\n' + b'x' * 500)
+        snippet = read_stderr_snippet(fh, secrets=('secret-pw-123',), limit=80)
+    assert 'secret-pw-123' not in snippet
+    assert '[REDACTED]' in snippet
+    assert len(snippet) <= 83
+
+
 def test_foreign_host_is_rejected(client):
     response = client.get('/login/', HTTP_HOST='evil.example')
     assert response.status_code == 400
