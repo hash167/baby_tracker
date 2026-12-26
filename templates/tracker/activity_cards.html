@@ -1,0 +1,187 @@
+{% load care %}
+<article class="act-card act-feed" id="feed-card">
+  <header class="act-head">
+    <h2>Feed</h2>
+    <button type="button" class="feed-launch" data-open-feed aria-label="Add a feed">+</button>
+  </header>
+  <div class="act-hero">
+    <span class="blob blob-feed" aria-hidden="true">{% include "tracker/icon_bottle.html" %}</span>
+    <div>
+      <p class="kicker">Last feeding</p>
+      <p>{{ feed.when }}</p>
+      <p>{{ feed.ago }}</p>
+    </div>
+    {% if feed.active %}
+      <button type="button" class="hero-feed" data-open-feed data-feed-kind="breast"{% if feed.pk %} data-event-id="{{ feed.pk }}"{% endif %}>
+        Feeding
+        {% if feed.running %}{% include "tracker/live_timer.html" with timer=feed %}{% elif feed.duration %}<span>{{ feed.duration }}</span>{% endif %}
+      </button>
+    {% else %}
+      <p class="hero-value">{{ feed.amount }}</p>
+    {% endif %}
+  </div>
+  <ul class="act-rows">
+    {% for row in feeds.preview %}
+      {% include "tracker/feed_row.html" %}
+    {% empty %}
+      <li class="empty">Nothing yet today.</li>
+    {% endfor %}
+  </ul>
+  {% if feeds.rest %}
+    <details class="more">
+      <summary>Show more</summary>
+      <ul class="act-rows">
+        {% for row in feeds.rest %}
+          {% include "tracker/feed_row.html" %}
+        {% endfor %}
+      </ul>
+    </details>
+  {% endif %}
+  <p class="card-foot"><a href="{% url 'history' %}">Earlier entries ›</a></p>
+</article>
+
+<article class="act-card act-pump" id="pump-card">
+  <header class="act-head">
+    <h2>Pump</h2>
+    <button type="button" class="pump-launch" data-open-pump aria-label="Add a pump">+</button>
+  </header>
+  <div class="act-hero">
+    <span class="blob blob-pump" aria-hidden="true">{% include "tracker/icon_pump.html" %}</span>
+    <div>
+      <p class="kicker">Last session</p>
+      <p>{{ pump.when }}</p>
+      <p>{{ pump.ago }}</p>
+    </div>
+    <p class="hero-value">{{ pump.amount }}</p>
+    {% if pump.active %}
+      <button type="button" class="hero-pump" data-open-pump{% if pump.pk %} data-pump-id="{{ pump.pk }}"{% endif %}>
+        Pumping
+        {% if pump.running %}{% include "tracker/live_timer.html" with timer=pump %}{% elif pump.duration %}<span>{{ pump.duration }}</span>{% endif %}
+      </button>
+    {% endif %}
+  </div>
+  <ul class="act-rows">
+    {% for row in pumps.preview %}
+      <li>
+        <a class="act-line" href="{% url 'history' %}" data-open-pump data-pump-id="{{ row.pk }}">
+          <span class="when">{{ row.clock }}</span>
+          <span class="meter"><span class="fill fill-pump" style="width: {{ row.bar_pct }}%"></span></span>
+          {% if row.running %}<span class="value">{% include "tracker/live_timer.html" with timer=row %}</span>{% endif %}
+          <span class="value">{{ row.value }}</span>
+          <span class="chevron" aria-hidden="true">›</span>
+        </a>
+      </li>
+    {% empty %}
+      <li class="empty">Nothing yet today.</li>
+    {% endfor %}
+  </ul>
+  {% if pumps.rest %}
+    <details class="more">
+      <summary>Show more</summary>
+      <ul class="act-rows">
+        {% for row in pumps.rest %}
+          <li>
+            <a class="act-line" href="{% url 'history' %}" data-open-pump data-pump-id="{{ row.pk }}">
+              <span class="when">{{ row.clock }}</span>
+              <span class="meter"><span class="fill fill-pump" style="width: {{ row.bar_pct }}%"></span></span>
+              {% if row.running %}<span class="value">{% include "tracker/live_timer.html" with timer=row %}</span>{% endif %}
+              <span class="value">{{ row.value }}</span>
+              <span class="chevron" aria-hidden="true">›</span>
+            </a>
+          </li>
+        {% endfor %}
+      </ul>
+    </details>
+  {% endif %}
+  <p class="card-foot"><a href="{% url 'history' %}">Earlier entries ›</a></p>
+</article>
+
+<article class="act-card act-diaper" id="diaper-card">
+  <header class="act-head">
+    <h2>Diaper</h2>
+    <button type="button" class="diaper-launch" data-open-diaper aria-label="Add a diaper">+</button>
+  </header>
+  <div class="act-hero">
+    <span class="blob blob-diaper" aria-hidden="true">{% include "tracker/icon_diaper.html" %}</span>
+    <div>
+      <p class="kicker">Last change</p>
+      <p>{{ diaper.when }}</p>
+      <p>{{ diaper.ago }}</p>
+    </div>
+    <p class="hero-value diaper-word">{{ diaper.label }}</p>
+  </div>
+  <ul class="act-rows">
+    {% for row in diapers.preview %}
+      {% include "tracker/diaper_row.html" %}
+    {% empty %}
+      <li class="empty">Nothing yet today.</li>
+    {% endfor %}
+  </ul>
+  {% if diapers.rest %}
+    <details class="more">
+      <summary>Show more</summary>
+      <ul class="act-rows">
+        {% for row in diapers.rest %}
+          {% include "tracker/diaper_row.html" %}
+        {% endfor %}
+      </ul>
+    </details>
+  {% endif %}
+  <p class="card-foot"><a href="{% url 'history' %}">Earlier entries ›</a></p>
+</article>
+
+<article class="act-card act-sleep" id="sleep-card">
+  <header class="act-head">
+    <h2>Sleep</h2>
+    <button type="button" class="sleep-launch" data-open-sleep aria-label="Add sleep">+</button>
+  </header>
+  <div class="act-hero">
+    <span class="blob blob-sleep" aria-hidden="true">{% include "tracker/icon_moon.html" %}</span>
+    {% if sleep.active %}
+      <button type="button" class="hero-sleep" data-open-sleep{% if sleep.pk %} data-sleep-id="{{ sleep.pk }}"{% endif %}>
+        Sleeping since {{ sleep.since }} for
+        {% include "tracker/live_timer.html" with timer=sleep %}
+      </button>
+    {% else %}
+      <p class="hero-sleep">{{ sleep.text }}</p>
+    {% endif %}
+  </div>
+  <ul class="act-rows">
+    {% for row in sleeps.preview %}
+      <li>
+        <a class="act-line" href="{% url 'history' %}" data-open-sleep data-sleep-id="{{ row.pk }}">
+          {% if row.yesterday %}<span class="yd">YD</span>{% endif %}
+          <span class="when">{{ row.span }}</span>
+          <span class="meter"><span class="fill fill-sleep" style="width: {{ row.bar_pct }}%"></span></span>
+          <span class="value">
+            {% if row.running %}{% include "tracker/live_timer.html" with timer=row %}{% else %}{{ row.value }}{% endif %}
+          </span>
+        </a>
+        {% if row.note %}<p class="row-note">{{ row.note }}</p>{% endif %}
+      </li>
+    {% empty %}
+      <li class="empty">Nothing yet today.</li>
+    {% endfor %}
+  </ul>
+  {% if sleeps.rest %}
+    <details class="more">
+      <summary>Show more</summary>
+      <ul class="act-rows">
+        {% for row in sleeps.rest %}
+          <li>
+            <a class="act-line" href="{% url 'history' %}" data-open-sleep data-sleep-id="{{ row.pk }}">
+              {% if row.yesterday %}<span class="yd">YD</span>{% endif %}
+              <span class="when">{{ row.span }}</span>
+              <span class="meter"><span class="fill fill-sleep" style="width: {{ row.bar_pct }}%"></span></span>
+              <span class="value">
+                {% if row.running %}{% include "tracker/live_timer.html" with timer=row %}{% else %}{{ row.value }}{% endif %}
+              </span>
+            </a>
+            {% if row.note %}<p class="row-note">{{ row.note }}</p>{% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    </details>
+  {% endif %}
+  <p class="card-foot"><a href="{% url 'history' %}">Earlier entries ›</a></p>
+</article>

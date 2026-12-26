@@ -58,6 +58,7 @@ from tracker.access import (
     update_membership,
     user_for_login,
 )
+from tracker.activity import SUMMARY_LABELS, activity_board, sheet, summary_range
 from tracker.bottles import last_bottle_ml
 from tracker.clock import ensure_aware, reject_if_too_far_future
 from tracker.days import validate_iana_timezone, zone_or_utc
@@ -187,9 +188,63 @@ def home(request):
     return activity(request)
 
 
+def _activity_context(request):
+    baby = (
+        _baby(request)
+        if request.membership is not None and can_view(request.membership)
+        else None
+    )
+    board = activity_board(baby) if baby is not None else None
+    context = {
+        'active_tab': 'activity',
+        'baby': baby,
+        'marker': change_marker(baby) if baby else '0',
+        'feed': None,
+    }
+    if board is not None:
+        context.update(board)
+    return context
+
+
 @require_safe
 def activity(request):
-    return render(request, 'tracker/activity.html', {'active_tab': 'activity'})
+    # The site root stays a 200 for anonymous requests and opens Activity.
+    if request.membership is not None and not can_view(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    return render(request, 'tracker/activity.html', _activity_context(request))
+
+
+@require_safe
+def activity_partial(request):
+    denied = _require(request)
+    if denied:
+        return denied
+    if not can_view(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    context = _activity_context(request)
+    if context['baby'] is None:
+        return HttpResponse('<p>No baby in this household yet.</p>')
+    return render(request, 'tracker/activity_cards.html', context)
+
+
+@require_safe
+def activity_summary(request):
+    denied = _require(request)
+    if denied:
+        return denied
+    if not can_view(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    baby = _baby(request)
+    key = summary_range(request.GET.get('range'))
+    summary = sheet(baby, key) if baby is not None else None
+    return render(
+        request,
+        'tracker/summary_sheet.html',
+        {
+            'summary': summary,
+            'summary_choices': tuple(SUMMARY_LABELS.items()),
+        },
+    )
 
 
 @require_safe

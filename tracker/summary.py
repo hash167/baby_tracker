@@ -2,15 +2,25 @@
 
 A feed that crosses local midnight counts on the day it started.
 Stored UTC instants do not change when the household timezone changes.
+
+A rolling summary window ends at the current instant. 24 hours, 48 hours,
+and 7 days are durations, so a spring-forward or fall-back does not shorten
+or lengthen the window.
 """
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 from django.utils import timezone
 
 from tracker.models import Event
+
+RANGE_WINDOWS = {
+    '24h': timedelta(hours=24),
+    '48h': timedelta(hours=48),
+    '7d': timedelta(days=7),
+}
 
 
 def events_on_day(baby, day: date):
@@ -32,6 +42,18 @@ def diaper_counts(events) -> dict[str, int]:
         if event.kind == Event.Kind.DIAPER and event.diaper_type in counts:
             counts[event.diaper_type] += 1
     return counts
+
+
+def range_bounds(household, key: str, *, now=None) -> tuple[datetime, datetime]:
+    """UTC interval `[start, end]` for a rolling window ending now."""
+    del household
+    now = now or timezone.now()
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError('now must be timezone-aware')
+    if key not in RANGE_WINDOWS:
+        raise ValueError(key)
+    utc_now = now.astimezone(UTC)
+    return (utc_now - RANGE_WINDOWS[key], utc_now)
 
 
 def latest_diaper(baby):

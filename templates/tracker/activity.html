@@ -3,16 +3,32 @@
 {% block title %}Activity · Baby Tracker{% endblock %}
 
 {% block content %}
-<section id="activity-tab" class="tab-panel" data-tab="activity">
+<section id="activity-tab" data-tab="activity">
   <h1>Activity</h1>
-  <p class="muted">Track current feedings, diapers, and sleep here.</p>
   {% if nav_membership %}
-    <p>
-      <button type="button" data-open-feed>Feed</button>
-      <button type="button" data-open-sleep>Sleep</button>
-      <button type="button" data-open-pump>Pump</button>
-      <button type="button" data-open-diaper>Diaper</button>
+    <p class="activity-actions">
+      <button type="button" class="icon-button" id="open-summary" aria-label="Summary"
+              hx-get="{% url 'activity-summary' %}?range=today"
+              hx-target="#summary-body"
+              hx-swap="innerHTML">
+        {% include "tracker/icon_summary.html" %}
+        Summary
+      </button>
     </p>
+    <div id="activity"
+         data-poll-ms="5000"
+         data-marker="{{ marker }}"
+         data-marker-url="{% url 'timeline-marker' %}"
+         data-partial-url="{% url 'activity-partial' %}">
+      {% if feed %}
+        {% include "tracker/activity_cards.html" %}
+      {% else %}
+        <p>No baby in this household yet.</p>
+      {% endif %}
+    </div>
+  {% else %}
+    <p class="muted">Track current feedings, diapers, and sleep here.</p>
+    <p><a href="{% url 'login' %}">Log in</a> to see this household.</p>
   {% endif %}
 </section>
 {% endblock %}

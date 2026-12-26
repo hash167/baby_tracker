@@ -5,6 +5,8 @@ from . import views
 urlpatterns = [
     path('', views.home, name='home'),
     path('activity/', views.activity, name='activity'),
+    path('activity/partial/', views.activity_partial, name='activity-partial'),
+    path('activity/summary/', views.activity_summary, name='activity-summary'),
     path('history/', views.history, name='history'),
     path('timeline/', views.timeline, name='timeline'),
     path('timeline/marker/', views.timeline_marker, name='timeline-marker'),

@@ -57,6 +57,9 @@
     </a>
   </nav>
   {% if nav_membership %}
+    <dialog id="summary-sheet" class="sheet-dialog">
+      <div id="summary-body"></div>
+    </dialog>
     <dialog id="sleep-dialog" class="sleep-dialog" data-sheet-url="{% url 'sleep-sheet' %}">
       <div id="sleep-sheet-host"></div>
     </dialog>
