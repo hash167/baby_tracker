@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from tests.helpers import add_member, login, make_household
-from tracker.activity import activity_board, ago_label, sheet
+from tracker.activity import activity_board, ago_label, duration_label, sheet
 from tracker.bottles import create_bottle
 from tracker.diapers import create_diaper
 from tracker.extra_models import Role
@@ -15,6 +15,7 @@ from tracker.feed_sheets import press_side
 from tracker.feeds import create_manual_feed
 from tracker.models import Event
 from tracker.pumps import press_pump
+from tracker.quicklog import create_pump
 from tracker.sleeps import save_sleep, start_sleep
 
 pytestmark = pytest.mark.django_db
@@ -309,7 +310,7 @@ def test_summary_includes_overnight_overlap_and_mixed_bottle_is_labeled_mixed(cl
 
     today = sheet(baby, 'today', now=now)
     assert today['sleep']['count'] == 1
-    assert today['sleep']['hours'] == '6.0 h'
+    assert today['sleep']['duration'] == '6h 0m'
     assert today['breast']['count'] == 0
     assert today['solids']['count'] == 1
     board = activity_board(baby, now=now)
@@ -347,3 +348,104 @@ def test_summary_includes_overnight_overlap_and_mixed_bottle_is_labeled_mixed(cl
     summary_page = client.get('/activity/summary/?range=24h')
     assert summary_page.status_code == 200
     assert b'Solids' in summary_page.content
+
+
+def test_duration_label_hours_and_minutes():
+    assert duration_label(0) == '0m'
+    assert duration_label(55 * 60) == '55m'
+    assert duration_label(16 * 3600 + 43 * 60) == '16h 43m'
+    assert duration_label(6 * 3600) == '6h 0m'
+
+
+def test_summary_sheet_sleep_duration_and_subtitles_omit_duplicate_counts(client):
+    _household, baby, parent = _parent(client, username='synth_summary_format')
+    now = datetime.now(UTC)
+    empty = client.get('/activity/summary/?range=24h')
+    empty_text = empty.content.decode()
+    assert empty.status_code == 200
+    assert '0m · L 0m · R 0m' in empty_text
+    assert '0 · 0m · L 0m · R 0m' not in empty_text
+    assert '0 meals' not in empty_text
+    assert '>meals</p>' in empty_text
+    assert '0m' in empty_text
+    assert '0.0 h' not in empty_text
+    assert ' h</p>' not in empty_text
+
+    create_manual_feed(
+        actor=parent,
+        baby=baby,
+        occurred_at=now - timedelta(hours=2),
+        left_seconds=600,
+        right_seconds=300,
+        start_side='left',
+        end_side='right',
+        notes='',
+        idempotency_key='fmt-feed',
+        now=now,
+    )
+    create_bottle(
+        actor=parent,
+        baby=baby,
+        bottle_type='formula',
+        volume='90',
+        unit='ml',
+        occurred_at=now - timedelta(hours=1),
+        notes='',
+        idempotency_key='fmt-bottle',
+        now=now,
+    )
+    solids_event = Event(
+        baby=baby,
+        kind=Event.Kind.SOLIDS,
+        occurred_at=now - timedelta(minutes=50),
+        recorded_at=now - timedelta(minutes=50),
+        archive={'foods': 'oatmeal', 'amount': '2 tbsp'},
+    )
+    solids_event.save(actor=parent)
+    create_pump(
+        actor=parent,
+        baby=baby,
+        volume='60',
+        occurred_at=now - timedelta(minutes=45),
+        idempotency_key='fmt-pump',
+        now=now,
+    )
+    create_diaper(
+        actor=parent,
+        baby=baby,
+        diaper_type='wet',
+        occurred_at=now - timedelta(minutes=40),
+        notes='',
+        idempotency_key='fmt-diaper',
+        now=now,
+    )
+    save_sleep(
+        actor=parent,
+        baby=baby,
+        occurred_at=now - timedelta(hours=16, minutes=43),
+        ended_at=now,
+        notes='',
+        idempotency_key='fmt-sleep',
+        now=now,
+    )
+    totals = sheet(baby, '24h', now=now)
+    assert totals['sleep']['count'] == 1
+    assert totals['sleep']['duration'] == '16h 43m'
+    assert 'hours' not in totals['sleep']
+
+    page = client.get('/activity/summary/?range=24h')
+    text = page.content.decode()
+    assert page.status_code == 200
+    assert '15m · L 10m · R 5m' in text
+    assert '1 · 15m · L 10m · R 5m' not in text
+    assert '3 fl oz · 90 mL' in text
+    assert '1 · 3 fl oz' not in text
+    assert '>meal</p>' in text
+    assert '1 meal' not in text
+    assert '60 mL' in text
+    assert '1 · 60 mL' not in text
+    assert '1 wet · 0 dirty · 0 mix · 0 dry' in text
+    assert '16h 43m' in text
+    assert '1 · 16h 43m' not in text
+    assert '16.7 h' not in text
+    assert ' h</p>' not in text

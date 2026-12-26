@@ -342,8 +342,8 @@ def sheet(baby, key: str, *, now=None) -> dict:
     for event in diapers:
         if event.diaper_type in diaper_counts:
             diaper_counts[event.diaper_type] += 1
-    sleep_hours = sum(
-        _sleep_hours(event, now=now, start=start, end=end) for event in sleeps
+    sleep_seconds = sum(
+        _sleep_seconds(event, now=now, start=start, end=end) for event in sleeps
     )
     return {
         'key': key,
@@ -366,7 +366,7 @@ def sheet(baby, key: str, *, now=None) -> dict:
         'diaper': {'count': len(diapers), **diaper_counts},
         'sleep': {
             'count': len(sleeps),
-            'hours': f'{sleep_hours:.1f} h',
+            'duration': duration_label(sleep_seconds),
         },
     }
 
@@ -706,7 +706,7 @@ def _event_ml(event) -> float:
         return 0.0
 
 
-def _sleep_hours(event, *, now=None, start=None, end=None) -> float:
+def _sleep_seconds(event, *, now=None, start=None, end=None) -> float:
     if event.occurred_at is None:
         return 0.0
     if start is not None or end is not None:
@@ -718,18 +718,18 @@ def _sleep_hours(event, *, now=None, start=None, end=None) -> float:
                 else event.occurred_at
             )
             clipped_end = min(finished, end) if end is not None else finished
-            return max((clipped_end - clipped_start).total_seconds(), 0) / 3600
+            return max((clipped_end - clipped_start).total_seconds(), 0)
     archive = event.archive if isinstance(event.archive, dict) else {}
     raw = archive.get('duration_seconds')
     if raw not in (None, ''):
         try:
-            return max(float(raw), 0) / 3600
+            return max(float(raw), 0)
         except _NUMBER_ERRORS:
             return 0.0
     if event.sleep_active:
         now = now or timezone.now()
-        return max((now - event.occurred_at).total_seconds(), 0) / 3600
+        return max((now - event.occurred_at).total_seconds(), 0)
     ended = sleep_end(event)
     if ended is None:
         return 0.0
-    return max((ended - event.occurred_at).total_seconds(), 0) / 3600
+    return max((ended - event.occurred_at).total_seconds(), 0)
