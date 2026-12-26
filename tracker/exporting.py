@@ -10,6 +10,7 @@ import csv
 import io
 import json
 import math
+import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -208,14 +209,26 @@ def json_for_household(household) -> str:
     return json.dumps(payload, indent=2, sort_keys=True)
 
 
+_KEY_COLUMNS = frozenset({'_familyKey', '_profileKey', '_activityKey'})
+_PLAIN_NUMBER_RE = re.compile(r'^-?\d+(?:\.\d+)?$')
+_SAFE_KEY_RE = re.compile(r'^-?[A-Za-z0-9_.:-]+$')
+
+
 def _safe_row(row: dict) -> dict:
     result = {}
     for key in COLUMNS:
         value = row.get(key, '')
-        if key in UNESCAPED_COLUMNS:
-            result[key] = '' if value is None else str(value)
+        text = '' if value is None else str(value)
+        if key in _KEY_COLUMNS and (not text or _SAFE_KEY_RE.fullmatch(text)):
+            result[key] = text
+        elif (
+            key in UNESCAPED_COLUMNS
+            and key not in _KEY_COLUMNS
+            and (not text or _PLAIN_NUMBER_RE.fullmatch(text))
+        ):
+            result[key] = text
         else:
-            result[key] = csv_safe(value)
+            result[key] = csv_safe(text)
     return result
 
 
@@ -398,7 +411,10 @@ def _end_instant(event):
         raw = (event.archive or {}).get('ended_at') or ''
         if not raw:
             return None
-        parsed = datetime.fromisoformat(str(raw))
+        try:
+            parsed = datetime.fromisoformat(str(raw))
+        except TypeError, ValueError:
+            return None
         if parsed.tzinfo is None:
             return None
         return parsed
