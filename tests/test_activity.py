@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -14,7 +15,7 @@ from tracker.extra_models import Role
 from tracker.feed_sheets import press_side
 from tracker.feeds import create_manual_feed
 from tracker.models import Event
-from tracker.pumps import press_pump
+from tracker.pumps import press_pump, save_pump
 from tracker.sleeps import save_sleep, start_sleep
 
 pytestmark = pytest.mark.django_db
@@ -347,3 +348,112 @@ def test_summary_includes_overnight_overlap_and_mixed_bottle_is_labeled_mixed(cl
     summary_page = client.get('/activity/summary/?range=24h')
     assert summary_page.status_code == 200
     assert b'Solids' in summary_page.content
+
+
+def test_activity_rows_open_edit_sheets_without_htmx_boost(client):
+    """Saved Activity rows must not inherit body hx-boost.
+
+    Each row is an <a href="/history/"> fallback. The sheet scripts call
+    preventDefault, but HTMX boost handles the click on the anchor first and
+    would otherwise navigate to History instead of opening the editor.
+    """
+    _household, baby, parent = _parent(client, username='synth_activity_boost')
+    now = datetime.now(UTC)
+    for index in range(4):
+        stamp = now - timedelta(minutes=10 + index)
+        save_sleep(
+            actor=parent,
+            baby=baby,
+            occurred_at=stamp - timedelta(minutes=30),
+            ended_at=stamp,
+            notes='',
+            idempotency_key=f'boost-sleep-{index}',
+            now=now,
+        )
+        create_bottle(
+            actor=parent,
+            baby=baby,
+            bottle_type='formula',
+            volume='60',
+            unit='ml',
+            occurred_at=stamp,
+            notes='',
+            idempotency_key=f'boost-bottle-{index}',
+        )
+        create_diaper(
+            actor=parent,
+            baby=baby,
+            diaper_type='wet',
+            occurred_at=stamp,
+            notes='',
+            idempotency_key=f'boost-diaper-{index}',
+        )
+        save_pump(
+            actor=parent,
+            baby=baby,
+            occurred_at=stamp,
+            mode='total',
+            notes='',
+            left_ml='',
+            right_ml='',
+            total_ml='40',
+            total_seconds=300,
+            idempotency_key=f'boost-pump-{index}',
+            now=now,
+        )
+
+    page = client.get('/')
+    assert page.status_code == 200
+    body = page.content.decode()
+    assert 'hx-boost="true"' in body
+    rows = re.findall(r'<a\b[^>]*class="act-line"[^>]*>', body)
+    assert len(rows) >= 16
+    for tag in rows:
+        assert 'href="/history/"' in tag
+        assert 'hx-boost="false"' in tag
+        assert (
+            'data-open-sleep' in tag
+            or 'data-open-feed' in tag
+            or 'data-open-pump' in tag
+            or 'data-open-diaper' in tag
+        )
+
+    partial = client.get('/activity/partial/')
+    assert partial.status_code == 200
+    partial_rows = re.findall(
+        r'<a\b[^>]*class="act-line"[^>]*>', partial.content.decode()
+    )
+    assert partial_rows
+    for tag in partial_rows:
+        assert 'hx-boost="false"' in tag
+
+
+def test_activity_earlier_entries_links_filter_history_by_card(client):
+    _parent(client, username='synth_activity_earlier')
+    page = client.get('/')
+    assert page.status_code == 200
+    body = page.content.decode()
+    expected = {
+        'feed-card': '/history/?kind=feed',
+        'pump-card': '/history/?kind=pump',
+        'diaper-card': '/history/?kind=diaper',
+        'sleep-card': '/history/?kind=sleep',
+    }
+    for card_id, href in expected.items():
+        card = re.search(
+            rf'<article[^>]*id="{card_id}"[\s\S]*?</article>',
+            body,
+        )
+        assert card is not None
+        assert f'href="{href}">Earlier entries ›</a>' in card.group(0)
+        history = client.get(href)
+        assert history.status_code == 200
+        text = history.content.decode()
+        label = card_id.split('-', 1)[0].capitalize()
+        assert f'aria-current="page">{label}' in text
+
+    partial = client.get('/activity/partial/')
+    assert partial.status_code == 200
+    partial_body = partial.content.decode()
+    for href in expected.values():
+        assert f'href="{href}">Earlier entries ›</a>' in partial_body
