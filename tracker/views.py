@@ -1348,8 +1348,12 @@ def _feed_sheet_context(
         'clock_edited': overrides.get('clock_edited', ''),
         'left_seconds': left,
         'right_seconds': right,
-        'left_minutes': overrides.get('left_minutes', left // 60),
-        'right_minutes': overrides.get('right_minutes', right // 60),
+        'left_minutes': overrides.get(
+            'left_minutes', '' if kind == 'combo' else left // 60
+        ),
+        'right_minutes': overrides.get(
+            'right_minutes', '' if kind == 'combo' else right // 60
+        ),
         'left_remainder': overrides.get('left_remainder', left % 60),
         'right_remainder': overrides.get('right_remainder', right % 60),
         'total_minutes': (left + right) // 60,
