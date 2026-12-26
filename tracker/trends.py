@@ -7,6 +7,7 @@ given baby and household, and skip soft-deleted rows. Nothing here is logged.
 
 from __future__ import annotations
 
+import math
 from datetime import date, datetime, timedelta
 
 from django.utils import timezone
@@ -181,11 +182,16 @@ def volume_ml(archive) -> float:
 
     `volume_ml` wins, so a total and its parts are not added together.
     """
-    if not archive:
+    if not isinstance(archive, dict):
         return 0.0
     stored = archive.get('volume_ml')
     if stored is not None and stored != '':
-        return max(float(stored), 0)
+        try:
+            value = float(stored)
+        except TypeError, ValueError, OverflowError:
+            value = None
+        if value is not None and math.isfinite(value):
+            return max(value, 0.0)
     for key in ('volume', 'total'):
         converted = _measurement_ml(archive.get(key))
         if converted is not None:

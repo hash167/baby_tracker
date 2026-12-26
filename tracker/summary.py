@@ -195,6 +195,7 @@ def _summary_counts(rows) -> dict:
     diapers = {choice: 0 for choice, _label in Event.DiaperType.choices}
     diaper_rows = (
         rows.filter(kind=Event.Kind.DIAPER)
+        .order_by()
         .values('diaper_type')
         .annotate(n=Count('pk'))
     )
@@ -202,7 +203,7 @@ def _summary_counts(rows) -> dict:
     for row in diaper_rows:
         diaper_total += row['n']
         if row['diaper_type'] in diapers:
-            diapers[row['diaper_type']] = row['n']
+            diapers[row['diaper_type']] += row['n']
     feeds = rows.filter(kind=Event.Kind.FEED).aggregate(
         n=Count('pk'),
         left=Sum('left_seconds'),
@@ -210,9 +211,9 @@ def _summary_counts(rows) -> dict:
     )
     left = int(feeds['left'] or 0)
     right = int(feeds['right'] or 0)
-    kind_rows = {
-        row['kind']: row['n'] for row in rows.values('kind').annotate(n=Count('pk'))
-    }
+    kind_rows: dict[str, int] = {}
+    for row in rows.order_by().values('kind').annotate(n=Count('pk')):
+        kind_rows[row['kind']] = kind_rows.get(row['kind'], 0) + row['n']
     bottle_ml = []
     pump_ml = []
     for event in rows.filter(kind=Event.Kind.BOTTLE):
