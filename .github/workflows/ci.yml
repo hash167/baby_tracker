@@ -260,9 +260,20 @@ jobs:
           sudo mv kubeconform /usr/local/bin/kubeconform
       - name: Lint Kubernetes manifests
         run: |
-          find deploy/k8s deploy/overlays -name '*.yaml' \
-            ! -name 'kustomization.yaml' \
-            -print0 | xargs -0 kubeconform -strict -summary -kubernetes-version 1.31.0 -ignore-missing-schemas
+          attempt=1
+          while [ "$attempt" -le 5 ]; do
+            if find deploy/k8s deploy/overlays -name '*.yaml' \
+              ! -name 'kustomization.yaml' \
+              -print0 | xargs -0 kubeconform -strict -summary -kubernetes-version 1.31.0 -ignore-missing-schemas; then
+              break
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              exit 1
+            fi
+            echo "kubeconform attempt $attempt failed; retrying" >&2
+            sleep $((attempt * 2))
+            attempt=$((attempt + 1))
+          done
       - name: Install kubectl
         run: |
           curl -sL -o kubectl "https://dl.k8s.io/release/v1.31.0/bin/linux/amd64/kubectl"
@@ -272,7 +283,19 @@ jobs:
         run: |
           kubectl kustomize deploy/k8s > /tmp/base.yaml
           kubectl kustomize deploy/overlays/nodeport > /tmp/nodeport.yaml
-          kubeconform -strict -summary -kubernetes-version 1.31.0 -ignore-missing-schemas /tmp/base.yaml /tmp/nodeport.yaml
+          retry() {
+            attempt=1
+            while [ "$attempt" -le 5 ]; do
+              if "$@"; then
+                return 0
+              fi
+              echo "attempt $attempt failed; retrying" >&2
+              sleep $((attempt * 2))
+              attempt=$((attempt + 1))
+            done
+            return 1
+          }
+          retry kubeconform -strict -summary -kubernetes-version 1.31.0 -ignore-missing-schemas /tmp/base.yaml /tmp/nodeport.yaml
           python3 - <<'PY'
           from pathlib import Path
           base = Path('/tmp/base.yaml').read_text()
