@@ -279,11 +279,15 @@ def _photos(cleaned: dict) -> list[str]:
     return [name]
 
 
+_ZONE_ERRORS = (ZoneInfoNotFoundError, ValueError)
+_TIME_ERRORS = (OverflowError, OSError, ValueError)
+
+
 def _attach_times(row: ParsedRow, cleaned: dict) -> None:
     zone_name = cleaned.get('Time Zone') or 'UTC'
     try:
         zone = ZoneInfo(zone_name)
-    except ZoneInfoNotFoundError, ValueError:
+    except _ZONE_ERRORS:
         row.warn('unknown_timezone', zone=zone_name)
         zone = ZoneInfo('UTC')
         zone_name = 'UTC'
@@ -341,7 +345,7 @@ def _wall_time(row: ParsedRow, text: str, zone: ZoneInfo, label: str):
     try:
         back = first.astimezone(timezone.utc).astimezone(zone).replace(tzinfo=None)
         used = first.astimezone(timezone.utc).isoformat()
-    except OverflowError, OSError, ValueError:
+    except _TIME_ERRORS:
         row.warn('unparsed_time', label=label)
         return None
     if back != parsed:
@@ -360,7 +364,7 @@ def _epoch(text: str):
     try:
         millis = int(text)
         return datetime.fromtimestamp(millis / 1000, tz=timezone.utc)
-    except ValueError, OverflowError, OSError:
+    except _TIME_ERRORS:
         return 'invalid'
 
 
@@ -771,6 +775,8 @@ def _read_upload(uploaded) -> bytes:
     size = getattr(uploaded, 'size', None)
     if size is not None and size > limit:
         raise ValidationError('This CSV is too large to import.')
+    if hasattr(uploaded, 'seek'):
+        uploaded.seek(0)
     parts = []
     total = 0
     for chunk in uploaded.chunks():
@@ -797,13 +803,21 @@ def stored_bytes(batch) -> bytes | None:
 
 
 @transaction.atomic
-def stage_upload(*, actor, household, baby, uploaded, text: str, now=None):
+def stage_upload(
+    *, actor, household, baby, uploaded, text: str | None = None, now=None
+):
     from tracker.extra_models import ImportFile
 
     now = now or dj_timezone.now()
     content = _read_upload(uploaded)
     if len(content) > settings.IMPORT_MAX_BYTES:
         raise ValidationError('This CSV is too large to import.')
+    if text is not None and len(text.encode('utf-8')) > settings.IMPORT_MAX_BYTES:
+        raise ValidationError('This CSV is too large to import.')
+    try:
+        decoded = content.decode('utf-8-sig')
+    except UnicodeDecodeError as exc:
+        raise ValidationError('Upload a UTF-8 CSV file.') from exc
     batch = ImportBatch(
         household=household,
         baby=baby,
@@ -814,7 +828,7 @@ def stage_upload(*, actor, household, baby, uploaded, text: str, now=None):
     )
     batch.save(actor=actor)
     ImportFile.objects.create(batch=batch, content=content)
-    _fill_rows(batch, text)
+    _fill_rows(batch, decoded)
     return batch
 
 
@@ -1497,6 +1511,10 @@ def rollback_batch(batch, *, actor, decisions: dict | None = None):
             link.rollback_choice = 'keep'
             link.save(update_fields=['rollback_choice'])
             continue
+        if event.import_batch_id is not None and event.import_batch_id != locked.pk:
+            raise ValidationError(
+                'Cannot roll back a record updated by a newer import batch.'
+            )
         if (
             link.action
             in {
@@ -1564,7 +1582,14 @@ def backfill_import_fields(*, dry_run: bool = False, batch_id=None, actor=None) 
         if event is None or event.deleted_at is not None:
             counts['unchanged'] += 1
             continue
-        link = event.import_links.order_by('-imported_version').first()
+        if event.import_batch_id is not None and event.import_batch_id != row.batch_id:
+            counts['unchanged'] += 1
+            continue
+        link = (
+            event.import_links.filter(batch_id=row.batch_id)
+            .order_by('-imported_version')
+            .first()
+        )
         imported_version = link.imported_version if link is not None else 1
         if event.version != imported_version:
             counts['skipped_edited'] += 1
@@ -1685,6 +1710,7 @@ def purge_expired(*, now=None) -> int:
 
     now = now or dj_timezone.now()
     removed = 0
+    failed: list[str] = []
     batches = ImportBatch.all_objects.filter(
         purge_after__lt=now,
         purged_at__isnull=True,
@@ -1693,6 +1719,7 @@ def purge_expired(*, now=None) -> int:
         actor = batch.updated_by or batch.created_by
         if actor is None:
             logger.warning('import purge skipped batch=%s', batch.pk)
+            failed.append(str(batch.pk))
             continue
         try:
             with transaction.atomic():
@@ -1708,6 +1735,15 @@ def purge_expired(*, now=None) -> int:
                 locked.purged_at = now
                 locked.save(actor=actor, expected_version=locked.version)
                 removed += 1
-        except Exception:
-            logger.warning('import purge failed batch=%s', batch.pk)
+        except Exception as exc:
+            logger.error(
+                'import purge failed batch=%s error=%s',
+                batch.pk,
+                type(exc).__name__,
+            )
+            failed.append(str(batch.pk))
+    if failed:
+        raise RuntimeError(
+            f'import purge failed for {len(failed)} batch(es): {", ".join(failed)}'
+        )
     return removed
