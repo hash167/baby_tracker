@@ -14,6 +14,8 @@
             {% with detail=event|diaper_detail %}
               {% if detail %}<span class="diaper-detail">{{ detail }}</span>{% endif %}
             {% endwith %}
+          {% elif event.kind == 'pump' %}
+            <strong>Pump</strong>
           {% else %}
             <strong>{{ event.get_kind_display }}</strong>
           {% endif %}
@@ -34,6 +36,12 @@
           {% endif %}
           {% if event.kind == 'solids' %}
             <button type="button" data-open-feed data-feed-kind="solids" data-event-id="{{ event.pk }}">Solids</button>
+          {% endif %}
+          {% if event.kind == 'diaper' %}
+            <button type="button" data-open-diaper data-diaper-id="{{ event.pk }}">Diaper</button>
+          {% endif %}
+          {% if event.kind == 'pump' %}
+            <button type="button" data-open-pump data-pump-id="{{ event.pk }}">Pump</button>
           {% endif %}
         </p>
       </li>

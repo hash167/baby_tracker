@@ -404,10 +404,6 @@
     if (openDialog && openDialog.close) openDialog.close();
   });
 
-  document.body.addEventListener('refresh-timeline', function () {
-    refreshTimeline();
-  });
-
   document.body.addEventListener('htmx:afterRequest', function (event) {
     var xhr = event.detail && event.detail.xhr;
     var ok = Boolean(xhr && xhr.status >= 200 && xhr.status < 300);

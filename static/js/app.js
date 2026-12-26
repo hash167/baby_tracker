@@ -7,4 +7,17 @@
       event.detail.isError = false;
     }
   });
+
+  function refreshTimeline() {
+    var tab = document.getElementById('history-tab');
+    var timeline = document.getElementById('timeline');
+    if (!tab || !timeline || !window.htmx) return;
+    var url = tab.getAttribute('data-partial-url');
+    if (!url) return;
+    htmx.ajax('GET', url, { target: '#timeline', swap: 'innerHTML' });
+  }
+
+  document.addEventListener('DOMContentLoaded', function () {
+    document.body.addEventListener('refresh-timeline', refreshTimeline);
+  });
 })();
