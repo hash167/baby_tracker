@@ -434,11 +434,19 @@ def _apply_amounts(
         and event.totals_overridden
         and archive.get('duration_seconds') not in (None, '')
     )
+    previous_mode = archive.get('mode')
+    previous_volume = archive.get('volume_ml')
     archive['mode'] = mode
     archive['running'] = ''
     archive['running_since'] = None
     if mode == 'total':
-        volume = total_ml
+        if total_ml is not None:
+            volume = total_ml
+        elif previous_mode == 'sides' or (left_ml is not None or right_ml is not None):
+            fallback = _sum_ml(left_ml, right_ml)
+            volume = fallback if fallback is not None else previous_volume
+        else:
+            volume = None
         archive['left_ml'] = None
         archive['right_ml'] = None
         archive['left'] = None

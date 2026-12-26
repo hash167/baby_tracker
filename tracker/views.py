@@ -1965,8 +1965,8 @@ def _pump_sheet_context(request, *, event=None, error='', mode=None, overrides=N
         'right_seconds': right,
         'total_seconds': total,
         'duration_seconds': int(seconds),
-        'duration_hours': hours,
-        'duration_minutes': minutes,
+        'duration_hours': overrides.get('total_hours', hours),
+        'duration_minutes': overrides.get('total_minutes', minutes),
         'left_ml': left_ml,
         'right_ml': right_ml,
         'total_ml': total_ml,
@@ -1990,13 +1990,17 @@ def _pump_sheet_context(request, *, event=None, error='', mode=None, overrides=N
 
 
 def _pump_error_overrides(request):
-    return {
+    overrides = {
         'notes': request.POST.get('notes') or '',
         'left_ml': (request.POST.get('left_ml') or '').strip(),
         'right_ml': (request.POST.get('right_ml') or '').strip(),
         'total_ml': (request.POST.get('total_ml') or '').strip(),
         'occurred_at': (request.POST.get('occurred_at') or '').strip(),
     }
+    if 'total_hours' in request.POST or 'total_minutes' in request.POST:
+        overrides['total_hours'] = (request.POST.get('total_hours') or '').strip()
+        overrides['total_minutes'] = (request.POST.get('total_minutes') or '').strip()
+    return overrides
 
 
 @require_GET

@@ -140,6 +140,23 @@
   }
 
   function setMode(node, mode) {
+    if (mode === 'total') {
+      var totalInput = node.querySelector('#pump-save input[name="total_ml"]');
+      var leftInput = node.querySelector('#pump-save input[name="left_ml"]');
+      var rightInput = node.querySelector('#pump-save input[name="right_ml"]');
+      if (totalInput && !totalInput.value.trim()) {
+        var leftText = leftInput ? leftInput.value.trim() : '';
+        var rightText = rightInput ? rightInput.value.trim() : '';
+        var leftVal = leftText !== '' ? Number(leftText) : null;
+        var rightVal = rightText !== '' ? Number(rightText) : null;
+        var hasLeft = leftVal !== null && Number.isFinite(leftVal) && leftVal >= 0;
+        var hasRight = rightVal !== null && Number.isFinite(rightVal) && rightVal >= 0;
+        if (hasLeft || hasRight) {
+          var sum = (hasLeft ? leftVal : 0) + (hasRight ? rightVal : 0);
+          totalInput.value = Number.isInteger(sum) ? String(sum) : String(Number(sum.toFixed(2)));
+        }
+      }
+    }
     node.setAttribute('data-mode', mode);
     node.querySelectorAll('[data-pump-mode]').forEach(function (button) {
       button.setAttribute(
