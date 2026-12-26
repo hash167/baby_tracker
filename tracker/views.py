@@ -934,7 +934,7 @@ def _range_context(request, key):
     )
     limit = HISTORY_PAGE_SIZE if key in PAGED_RANGES else None
     events, next_before = slice_history(
-        rows, before_pk=_before_pk(request), limit=limit
+        rows, before_pk=_before_pk(request), limit=limit, baby=baby
     )
     more_rows = request.GET.get('more') == '1'
     summary = empty_history_summary() if more_rows else summarize_history(rows)
@@ -947,6 +947,10 @@ def _range_context(request, key):
             .filter(pk=before)
             .first()
         )
+        if cursor is None:
+            cursor = Event.all_objects.filter(
+                pk=before, baby=baby, household=baby.household
+            ).first()
         if cursor is not None:
             continue_day = baby.household.local_date(cursor.occurred_at)
     return {

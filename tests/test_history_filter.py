@@ -193,7 +193,7 @@ def test_ranges_paging_soft_delete_and_household_isolation(client, monkeypatch):
     junk = client.get('/history/?range=all&before=not-a-uuid')
     assert junk.status_code == 200
     page_rows, next_before = slice_history(
-        events_in_range(baby, 'all', now=now), limit=1
+        events_in_range(baby, 'all', now=now), limit=1, baby=baby
     )
     assert len(page_rows) == 1 and next_before == str(page_rows[0].pk)
 
@@ -267,11 +267,14 @@ def test_missing_cursor_floz_volume_large_summary_and_day_error(client, monkeypa
     )
     gone.delete(actor=parent, expected_version=gone.version)
     page, next_before = slice_history(
-        events_in_range(baby, '24h', now=now), before_pk=gone.pk, limit=1
+        events_in_range(baby, '24h', now=now),
+        before_pk=gone.pk,
+        limit=1,
+        baby=baby,
     )
-    assert page == [] and next_before is None
+    assert [row.pk for row in page] == [older.pk]
     kept, _nxt = slice_history(
-        events_in_range(baby, '24h', now=now), before_pk=first.pk, limit=1
+        events_in_range(baby, '24h', now=now), before_pk=first.pk, limit=1, baby=baby
     )
     assert [row.pk for row in kept] == [older.pk]
 

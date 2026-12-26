@@ -141,15 +141,22 @@ def events_in_range(baby, key: str, *, now=None, kinds=None):
     )
 
 
-def slice_history(rows, *, before_pk=None, limit=None):
+def slice_history(rows, *, before_pk=None, limit=None, baby=None):
     """Newest page of an already ordered history queryset.
 
     `before_pk` is the last row of the previous page. The next page is every
     row strictly older in `(-occurred_at, -recorded_at, -id)` order.
+    A deleted or filtered-out cursor still pages from that row's stored
+    timestamps, so Load more does not hide the rest of the list.
     """
     ordered = rows.order_by('-occurred_at', '-recorded_at', '-id')
     if before_pk:
         cursor = ordered.filter(pk=before_pk).first()
+        if cursor is None:
+            lookup = Event.all_objects.filter(pk=before_pk)
+            if baby is not None:
+                lookup = lookup.filter(baby=baby, household=baby.household)
+            cursor = lookup.first()
         if cursor is None:
             return [], None
         ordered = ordered.filter(

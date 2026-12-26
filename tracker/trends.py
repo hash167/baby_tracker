@@ -161,11 +161,11 @@ def _add(bucket: dict, event) -> None:
         return
     if event.kind == Event.Kind.BOTTLE:
         bucket['bottles'] += 1
-        bucket['bottle_ml'] += volume_ml(event.archive)
+        bucket['bottle_ml'] += _safe_volume_ml(event.archive)
         return
     if event.kind == Event.Kind.PUMP:
         bucket['pumps'] += 1
-        bucket['pump_ml'] += volume_ml(event.archive)
+        bucket['pump_ml'] += _safe_volume_ml(event.archive)
         return
     if event.kind == Event.Kind.SLEEP:
         bucket['sleep_hours'] += _sleep_hours(event)
@@ -175,6 +175,16 @@ def _minutes(seconds) -> float:
     if seconds is None:
         return 0.0
     return max(float(seconds), 0) / 60
+
+
+def _safe_volume_ml(archive) -> float:
+    try:
+        amount = volume_ml(archive)
+    except TypeError, ValueError, OverflowError:
+        return 0.0
+    if not math.isfinite(amount):
+        return 0.0
+    return amount
 
 
 def volume_ml(archive) -> float:
@@ -205,10 +215,15 @@ def volume_ml(archive) -> float:
 
 
 def _measurement_ml(item) -> float | None:
-    if not item or item.get('amount') in (None, ''):
+    if not isinstance(item, dict) or item.get('amount') in (None, ''):
         return None
-    if item.get('ml') is not None:
-        return max(float(item['ml']), 0)
+    if item.get('ml') not in (None, ''):
+        try:
+            stored = float(item['ml'])
+        except TypeError, ValueError, OverflowError:
+            stored = None
+        if stored is not None and math.isfinite(stored):
+            return max(stored, 0)
     try:
         amount = float(item['amount'])
     except TypeError, ValueError:

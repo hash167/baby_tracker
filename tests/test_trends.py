@@ -195,3 +195,27 @@ def test_trends_page_switches_range_and_hides_foreign_rows(client):
     fallback = client.get('/trends/?days=9')
     assert 'Last 7 days' in fallback.content.decode()
     assert client.post('/trends/').status_code == 405
+
+
+def test_trends_skip_unreadable_volumes():
+    _household, baby, actor = make_household()
+    when = datetime.now(UTC) - timedelta(hours=1)
+    _save(
+        actor,
+        baby,
+        when,
+        kind=Event.Kind.BOTTLE,
+        archive={'volume_ml': 'nope', 'volume': 'bad'},
+    )
+    _save(
+        actor,
+        baby,
+        when + timedelta(minutes=5),
+        kind=Event.Kind.PUMP,
+        archive={'volume_ml': None, 'total': {'amount': 30, 'unit': 'ml', 'ml': 'x'}},
+    )
+    report = build_trends(baby, 7)
+    assert sum(row['bottles'] for row in report['rows']) == 1
+    assert sum(row['bottle_ml'] for row in report['rows']) == 0
+    assert sum(row['pumps'] for row in report['rows']) == 1
+    assert sum(row['pump_ml'] for row in report['rows']) == 30
