@@ -355,11 +355,23 @@ def test_purge_and_backfill_commands(tmp_path):
     feed.refresh_from_db()
     assert feed.left_seconds is None
 
+    from django.core.management.base import CommandError
+
+    with pytest.raises(CommandError, match='--actor'):
+        call_command(
+            'backfill_import_durations',
+            '--batch',
+            str(batch.pk),
+            stdout=StringIO(),
+        )
+
     out = StringIO()
     call_command(
         'backfill_import_durations',
         '--batch',
         str(batch.pk),
+        '--actor',
+        actor.username,
         stdout=out,
     )
     text = out.getvalue()
@@ -505,13 +517,69 @@ def test_imported_pump_archive_matches_sheet_fields():
 
 def test_name_map_rejects_users_outside_the_household():
     household, baby, actor = make_household()
+    member, membership = add_member(
+        household, Role.PARENT, actor=actor, username='synth_active_caregiver'
+    )
     _other_household, _other_baby, outsider = make_household()
     batch = _stage(actor, household, baby)
     with pytest.raises(ValidationError, match='household'):
         set_name_map(batch, {'Caregiver One': outsider.pk}, actor=actor)
-    set_name_map(batch, {'Caregiver One': actor.pk}, actor=actor)
+    set_name_map(batch, {'Caregiver One': member.pk}, actor=actor)
     batch.refresh_from_db()
-    assert batch.name_map['Caregiver One'] == str(actor.pk)
+    assert batch.name_map['Caregiver One'] == str(member.pk)
+
+    # Deactivating a mapped member before commit must be caught at commit time.
+    membership.is_active = False
+    membership.save(actor=actor, expected_version=membership.version)
+    with pytest.raises(ValidationError, match='household'):
+        commit_batch(batch, actor=actor, skip_errors=True)
+
+    # Reactivating allows commit, and post-commit set_name_map is refused.
+    membership.is_active = True
+    membership.save(actor=actor, expected_version=membership.version)
+    commit_batch(batch, actor=actor, skip_errors=True)
+    batch.refresh_from_db()
+    with pytest.raises(ValidationError, match='staged'):
+        set_name_map(batch, {'Caregiver One': member.pk}, actor=actor)
+
+
+def test_truncated_csv_cannot_be_committed_and_unknown_status_and_long_text_are_tracked():
+    household, baby, actor = make_household()
+    broken_csv = (
+        'Type,Start Date/time,Time Zone,_activityKey,Diaper Status\n'
+        'Diaper,2026-06-15 16:00:00,UTC,act-ok,Wet\n'
+        'Diaper,"bad"quote,UTC,act-bad,Wet\n'
+        'Diaper,2026-06-15 16:05:00,UTC,act-dropped,Dirty\n'
+    )
+    truncated = _stage(actor, household, baby, text=broken_csv)
+    assert truncated.summary.get('truncated') is True
+    with pytest.raises(ValidationError, match='syntax error'):
+        commit_batch(truncated, actor=actor, skip_errors=True)
+
+    status_v1 = (
+        'Type,Start Date/time,Time Zone,_activityKey,[Diaper] Status\n'
+        'Diaper,2026-06-15 16:00:00,UTC,act-unknown-status,Sparkly\n'
+    )
+    status_v2 = (
+        'Type,Start Date/time,Time Zone,_activityKey,[Diaper] Status\n'
+        'Diaper,2026-06-15 16:00:00,UTC,act-unknown-status,Glittery\n'
+    )
+    first = _stage(actor, household, baby, text=status_v1)
+    commit_batch(first, actor=actor)
+    follow = _stage(actor, household, baby, text=status_v2)
+    changed_row = follow.rows.get(source_activity_id='act-unknown-status')
+    assert changed_row.disposition == 'changed'
+
+    long_note = 'n' * 2005
+    long_caregiver = 'c' * 205
+    long_csv = (
+        'Type,Start Date/time,Time Zone,_activityKey,Diaper Status,Note,Created By Caregiver\n'
+        f'Diaper,2026-06-15 16:00:00,UTC,act-long,Wet,{long_note},{long_caregiver}\n'
+    )
+    parsed = parse_csv(long_csv.splitlines())[0]
+    codes = {item['code'] for item in parsed.warnings}
+    assert 'note_truncated' in codes
+    assert 'caregiver_name_truncated' in codes
 
 
 def test_set_decisions_handles_uuid_activity_keys():

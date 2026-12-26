@@ -174,6 +174,8 @@ def parse_csv(stream) -> list[ParsedRow]:
             logger.warning('import row %s malformed (%s)', number, 'csv.Error')
             broken = ParsedRow(row_number=number)
             broken.fail('malformed')
+            broken.warnings[-1]['truncated'] = True
+            broken.mapped['truncated'] = True
             rows.append(broken)
             if len(rows) > settings.IMPORT_MAX_ROWS:
                 raise ValidationError('This CSV has too many rows to import.') from None
@@ -225,6 +227,7 @@ def _parse_raw(number: int, raw: dict) -> ParsedRow:
             },
         }
         row.warn('unknown_type')
+        _warn_text_limits(row)
         if not row.activity_id:
             row.fail('missing_activity_id')
             return row
@@ -252,6 +255,7 @@ def _parse_raw(number: int, raw: dict) -> ParsedRow:
         'photo_names': _photos(cleaned),
         'profile_name': cleaned.get('Profile Name', ''),
     }
+    _warn_text_limits(row)
     _attach_times(row, cleaned)
     if kind == Event.Kind.FEED:
         _breastfeed(row, cleaned)
@@ -273,6 +277,13 @@ def _parse_raw(number: int, raw: dict) -> ParsedRow:
         _solids(row, cleaned)
     row.mapped['fingerprint'] = fingerprint(row.mapped)
     return row
+
+
+def _warn_text_limits(row: ParsedRow) -> None:
+    if len(row.mapped.get('note') or '') > 2000:
+        row.warn('note_truncated', limit=2000)
+    if len(row.mapped.get('caregiver_name') or '') > 200:
+        row.warn('caregiver_name_truncated', limit=200)
 
 
 def _photos(cleaned: dict) -> list[str]:
@@ -755,6 +766,7 @@ def _flag_unit_pair(row, value: str, unit: str, field_name: str) -> None:
 def fingerprint(mapped: dict) -> str:
     payload = {
         'kind': mapped.get('kind'),
+        'original_type': mapped.get('original_type') or '',
         'occurred_at': mapped.get('occurred_at'),
         'ended_at': mapped.get('ended_at'),
         'left_seconds': mapped.get('left_seconds'),
@@ -762,6 +774,7 @@ def fingerprint(mapped: dict) -> str:
         'start_side': mapped.get('start_side'),
         'end_side': mapped.get('end_side'),
         'diaper_type': mapped.get('diaper_type'),
+        'raw_status': mapped.get('raw_status') or '',
         'note': mapped.get('note') or '',
         'archive': mapped.get('archive') or {},
         'photo_names': mapped.get('photo_names') or [],
@@ -940,8 +953,16 @@ def _fill_rows(batch, text: str) -> None:
         )
     if staged_rows:
         ImportRow.objects.bulk_create(staged_rows, batch_size=BULK_BATCH)
+    truncated_row = next(
+        (row.row_number for row in parsed if row.mapped.get('truncated')),
+        None,
+    )
+    summary = {'counts': counts, 'rows': len(parsed)}
+    if truncated_row is not None:
+        summary['truncated'] = True
+        summary['truncated_at_row'] = truncated_row
     batch.profile = profile
-    batch.summary = {'counts': counts, 'rows': len(parsed)}
+    batch.summary = summary
     batch.save(actor=batch.created_by, expected_version=batch.version)
     logger.info(
         'import staged batch=%s rows=%s',
@@ -977,23 +998,14 @@ def _disposition(batch, row: ParsedRow, *, existing=None) -> str:
     return 'changed'
 
 
-def set_name_map(batch, name_map: dict, *, actor=None) -> None:
-    """Map an export name to a user id, or leave it unmapped.
-
-    Unmapped names stay attribution text. This never creates a user.
-    """
-    actor = actor or batch.updated_by
+def _validate_name_map(household_id, name_map: dict) -> dict[str, str]:
     member_ids = {
         str(user_id)
         for user_id in Membership.objects.filter(
-            household_id=batch.household_id,
+            household_id=household_id,
             is_active=True,
         ).values_list('user_id', flat=True)
     }
-    if batch.created_by_id:
-        member_ids.add(str(batch.created_by_id))
-    if batch.updated_by_id:
-        member_ids.add(str(batch.updated_by_id))
     cleaned = {}
     for name, user_id in name_map.items():
         mapped_id = str(user_id) if user_id else ''
@@ -1002,8 +1014,74 @@ def set_name_map(batch, name_map: dict, *, actor=None) -> None:
                 {'name_map': 'Mapped caregiver must belong to this household.'}
             )
         cleaned[str(name)] = mapped_id
+    return cleaned
+
+
+def _refresh_name_map_dispositions(batch, name_map: dict[str, str]) -> None:
+    candidates = list(
+        batch.rows.filter(
+            disposition__in={'already', 'changed'},
+            source_activity_id__gt='',
+        ).exclude(classification=ImportRow.Classification.ERROR)
+    )
+    if not candidates:
+        return
+    activity_ids = [row.source_activity_id for row in candidates]
+    existing = {
+        event.source_activity_id: event
+        for event in Event.all_objects.filter(
+            household_id=batch.household_id,
+            source_system=SOURCE,
+            source_activity_id__in=activity_ids,
+        )
+    }
+    native_ids = [
+        native_id
+        for activity_id in activity_ids
+        if activity_id not in existing
+        for native_id in [native_event_id(activity_id)]
+        if native_id is not None
+    ]
+    if native_ids:
+        native_events = {
+            event.pk: event
+            for event in Event.all_objects.filter(
+                household_id=batch.household_id,
+                pk__in=native_ids,
+            )
+        }
+        for activity_id in activity_ids:
+            native_id = native_event_id(activity_id)
+            event = native_events.get(native_id)
+            if event is not None:
+                existing[activity_id] = event
+    updated = []
+    for row in candidates:
+        current = existing.get(row.source_activity_id)
+        if current is None or current.baby_id != batch.baby_id:
+            continue
+        live = _live_disposition(row, current, name_map=name_map)
+        if live != row.disposition:
+            row.disposition = live
+            updated.append(row)
+    if updated:
+        ImportRow.objects.bulk_update(updated, ['disposition'], batch_size=BULK_BATCH)
+
+
+def set_name_map(batch, name_map: dict, *, actor=None) -> None:
+    """Map an export name to a user id, or leave it unmapped.
+
+    Unmapped names stay attribution text. This never creates a user.
+    """
+    if batch.status != ImportBatch.Status.STAGED:
+        raise ValidationError(
+            'Caregiver names can only be mapped while the batch is staged.'
+        )
+    actor = actor or batch.updated_by
+    cleaned = _validate_name_map(batch.household_id, name_map)
     batch.name_map = cleaned
     batch.save(actor=actor, expected_version=batch.version)
+    _refresh_name_map_dispositions(batch, cleaned)
 
 
 def set_decisions(batch, decisions: dict[str, str]) -> None:
@@ -1067,6 +1145,12 @@ def commit_batch(batch, *, actor, skip_errors: bool = False):
         raise ValidationError('This batch is not staged.')
     if locked.purged_at is not None:
         raise ValidationError('This batch was purged and cannot be committed.')
+    if (locked.summary or {}).get('truncated') or locked.rows.filter(
+        mapped__truncated=True
+    ).exists():
+        raise ValidationError(
+            'This CSV stopped parsing after a syntax error; fix the file before importing.'
+        )
     errors = locked.rows.filter(classification=ImportRow.Classification.ERROR)
     if errors.exists() and not skip_errors:
         raise ValidationError('Fix or skip rows with errors before committing.')
@@ -1091,6 +1175,7 @@ def _commit_rows(
     Field checks still run through full_clean. Uniqueness, including one open
     sleep per baby, is enforced by the database inside this transaction.
     """
+    _validate_name_map(batch.household_id, batch.name_map or {})
     rows = list(batch.rows.select_for_update().order_by('row_number'))
     activity_ids = [
         row.source_activity_id
@@ -1149,7 +1234,7 @@ def _commit_rows(
                     raise exc
                 _record_skipped_row(row, exc, skipped, skipped_rows)
             continue
-        live = _live_disposition(row, current)
+        live = _live_disposition(row, current, name_map=batch.name_map)
         if not _row_is_committed(row, disposition=live):
             continue
         todo.append(row)
@@ -1198,7 +1283,7 @@ def _commit_rows(
     return len(touched)
 
 
-def _live_disposition(row, existing) -> str:
+def _live_disposition(row, existing, *, name_map=None) -> str:
     if row.mapped.get('kind') == 'profile' or row.disposition == 'profile':
         return 'profile'
     if row.classification == ImportRow.Classification.ERROR:
@@ -1213,6 +1298,10 @@ def _live_disposition(row, existing) -> str:
         return 'reimport'
     fingerprint_value = (row.mapped or {}).get('fingerprint') or row.fingerprint
     if existing.import_fingerprint and existing.import_fingerprint == fingerprint_value:
+        caregiver = (row.mapped or {}).get('caregiver_name') or ''
+        mapped_user = (name_map or {}).get(caregiver) or ''
+        if mapped_user and str(existing.attributed_to_id or '') != str(mapped_user):
+            return 'changed'
         return 'already'
     return 'changed'
 
@@ -1599,6 +1688,8 @@ def backfill_import_fields(*, dry_run: bool = False, batch_id=None, actor=None) 
     """
     from tracker.extra_models import ImportBatch, ImportRow
 
+    if not dry_run and actor is None:
+        raise ValidationError('An operator actor is required unless dry_run is True.')
     counts = {
         'examined': 0,
         'updated': 0,
@@ -1609,7 +1700,7 @@ def backfill_import_fields(*, dry_run: bool = False, batch_id=None, actor=None) 
     rows = ImportRow.objects.filter(
         batch__status=ImportBatch.Status.COMMITTED,
         event__isnull=False,
-    ).select_related('batch__created_by')
+    )
     if batch_id:
         rows = rows.filter(batch_id=batch_id)
     for row in rows.order_by('row_number'):
@@ -1640,7 +1731,7 @@ def backfill_import_fields(*, dry_run: bool = False, batch_id=None, actor=None) 
         try:
             with transaction.atomic():
                 event.save(
-                    actor=actor or row.batch.created_by,
+                    actor=actor,
                     expected_version=event.version,
                 )
                 if link is not None:

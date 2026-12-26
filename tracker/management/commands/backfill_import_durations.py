@@ -37,6 +37,8 @@ class Command(BaseCommand):
             actor = user_model.objects.filter(username=actor_name).first()
             if actor is None:
                 raise CommandError(f'Unknown actor username: {actor_name}')
+        elif not options['dry_run']:
+            raise CommandError('--actor is required unless --dry-run is set.')
         counts = backfill_import_fields(
             dry_run=options['dry_run'],
             batch_id=options['batch'] or None,
