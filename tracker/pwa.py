@@ -85,7 +85,11 @@ const CACHE_PREFIX = {cache_prefix};
 const STATIC_PREFIX = {prefix};
 const SHELL = {shell};
 self.addEventListener('install', (event) => {{
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)));
+  event.waitUntil(
+    caches.open(CACHE).then((cache) =>
+      cache.addAll(SHELL.map((url) => new Request(url, {{ cache: 'reload' }})))
+    )
+  );
   self.skipWaiting();
 }});
 self.addEventListener('activate', (event) => {{
@@ -114,12 +118,9 @@ self.addEventListener('fetch', (event) => {{
     return;
   }}
   event.respondWith(
-    caches.match(event.request).then((cached) => {{
-      if (cached) {{
-        return cached;
-      }}
-      return fetch(event.request);
-    }})
+    fetch(event.request)
+      .then((response) => (response && response.ok ? response : caches.match(event.request).then((cached) => cached || response)))
+      .catch(() => caches.match(event.request))
   );
 }});
 """.strip()
