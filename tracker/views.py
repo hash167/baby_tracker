@@ -1431,6 +1431,14 @@ def feed_act(request):
     if action == 'save':
         if not request.headers.get('HX-Request'):
             return redirect('history')
+        if event.feed_state == Event.FeedState.ACTIVE:
+            response = render(
+                request,
+                'tracker/feed_breast.html',
+                _feed_sheet_context(request, event=event),
+            )
+            response['HX-Trigger'] = '{"refresh-timeline": true}'
+            return response
         response = render(
             request,
             'tracker/save_result.html',

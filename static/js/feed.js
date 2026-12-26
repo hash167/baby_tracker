@@ -305,6 +305,8 @@
     }
     var form = event.detail.elt;
     if (!form || !form.matches || !form.matches('[data-feed-form]')) return;
+    var trigger = xhr.getResponseHeader('HX-Trigger') || '';
+    if (trigger.indexOf('close-feed') === -1) return;
     closeFeed();
   });
 })();
