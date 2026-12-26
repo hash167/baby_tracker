@@ -172,7 +172,8 @@
 
   function refreshTimeline() {
     var root = document.getElementById('history-tab');
-    var target = document.getElementById('timeline');
+    var rangePanel = document.getElementById('range-panel');
+    var target = rangePanel || document.getElementById('timeline');
     if (!root || !target || !window.htmx || !root.getAttribute('data-partial-url')) return;
     var markerUrl = root.getAttribute('data-marker-url');
     if (markerUrl) {
@@ -184,7 +185,7 @@
         .catch(function () {});
     }
     htmx.ajax('GET', root.getAttribute('data-partial-url'), {
-      target: '#timeline',
+      target: rangePanel ? '#range-panel' : '#timeline',
       swap: 'innerHTML',
     });
   }

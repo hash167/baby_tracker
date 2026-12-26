@@ -90,3 +90,61 @@ def ago(delta):
     if hours:
         return f'{hours}h {minutes}m'
     return f'{minutes}m'
+
+
+@register.filter
+def duration(seconds):
+    if seconds is None:
+        return 'unknown'
+    total = int(seconds)
+    sign = '-' if total < 0 else ''
+    total = abs(total)
+    minutes, secs = divmod(total, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f'{sign}{hours}:{minutes:02d}:{secs:02d}'
+    return f'{sign}{minutes}:{secs:02d}'
+
+
+@register.filter
+def ml(value):
+    if value is None:
+        return 'unknown'
+    number = float(value)
+    if number.is_integer():
+        number = int(number)
+    else:
+        number = round(number, 1)
+    return f'{number} ml'
+
+
+@register.filter
+def one_decimal(value):
+    if value is None:
+        return '0'
+    return f'{float(value):.1f}'
+
+
+@register.filter
+def signed(value):
+    number = float(value or 0)
+    rounded = f'{abs(number):.1f}'
+    if number > 0:
+        return f'+{rounded}'
+    if number < 0:
+        return f'−{rounded}'
+    return '0'
+
+
+@register.filter
+def gap(seconds):
+    if seconds is None:
+        return '—'
+    total = int(round(float(seconds)))
+    if total < 0:
+        total = 0
+    minutes, _secs = divmod(total, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f'{hours}h {minutes}m'
+    return f'{minutes}m'

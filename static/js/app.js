@@ -8,13 +8,32 @@
     }
   });
 
+  function historyPartialTarget() {
+    return document.getElementById('range-panel') ? '#range-panel' : '#timeline';
+  }
+
+  function syncHistoryPartialUrl() {
+    var tab = document.getElementById('history-tab');
+    var panel = document.querySelector('#range-panel [data-range]');
+    if (!tab || !panel) return;
+    var current = tab.getAttribute('data-partial-url') || '';
+    var base = current.split('?')[0];
+    if (!base) return;
+    var next = base + '?range=' + encodeURIComponent(panel.getAttribute('data-range') || '24h');
+    var kind = panel.getAttribute('data-kind') || '';
+    if (kind) next += '&kind=' + encodeURIComponent(kind);
+    tab.setAttribute('data-partial-url', next);
+    tab.setAttribute('data-kind', kind);
+  }
+
   function refreshTimeline() {
     var tab = document.getElementById('history-tab');
-    var timeline = document.getElementById('timeline');
-    if (!tab || !timeline || !window.htmx) return;
+    if (!tab || !window.htmx) return;
     var url = tab.getAttribute('data-partial-url');
     if (!url) return;
-    htmx.ajax('GET', url, { target: '#timeline', swap: 'innerHTML' });
+    var target = historyPartialTarget();
+    if (!document.querySelector(target)) return;
+    htmx.ajax('GET', url, { target: target, swap: 'innerHTML' });
   }
 
   function formatDuration(seconds) {
@@ -89,7 +108,10 @@
       });
     }
 
-    document.body.addEventListener('htmx:afterSwap', paintLiveTimers);
+    document.body.addEventListener('htmx:afterSwap', function () {
+      syncHistoryPartialUrl();
+      paintLiveTimers();
+    });
     window.addEventListener('pageshow', paintLiveTimers);
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'visible') paintLiveTimers();

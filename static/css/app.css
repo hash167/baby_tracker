@@ -369,6 +369,20 @@ button.hero-feed, button.hero-pump, button.hero-sleep { width: auto; margin: 0 0
 .range-switch { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0.75rem 0; padding: 0.3rem; background: #171b28; border-radius: 14px; }
 .range-switch a { display: flex; align-items: center; justify-content: center; flex: 1 1 30%; min-height: 48px; padding: 0.4rem 0.35rem; border-radius: 12px; color: #f4f6fb; font-weight: 700; text-align: center; text-decoration: none; }
 .range-switch a[aria-current="page"] { background: #1d4ed8; color: #ffffff; }
+.kind-switch { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0.35rem 0 0.2rem; padding-bottom: 0.15rem; }
+.kind-switch a { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0.35rem 0.85rem; border-radius: 999px; background: transparent; color: #f4f6fb; font-weight: 700; text-decoration: none; border: 1px solid #3d4558; }
+.kind-switch a[aria-current="page"] { background: #1d4ed8; border-color: #1d4ed8; color: #ffffff; }
+#history-more button { margin-top: 0.6rem; }
+.summary-card { background: #2b303f; color: #f4f6fb; border: 1px solid var(--line); border-radius: 14px; padding: 0.75rem 0.85rem; margin-bottom: 0.5rem; }
+.summary-card h2 { margin-top: 0; }
+.kind-counts { list-style: none; display: flex; flex-wrap: wrap; gap: 0.35rem 0.9rem; padding: 0; margin: 0.4rem 0 0; }
+.trend-card { margin: 1rem 0 0; }
+.chart { width: 100%; height: auto; display: block; }
+.trend-scroll { overflow-x: auto; }
+.trend-table { width: 100%; border-collapse: collapse; font-size: 0.95rem; }
+.trend-table caption { text-align: left; font-weight: 700; margin-bottom: 0.3rem; }
+.trend-table th, .trend-table td { padding: 0.25rem 0.4rem; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+.trend-table th[scope="row"], .trend-table thead th:first-child { text-align: left; }
 .sheet-list { list-style: none; padding: 0; margin: 0.6rem 0 0; }
 .sheet-list li { display: flex; align-items: center; gap: 0.7rem; padding: 0.7rem 0; border-top: 1px solid var(--line); }
 .sheet-name { margin: 0; font-weight: 700; }
