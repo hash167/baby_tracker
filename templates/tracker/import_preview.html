@@ -66,6 +66,22 @@
         {% endfor %}
       </ul>
     {% endfor %}
+    {% if off_page_changed and batch.status == 'staged' %}
+      <h2>Changed records on other pages ({{ off_page_changed|length }})</h2>
+      <ul class="events">
+        {% for row in off_page_changed %}
+          <li>
+            <p>Row {{ row.row_number }} · {{ row.record_type|default:"blank" }} · {{ row.classification }} · {{ row.disposition }}</p>
+            <label>Changed record
+              <select name="decision-{{ row.pk }}">
+                <option value="keep" {% if row.decision != 'apply' %}selected{% endif %}>Keep existing</option>
+                <option value="apply" {% if row.decision == 'apply' %}selected{% endif %}>Apply update</option>
+              </select>
+            </label>
+          </li>
+        {% endfor %}
+      </ul>
+    {% endif %}
     {% if batch.status == 'staged' %}
       <button type="submit">Save choices</button>
       <label class="choice"><input type="checkbox" name="skip_errors" value="1"> Skip rows with errors</label>

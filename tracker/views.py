@@ -2491,9 +2491,17 @@ def _import_preview_context(request, batch, *, error=''):
     page_count = max((row_count + PREVIEW_PAGE_SIZE - 1) // PREVIEW_PAGE_SIZE, 1)
     page = min(_preview_page(request), page_count)
     start = (page - 1) * PREVIEW_PAGE_SIZE
+    page_rows = list(rows_qs[start : start + PREVIEW_PAGE_SIZE])
+    page_pks = [row.pk for row in page_rows]
+    off_page_changed = list(
+        batch.rows.filter(disposition='changed')
+        .exclude(pk__in=page_pks)
+        .order_by('row_number')
+    )
     return {
         'batch': batch,
-        'rows': list(rows_qs[start : start + PREVIEW_PAGE_SIZE]),
+        'rows': page_rows,
+        'off_page_changed': off_page_changed,
         'members': members,
         'name_rows': name_rows,
         'error': error,
