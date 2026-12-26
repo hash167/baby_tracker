@@ -85,6 +85,10 @@ def test_content_security_policy_header():
     assert "default-src 'self'" in policy
     assert "frame-ancestors 'none'" in policy
     assert response['Referrer-Policy'] == 'same-origin'
+    base_html = (ROOT / 'templates' / 'base.html').read_text()
+    assert 'name="htmx-config"' in base_html
+    assert '"includeIndicatorStyles": false' in base_html
+    assert '"allowEval": false' in base_html
 
 
 def test_alert_window_ignores_a_single_blip():
