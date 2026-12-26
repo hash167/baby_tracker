@@ -621,6 +621,25 @@ def test_pump_review_fixes_finish_duration_auth_keys_and_bad_version(client):
     assert switched_sides.archive['volume_ml'] == 70
     assert switched_sides.archive['duration_seconds'] == 300
 
+    # A follow-up notes-only edit in sides mode with blank side fields keeps volume_ml.
+    follow_up_sides, _r = save_pump(
+        actor=parent,
+        baby=baby,
+        occurred_at=t0,
+        mode='sides',
+        notes='second edit with blank side fields',
+        left_ml='',
+        right_ml='',
+        total_ml='',
+        total_seconds=None,
+        idempotency_key='rev-switch-back-sides-2',
+        event_id=switched_sides.pk,
+        expected_version=switched_sides.version,
+        now=t0 + timedelta(minutes=7),
+    )
+    assert follow_up_sides.archive['volume_ml'] == 70
+    assert follow_up_sides.archive['duration_seconds'] == 300
+
     # Validation error re-render echoes submitted total_hours and total_minutes.
     err = client.post(
         '/pumps/',

@@ -928,16 +928,18 @@ def _diaper_error_overrides(request):
     }
 
 
+_LOOKUP_ERRORS = (ValidationError, ValueError)
+
+
 def _diaper_error_event(request, event_id):
     if not event_id:
         return None
     try:
-        parsed_id = uuid.UUID(str(event_id))
-    except ValueError:
+        return Event.objects.filter(
+            pk=event_id, household=request.household, kind=Event.Kind.DIAPER
+        ).first()
+    except _LOOKUP_ERRORS:
         return None
-    return Event.objects.filter(
-        pk=parsed_id, household=request.household, kind=Event.Kind.DIAPER
-    ).first()
 
 
 @require_GET
@@ -1922,15 +1924,13 @@ def _posted_duration(request):
 def _pump_error_event(baby, event_id):
     if event_id:
         try:
-            parsed_id = uuid.UUID(str(event_id))
-        except ValueError:
-            parsed_id = None
-        if parsed_id is not None:
             found = Event.objects.filter(
-                pk=parsed_id, baby=baby, kind=Event.Kind.PUMP
+                pk=event_id, baby=baby, kind=Event.Kind.PUMP
             ).first()
-            if found is not None:
-                return found
+        except _LOOKUP_ERRORS:
+            found = None
+        if found is not None:
+            return found
     return open_pump(baby) if baby is not None else None
 
 
@@ -2078,17 +2078,16 @@ def pump_act(request):
             target = current
         elif event_id:
             try:
-                parsed_id = uuid.UUID(str(event_id))
-            except ValueError:
+                target = (
+                    Event.objects.filter(
+                        pk=event_id, baby=baby, kind=Event.Kind.PUMP
+                    ).first()
+                    or current
+                )
+            except _LOOKUP_ERRORS:
                 raise ValidationError(
                     {'event_id': 'Check your input and try again.'}
                 ) from None
-            target = (
-                Event.objects.filter(
-                    pk=parsed_id, baby=baby, kind=Event.Kind.PUMP
-                ).first()
-                or current
-            )
         else:
             target = current
         if target is not None and not can_edit_event(request.membership, target):

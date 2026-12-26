@@ -466,10 +466,15 @@ def _apply_amounts(
         event.right_seconds = 0
     else:
         side_sum = _sum_ml(left_ml, right_ml)
+        had_sides = (
+            archive.get('left_ml') is not None or archive.get('right_ml') is not None
+        )
         if side_sum is not None:
             volume = side_sum
-        elif previous_mode == 'total' or total_ml is not None:
-            volume = total_ml if total_ml is not None else previous_volume
+        elif total_ml is not None:
+            volume = total_ml
+        elif previous_mode == 'total' or not had_sides:
+            volume = previous_volume
         else:
             volume = None
         archive['left_ml'] = left_ml
