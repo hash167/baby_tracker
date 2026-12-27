@@ -331,3 +331,35 @@ def test_default_tab_and_pwa_start_url_open_activity(client):
     manifest = client.get('/manifest.webmanifest')
     assert manifest.status_code == 200
     assert json.loads(manifest.content.decode())['start_url'] == '/'
+
+
+def test_legacy_path_day_applies_filters_and_keeps_them_on_partial_url(client):
+    _household, baby, parent = _parent(client, username='synth_legacy_filters')
+    _save(
+        parent,
+        baby,
+        kind=Event.Kind.PUMP,
+        occurred_at=datetime(2026, 11, 19, 9, 0, tzinfo=UTC),
+        archive={'volume_ml': 30},
+        notes='legacy pump note',
+    )
+    _save(
+        parent,
+        baby,
+        kind=Event.Kind.DIAPER,
+        diaper_type=Event.DiaperType.WET,
+        occurred_at=datetime(2026, 11, 19, 10, 0, tzinfo=UTC),
+        notes='legacy diaper note',
+    )
+    page = client.get('/timeline/2026-11-19/?kind=pump')
+    body = page.content.decode()
+    assert 'legacy pump note' in body
+    assert 'legacy diaper note' not in body
+    assert 'data-partial-url="/timeline/partial/?day=2026-11-19&amp;kind=pump"' in body
+    partial = client.get('/timeline/partial/?day=2026-11-19&kind=pump')
+    assert 'legacy diaper note' not in partial.content.decode()
+
+
+def test_pump_duration_editor_prefills_seconds():
+    js = open('static/js/pump.js', encoding='utf-8').read()
+    assert "['total_seconds', '#pump-seconds']" in js

@@ -225,6 +225,17 @@
       var entry = node.querySelector('[data-duration-entry]');
       if (entry) {
         entry.hidden = false;
+        [
+          ['total_hours', '#pump-hours'],
+          ['total_minutes', '#pump-minutes'],
+          ['total_seconds', '#pump-seconds'],
+        ].forEach(function (pair) {
+          var input = entry.querySelector('input[name="' + pair[0] + '"]');
+          var shown = node.querySelector(pair[1]);
+          if (input && !input.value && shown) {
+            input.value = (shown.textContent || '0').trim();
+          }
+        });
         var first = entry.querySelector('input');
         if (first) first.focus();
       }

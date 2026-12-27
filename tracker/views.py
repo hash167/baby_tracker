@@ -1189,6 +1189,12 @@ def _range_context(request, key):
 def _timeline_partial_context(request, day):
     baby = _baby(request)
     events = list(events_on_day(baby, day)) if baby is not None else []
+    categories, notes_only = _history_filters_from(request)
+    kinds = selected_event_kinds(categories)
+    if kinds:
+        events = [event for event in events if event.kind in kinds]
+    if notes_only:
+        events = [event for event in events if event.notes]
     last_diaper = latest_diaper(baby) if baby else None
     return {
         'range_mode': False,
@@ -1217,7 +1223,12 @@ def _timeline_context(request, day):
         'active_tab': 'history',
         'previous_day': day - timedelta(days=1),
         'next_day': day + timedelta(days=1),
-        'partial_url': f'{reverse("timeline-partial")}?day={day.isoformat()}',
+        'partial_url': f'{reverse("timeline-partial")}?'
+        + filter_query_params(
+            categories=categories,
+            notes_only=notes_only,
+            extra={'day': day.isoformat()},
+        ),
         'marker': change_marker(baby) if baby else '0',
         'idempotency_key': str(uuid.uuid4()),
     }
