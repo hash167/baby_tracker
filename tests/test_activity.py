@@ -351,7 +351,7 @@ def test_summary_includes_overnight_overlap_and_mixed_bottle_is_labeled_mixed(cl
     assert b'Solids' in summary_page.content
 
 
-def test_activity_rows_open_edit_sheets_without_htmx_boost(client):
+def test_activity_rows_open_edit_sheets_without_htmx_boost(client, monkeypatch):
     """Saved Activity rows must not inherit body hx-boost.
 
     Each row is an <a href="/history/"> fallback. The sheet scripts call
@@ -359,7 +359,10 @@ def test_activity_rows_open_edit_sheets_without_htmx_boost(client):
     would otherwise navigate to History instead of opening the editor.
     """
     _household, baby, parent = _parent(client, username='synth_activity_boost')
-    now = datetime.now(UTC)
+    # Pin to midday UTC so all four rows stay on the current local day with
+    # distinct past timestamps even when the test runs right after midnight.
+    now = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+    monkeypatch.setattr('django.utils.timezone.now', lambda: now)
     for index in range(4):
         stamp = now - timedelta(minutes=10 + index)
         save_sleep(
