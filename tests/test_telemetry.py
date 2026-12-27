@@ -983,6 +983,85 @@ def test_in_place_redaction_replaces_instrumentation_scope():
     provider.shutdown()
 
 
+def test_unset_otlp_endpoint_is_a_noop(monkeypatch):
+    from config.telemetry import otlp_traces_endpoint
+
+    monkeypatch.delenv('OTEL_EXPORTER_OTLP_ENDPOINT', raising=False)
+    monkeypatch.delenv('OTEL_EXPORTER_OTLP_TRACES_ENDPOINT', raising=False)
+    assert otlp_traces_endpoint() is None
+    monkeypatch.setenv('OTEL_EXPORTER_OTLP_ENDPOINT', 'http://otel-collector:4318')
+    assert otlp_traces_endpoint() == 'http://otel-collector:4318/v1/traces'
+
+
+def test_setup_does_not_attach_otlp_when_endpoint_unset(monkeypatch):
+    import config.telemetry as telemetry
+
+    monkeypatch.delenv('OTEL_EXPORTER_OTLP_ENDPOINT', raising=False)
+    monkeypatch.delenv('OTEL_EXPORTER_OTLP_TRACES_ENDPOINT', raising=False)
+    provider = TracerProvider(resource=safe_resource())
+    telemetry._attach_otlp_exporter(provider)
+    processors = provider._active_span_processor._span_processors
+    assert processors == ()
+    assert telemetry._otlp_processor is None
+    provider.shutdown()
+
+
+def test_rebind_after_fork_replaces_the_otlp_processor(monkeypatch):
+    import os
+
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+    import config.telemetry as telemetry
+
+    monkeypatch.setenv('OTEL_EXPORTER_OTLP_ENDPOINT', 'http://127.0.0.1:9')
+    provider = trace.get_tracer_provider()
+    telemetry._attach_otlp_exporter(provider)
+    first = telemetry._otlp_processor
+    assert isinstance(first, BatchSpanProcessor)
+    parent_pid = os.getpid()
+    monkeypatch.setattr(telemetry, '_configured', True)
+    monkeypatch.setattr(telemetry, '_configured_pid', parent_pid)
+    monkeypatch.setattr(telemetry.os, 'getpid', lambda: parent_pid + 1)
+    try:
+        assert telemetry.rebind_export_after_fork() is True
+        second = telemetry._otlp_processor
+        assert isinstance(second, BatchSpanProcessor)
+        assert second is not first
+        processors = provider._active_span_processor._span_processors
+        assert first not in processors
+        assert second in processors
+    finally:
+        leftover = telemetry._otlp_processor
+        if leftover is not None:
+            telemetry._drop_span_processor(provider, leftover)
+            leftover.shutdown()
+        telemetry._drop_span_processor(provider, first)
+        first.shutdown()
+        telemetry._otlp_processor = None
+
+
+def test_gunicorn_post_fork_rebinds_export(monkeypatch):
+    from pathlib import Path
+
+    from config.gunicorn import post_fork
+
+    called = {'n': 0}
+
+    def fake_rebind():
+        called['n'] += 1
+        return True
+
+    monkeypatch.setattr(
+        'config.telemetry.rebind_export_after_fork',
+        fake_rebind,
+    )
+    post_fork(object(), object())
+    assert called['n'] == 1
+    dockerfile = (Path(__file__).resolve().parents[1] / 'Dockerfile').read_text()
+    assert 'python:config.gunicorn' in dockerfile
+
+
 def test_unhashable_functional_attributes_are_ignored(exported_spans):
     from opentelemetry import trace
 

@@ -22,3 +22,6 @@ data:
   TIMELINE_POLL_MS: "5000"
   READY_TIMEOUT_SECONDS: "2"
   WEB_CONCURRENCY: "2"
+  # In-cluster collector. Leave unset in local/dev so export stays off.
+  OTEL_SERVICE_NAME: baby-tracker
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318

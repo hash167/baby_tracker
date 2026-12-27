@@ -7,9 +7,10 @@ resources:
   - postgres.yaml
   - app.yaml
   - backup-cronjob.yaml
+  - otel-collector.yaml
 # migrate-job.yaml and bootstrap-job.yaml are Jobs with immutable specs.
 # Apply migrate-job.yaml (delete any prior run first) and wait for completion
 # before rolling the Deployment; apply bootstrap-job.yaml once on first install.
-# otel-collector.yaml is optional. Apply it only when Secret baby-tracker-otel
-# exists. The app runs with tracing export off when OTEL_EXPORTER_OTLP_ENDPOINT
-# is unset.
+# Create Secret baby-tracker-otel with HONEYCOMB_API_KEY before applying.
+# The collector reads that key. The app exports OTLP to the collector and
+# does not hold a vendor key.

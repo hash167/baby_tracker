@@ -147,6 +147,9 @@ _ROUTE_SEGMENT = re.compile(r'^(?:[A-Za-z0-9_.-]+|\{[A-Za-z_][A-Za-z0-9_]*\})$')
 _LEAK_CHARS = frozenset('@?=&\n\r\t<>\'"`%')
 
 _configured = False
+_configured_pid: int | None = None
+_otlp_processor = None
+_fork_hook_registered = False
 _memory_exporter = None
 _route_templates: dict[str, frozenset[str]] = {}
 _error_classes: frozenset[str] | None = None
@@ -232,15 +235,19 @@ def build_otlp_exporter(endpoint: str):
 
 def setup_telemetry() -> bool:
     """Install tracing. Returns False if setup failed. Never raises."""
-    global _configured
-    if _configured:
+    global _configured, _configured_pid
+    pid = os.getpid()
+    if _configured and _configured_pid == pid:
         return True
+    if _configured and _configured_pid != pid:
+        return rebind_export_after_fork()
     if os.environ.get('OTEL_SDK_DISABLED', '').strip().lower() in {
         '1',
         'true',
         'yes',
     }:
         _configured = True
+        _configured_pid = pid
         return True
     try:
         _setup_telemetry()
@@ -250,9 +257,69 @@ def setup_telemetry() -> bool:
             exc_info=True,
         )
         _configured = True
+        _configured_pid = pid
         return False
     _configured = True
+    _configured_pid = pid
+    _register_fork_hook()
     return True
+
+
+def rebind_export_after_fork() -> bool:
+    """Rebuild the OTLP exporter in a forked worker. Never raises.
+
+    Gunicorn ``post_fork`` runs before Django loads unless ``--preload`` is
+    set. When tracing is not installed yet, this is a no-op and
+    ``TrackerConfig.ready`` installs it in the worker. After a preload fork,
+    the inherited ``requests.Session`` is replaced so export does not reuse a
+    parent connection pool. The inherited BatchSpanProcessor is detached
+    without shutdown: joining its thread in the child can hang.
+    """
+    global _configured_pid, _otlp_processor, _memory_exporter
+    if not _configured:
+        return True
+    pid = os.getpid()
+    if _configured_pid == pid:
+        return True
+    try:
+        provider = trace.get_tracer_provider()
+        if _otlp_processor is not None:
+            _drop_span_processor(provider, _otlp_processor)
+            _otlp_processor = None
+        _memory_exporter = None
+        _attach_otlp_exporter(provider)
+        _instrument()
+    except Exception:
+        logger.warning(
+            'OpenTelemetry fork rebind failed; requests continue without export',
+            exc_info=True,
+        )
+        _configured_pid = pid
+        return False
+    _configured_pid = pid
+    return True
+
+
+def _register_fork_hook() -> None:
+    global _fork_hook_registered
+    if _fork_hook_registered or not hasattr(os, 'register_at_fork'):
+        return
+    os.register_at_fork(after_in_child=rebind_export_after_fork)
+    _fork_hook_registered = True
+
+
+def _drop_span_processor(provider, processor) -> None:
+    multi = getattr(provider, '_active_span_processor', None)
+    if multi is None:
+        return
+    lock = getattr(multi, '_lock', None)
+    current = getattr(multi, '_span_processors', ())
+    kept = tuple(item for item in current if item is not processor)
+    if lock is None:
+        multi._span_processors = kept
+        return
+    with lock:
+        multi._span_processors = kept
 
 
 def memory_exporter():
@@ -431,17 +498,7 @@ def _setup_telemetry() -> None:
     _disable_content_capture()
     provider = TracerProvider(resource=safe_resource())
     provider.add_span_processor(SanitizingSpanProcessor())
-    endpoint = otlp_traces_endpoint()
-    if endpoint:
-        from opentelemetry.sdk.trace.export import BatchSpanProcessor
-
-        provider.add_span_processor(
-            BatchSpanProcessor(
-                SanitizingSpanExporter(build_otlp_exporter(endpoint)),
-                schedule_delay_millis=5000,
-                export_timeout_millis=2000,
-            )
-        )
+    _attach_otlp_exporter(provider)
     trace.set_tracer_provider(provider)
     # set_tracer_provider is a no-op when a provider is already installed,
     # for example by opentelemetry-instrument. Instrumenting anyway would
@@ -452,6 +509,23 @@ def _setup_telemetry() -> None:
         _shutdown_provider(provider)
         raise RuntimeError('OpenTelemetry tracer provider was already installed')
     _instrument()
+
+
+def _attach_otlp_exporter(provider) -> None:
+    """Export to the collector when an endpoint is set. Unset is a no-op."""
+    global _otlp_processor
+    endpoint = otlp_traces_endpoint()
+    if not endpoint:
+        _otlp_processor = None
+        return
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+    _otlp_processor = BatchSpanProcessor(
+        SanitizingSpanExporter(build_otlp_exporter(endpoint)),
+        schedule_delay_millis=5000,
+        export_timeout_millis=2000,
+    )
+    provider.add_span_processor(_otlp_processor)
 
 
 def _disable_content_capture() -> None:
