@@ -1,7 +1,7 @@
 # Local PostgreSQL for development and pytest (major version aligned with planned production).
 services:
   db:
-    image: postgres:16
+    image: postgres:19
     environment:
       POSTGRES_DB: baby_tracker
       POSTGRES_USER: baby_tracker
