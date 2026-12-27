@@ -21,7 +21,7 @@
       <span class="blob blob-feed">{% include "tracker/icon_breast.html" %}</span>
       <div>
         <p class="sheet-name">Breastfeed</p>
-        <p>{{ summary.breast.count }} · {{ summary.breast.total }} · L {{ summary.breast.left }} · R {{ summary.breast.right }}</p>
+        <p>{{ summary.breast.total }} · L {{ summary.breast.left }} · R {{ summary.breast.right }}</p>
       </div>
       <span class="pill">{{ summary.breast.count }}</span>
     </li>
@@ -29,7 +29,7 @@
       <span class="blob blob-feed">{% include "tracker/icon_bottle.html" %}</span>
       <div>
         <p class="sheet-name">Bottle feed</p>
-        <p>{{ summary.bottle.count }} · {{ summary.bottle.floz }} · {{ summary.bottle.ml }}</p>
+        <p>{{ summary.bottle.floz }} · {{ summary.bottle.ml }}</p>
         <p class="muted">Breast milk {{ summary.bottle.breast_ml }} · Formula {{ summary.bottle.formula_ml }}</p>
       </div>
       <span class="pill pill-feed">{{ summary.bottle.count }}</span>
@@ -38,7 +38,7 @@
       <span class="blob blob-feed">{% include "tracker/icon_bottle.html" %}</span>
       <div>
         <p class="sheet-name">Solids</p>
-        <p>{{ summary.solids.count }} {% if summary.solids.count == 1 %}meal{% else %}meals{% endif %}</p>
+        <p>{% if summary.solids.count == 1 %}meal{% else %}meals{% endif %}</p>
       </div>
       <span class="pill pill-feed">{{ summary.solids.count }}</span>
     </li>
@@ -46,7 +46,7 @@
       <span class="blob blob-pump">{% include "tracker/icon_pump.html" %}</span>
       <div>
         <p class="sheet-name">Pump</p>
-        <p>{{ summary.pump.count }} · {{ summary.pump.ml }}</p>
+        <p>{{ summary.pump.ml }}</p>
       </div>
       <span class="pill pill-pump">{{ summary.pump.count }}</span>
     </li>
@@ -62,7 +62,7 @@
       <span class="blob blob-sleep">{% include "tracker/icon_moon.html" %}</span>
       <div>
         <p class="sheet-name">Sleep</p>
-        <p>{{ summary.sleep.count }} · {{ summary.sleep.hours }}</p>
+        <p>{{ summary.sleep.duration }}</p>
       </div>
       <span class="pill pill-sleep">{{ summary.sleep.count }}</span>
     </li>
