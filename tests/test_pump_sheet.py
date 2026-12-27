@@ -658,3 +658,94 @@ def test_pump_review_fixes_finish_duration_auth_keys_and_bad_version(client):
     body = err.content.decode()
     assert 'name="total_hours" inputmode="numeric" value="1"' in body
     assert 'name="total_minutes" inputmode="numeric" value="25"' in body
+
+
+def test_pump_sheet_supports_seconds_in_display_and_manual_entry(client):
+    _household, baby, _parent_user = _parent(client, username='synth_pump_seconds')
+    sheet = client.get('/pumps/sheet/')
+    assert sheet.status_code == 200
+    sheet_body = sheet.content.decode()
+    assert 'id="pump-seconds">0<' in sheet_body
+    assert 'name="total_seconds"' in sheet_body
+    assert '0 H 0 M 0 S' in sheet_body
+
+    when = (timezone.now() - timedelta(minutes=15)).strftime('%Y-%m-%dT%H:%M')
+    saved = client.post(
+        '/pumps/',
+        {
+            'action': 'save',
+            'mode': 'total',
+            'total_hours': '0',
+            'total_minutes': '12',
+            'total_seconds': '35',
+            'total_ml': '45',
+            'occurred_at': when,
+            'notes': 'seconds test',
+            'idempotency_key': 'pump-hms-save',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert saved.status_code == 200
+    pump = Event.objects.get(baby=baby, kind=Event.Kind.PUMP)
+    assert pump.archive['duration_seconds'] == 12 * 60 + 35
+
+    reopened = client.get(f'/pumps/sheet/?event={pump.pk}')
+    assert reopened.status_code == 200
+    reopened_body = reopened.content.decode()
+    assert 'id="pump-minutes">12<' in reopened_body
+    assert 'id="pump-seconds">35<' in reopened_body
+    assert '0 H 12 M 35 S' in reopened_body
+
+    secs_only = client.post(
+        '/pumps/',
+        {
+            'action': 'save',
+            'mode': 'total',
+            'total_hours': '',
+            'total_minutes': '',
+            'total_seconds': '42',
+            'total_ml': '10',
+            'occurred_at': when,
+            'idempotency_key': 'pump-secs-only',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert secs_only.status_code == 200
+    latest = (
+        Event.objects.filter(baby=baby, kind=Event.Kind.PUMP).exclude(pk=pump.pk).get()
+    )
+    assert latest.archive['duration_seconds'] == 42
+
+    neg = client.post(
+        '/pumps/',
+        {
+            'action': 'save',
+            'mode': 'total',
+            'total_hours': '0',
+            'total_minutes': '5',
+            'total_seconds': '-3',
+            'total_ml': '20',
+            'occurred_at': when,
+            'idempotency_key': 'pump-neg-secs',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert neg.status_code == 400
+    neg_body = neg.content.decode()
+    assert 'Duration cannot be negative.' in neg_body
+    assert 'name="total_seconds" inputmode="numeric" value="-3"' in neg_body
+    assert 'data-duration-entry hidden' not in neg_body
+
+    bad = client.post(
+        '/pumps/',
+        {
+            'action': 'save',
+            'mode': 'total',
+            'total_seconds': 'abc',
+            'occurred_at': when,
+            'idempotency_key': 'pump-bad-secs',
+        },
+        HTTP_HX_REQUEST='true',
+    )
+    assert bad.status_code == 400
+    assert 'whole numbers' in bad.content.decode()

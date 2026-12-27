@@ -21,6 +21,7 @@ from django.contrib.auth import (
 from django.contrib.auth.forms import PasswordChangeForm
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import Q
 from django.forms.utils import ErrorDict
 from django.http import Http404, HttpResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import redirect, render
@@ -99,6 +100,18 @@ from tracker.feeds import (
     last_side_used,
     log_timer_failure,
     open_feed,
+)
+from tracker.history_view import (
+    FILTER_CATEGORIES,
+    anchor_week_end,
+    build_day_detail,
+    build_week_grid,
+    build_week_strip,
+    filter_count,
+    filter_query_params,
+    parse_date_param,
+    parse_history_filters,
+    selected_event_kinds,
 )
 from tracker.models import Event
 from tracker.nara import (
@@ -268,6 +281,7 @@ def history(request, day=None):
         context.update(
             {
                 'active_tab': 'history',
+                'history_mode': 'range',
                 'baby': None,
                 'day': today,
                 'previous_day': today - timedelta(days=1),
@@ -288,6 +302,22 @@ def history(request, day=None):
         return denied
     if not can_view(request.membership):
         return HttpResponseForbidden('You cannot do that.')
+    day_param = (request.GET.get('day') or '').strip()
+    if day_param:
+        parsed_day = parse_date_param(day_param)
+        if parsed_day is None:
+            raise Http404()
+        return render(
+            request,
+            'tracker/history.html',
+            _day_history_context(request, parsed_day),
+        )
+    if (request.GET.get('view') or '').strip().lower() == 'week':
+        return render(
+            request,
+            'tracker/history.html',
+            _week_history_context(request),
+        )
     return render(
         request,
         'tracker/history.html',
@@ -923,6 +953,7 @@ def _before_pk(request):
 
 def _empty_range_context() -> dict:
     return {
+        'history_mode': 'range',
         'range_mode': True,
         'range_key': '24h',
         'kind': '',
@@ -934,18 +965,170 @@ def _empty_range_context() -> dict:
         'range_choices': RANGE_LINKS,
         'events': [],
         'summary': empty_history_summary(),
+        'week_strip': None,
+        'filter_categories': FILTER_CATEGORIES,
+        'selected_categories': [],
+        'notes_only': False,
+        'filters_count': 0,
+        'filter_partial_qs': '',
+        'clear_filters_url': '',
+        'range_url': '',
+    }
+
+
+def _history_filters_from(request) -> tuple[list[str], bool]:
+    source = request.POST if request.method == 'POST' else request.GET
+    return parse_history_filters(source)
+
+
+def _history_nav_context(
+    request,
+    *,
+    history_mode: str,
+    selected_day: date | None = None,
+    categories: list[str] | None = None,
+    notes_only: bool = False,
+    now: datetime | None = None,
+) -> dict:
+    now = now or timezone.now()
+    zone = zone_or_utc(request.household.timezone)
+    local_now = now.astimezone(zone)
+    today = local_now.date()
+    requested_week = parse_date_param(request.GET.get('week'))
+    week_end = anchor_week_end(today, requested_week, selected_day)
+    cats = list(categories or [])
+    week_strip = build_week_strip(
+        today=today,
+        week_end=week_end,
+        selected_day=selected_day,
+        categories=cats,
+        notes_only=notes_only,
+    )
+    base_path = reverse('history')
+    if history_mode == 'day' and selected_day is not None:
+        clear_extra = {
+            'day': selected_day.isoformat(),
+            'week': week_end.isoformat(),
+        }
+    elif history_mode == 'week':
+        clear_extra = {'view': 'week', 'week': week_end.isoformat()}
+    else:
+        clear_extra = {'range': _range_key(request)}
+    clear_qs = urlencode(clear_extra)
+    range_qs = filter_query_params(
+        categories=cats,
+        notes_only=notes_only,
+        extra={'range': _range_key(request)},
+    )
+    filter_partial_qs = filter_query_params(
+        categories=cats,
+        notes_only=notes_only,
+    )
+    return {
+        'history_mode': history_mode,
+        'week_strip': week_strip,
+        'week_end_iso': week_end.isoformat(),
+        'selected_day_iso': selected_day.isoformat() if selected_day else '',
+        'history_today_label': f'{local_now:%a}, {local_now:%b} {local_now.day}',
+        'filter_categories': FILTER_CATEGORIES,
+        'selected_categories': cats,
+        'notes_only': notes_only,
+        'filters_count': filter_count(cats, notes_only),
+        'filter_partial_qs': filter_partial_qs,
+        'clear_filters_url': f'{base_path}?{clear_qs}' if clear_qs else base_path,
+        'range_url': f'{base_path}?{range_qs}' if range_qs else base_path,
+    }
+
+
+def _week_history_context(request) -> dict:
+    baby = _baby(request)
+    now = timezone.now()
+    categories, notes_only = _history_filters_from(request)
+    nav = _history_nav_context(
+        request,
+        history_mode='week',
+        selected_day=None,
+        categories=categories,
+        notes_only=notes_only,
+        now=now,
+    )
+    week_end = nav['week_strip']['week_end']
+    week_grid = build_week_grid(
+        baby,
+        week_end=week_end,
+        categories=categories,
+        notes_only=notes_only,
+        now=now,
+    )
+    partial_qs = filter_query_params(
+        categories=categories,
+        notes_only=notes_only,
+        extra={'view': 'week', 'week': week_end.isoformat()},
+    )
+    return {
+        **nav,
+        'active_tab': 'history',
+        'range_mode': False,
+        'baby': baby,
+        'day': week_end,
+        'week_grid': week_grid,
+        'partial_url': f'{reverse("timeline-partial")}?{partial_qs}',
+        'marker': change_marker(baby) if baby else '0',
+        'idempotency_key': str(uuid.uuid4()),
+    }
+
+
+def _day_history_context(request, day: date) -> dict:
+    baby = _baby(request)
+    now = timezone.now()
+    categories, notes_only = _history_filters_from(request)
+    nav = _history_nav_context(
+        request,
+        history_mode='day',
+        selected_day=day,
+        categories=categories,
+        notes_only=notes_only,
+        now=now,
+    )
+    day_detail = build_day_detail(
+        baby,
+        day,
+        categories=categories,
+        notes_only=notes_only,
+        now=now,
+    )
+    partial_qs = filter_query_params(
+        categories=categories,
+        notes_only=notes_only,
+        extra={'view': 'day', 'day': day.isoformat()},
+    )
+    return {
+        **nav,
+        'active_tab': 'history',
+        'range_mode': False,
+        'baby': baby,
+        'day': day,
+        'day_detail': day_detail,
+        'events': day_detail['events'],
+        'partial_url': f'{reverse("timeline-partial")}?{partial_qs}',
+        'marker': change_marker(baby) if baby else '0',
+        'idempotency_key': str(uuid.uuid4()),
     }
 
 
 def _range_context(request, key):
     baby = _baby(request)
     now = timezone.now()
-    kind = _history_kind(request)
+    categories, notes_only = _history_filters_from(request)
+    kind = categories[0] if len(categories) == 1 else ''
+    kinds = selected_event_kinds(categories)
     rows = (
-        events_in_range(baby, key, now=now, kinds=history_kinds(kind))
+        events_in_range(baby, key, now=now, kinds=kinds)
         if baby
         else Event.objects.none()
     )
+    if notes_only and baby is not None:
+        rows = rows.exclude(Q(notes__isnull=True) | Q(notes=''))
     limit = HISTORY_PAGE_SIZE if key in PAGED_RANGES else None
     events, next_before = slice_history(
         rows, before_pk=_before_pk(request), limit=limit, baby=baby
@@ -956,18 +1139,31 @@ def _range_context(request, key):
     continue_day = None
     before = _before_pk(request)
     if more_rows and baby is not None and before is not None:
-        cursor = (
-            events_in_range(baby, key, now=now, kinds=history_kinds(kind))
-            .filter(pk=before)
-            .first()
-        )
+        cursor_qs = events_in_range(baby, key, now=now, kinds=kinds)
+        if notes_only:
+            cursor_qs = cursor_qs.exclude(Q(notes__isnull=True) | Q(notes=''))
+        cursor = cursor_qs.filter(pk=before).first()
         if cursor is None:
             cursor = Event.all_objects.filter(
                 pk=before, baby=baby, household=baby.household
             ).first()
         if cursor is not None:
             continue_day = baby.household.local_date(cursor.occurred_at)
+    nav = _history_nav_context(
+        request,
+        history_mode='range',
+        selected_day=None,
+        categories=categories,
+        notes_only=notes_only,
+        now=now,
+    )
+    partial_qs = filter_query_params(
+        categories=categories,
+        notes_only=notes_only,
+        extra={'range': key},
+    )
     return {
+        **nav,
         'active_tab': 'history',
         'range_mode': True,
         'range_key': key,
@@ -984,6 +1180,7 @@ def _range_context(request, key):
         'since_diaper': time_since(last_diaper.occurred_at, now=now)
         if last_diaper
         else None,
+        'partial_url': f'{reverse("timeline-partial")}?{partial_qs}',
         'marker': change_marker(baby) if baby else '0',
         'idempotency_key': str(uuid.uuid4()),
     }
@@ -992,6 +1189,12 @@ def _range_context(request, key):
 def _timeline_partial_context(request, day):
     baby = _baby(request)
     events = list(events_on_day(baby, day)) if baby is not None else []
+    categories, notes_only = _history_filters_from(request)
+    kinds = selected_event_kinds(categories)
+    if kinds:
+        events = [event for event in events if event.kind in kinds]
+    if notes_only:
+        events = [event for event in events if event.notes]
     last_diaper = latest_diaper(baby) if baby else None
     return {
         'range_mode': False,
@@ -1006,11 +1209,26 @@ def _timeline_partial_context(request, day):
 def _timeline_context(request, day):
     context = _timeline_partial_context(request, day)
     baby = context['baby']
+    categories, notes_only = _history_filters_from(request)
+    nav = _history_nav_context(
+        request,
+        history_mode='legacy_day',
+        selected_day=day,
+        categories=categories,
+        notes_only=notes_only,
+    )
     return {
+        **nav,
         **context,
         'active_tab': 'history',
         'previous_day': day - timedelta(days=1),
         'next_day': day + timedelta(days=1),
+        'partial_url': f'{reverse("timeline-partial")}?'
+        + filter_query_params(
+            categories=categories,
+            notes_only=notes_only,
+            extra={'day': day.isoformat()},
+        ),
         'marker': change_marker(baby) if baby else '0',
         'idempotency_key': str(uuid.uuid4()),
     }
@@ -1077,7 +1295,21 @@ def timeline_partial(request):
         return denied
     if not can_view(request.membership):
         return HttpResponseForbidden('You cannot do that.')
+    view_mode = (request.GET.get('view') or '').strip().lower()
+    if view_mode == 'week':
+        return render(
+            request,
+            'tracker/history_week_grid.html',
+            _week_history_context(request),
+        )
     day_text = request.GET.get('day')
+    if view_mode == 'day' and day_text:
+        day = _day_from(request, day_text)
+        return render(
+            request,
+            'tracker/history_day_detail.html',
+            _day_history_context(request, day),
+        )
     if not day_text:
         context = _range_context(request, _range_key(request))
         if request.GET.get('more') == '1':
@@ -2375,18 +2607,20 @@ def _amount_text(value) -> str:
 def _posted_duration(request):
     hours = (request.POST.get('total_hours') or '').strip()
     minutes = (request.POST.get('total_minutes') or '').strip()
-    if hours == '' and minutes == '':
+    seconds = (request.POST.get('total_seconds') or '').strip()
+    if hours == '' and minutes == '' and seconds == '':
         return None
     try:
         hour_count = int(hours or '0')
         minute_count = int(minutes or '0')
+        second_count = int(seconds or '0')
     except ValueError as exc:
         raise ValidationError(
-            {'total_minutes': 'Enter hours and minutes as whole numbers.'}
+            {'total_minutes': 'Enter hours, minutes, and seconds as whole numbers.'}
         ) from exc
-    if hour_count < 0 or minute_count < 0:
+    if hour_count < 0 or minute_count < 0 or second_count < 0:
         raise ValidationError({'total_minutes': 'Duration cannot be negative.'})
-    return hour_count * 3600 + minute_count * 60
+    return hour_count * 3600 + minute_count * 60 + second_count
 
 
 def _pump_error_event(baby, event_id):
@@ -2423,7 +2657,7 @@ def _pump_sheet_context(request, *, event=None, error='', mode=None, overrides=N
         left, right, total, running = pump_elapsed(event, now=now)
         seconds = shown_duration(event, now=now)
     hours, remainder = divmod(int(seconds), 3600)
-    minutes = remainder // 60
+    minutes, secs = divmod(remainder, 60)
     start_at = event.occurred_at if event is not None else now
     overrides = overrides or {}
     if overrides.get('occurred_at'):
@@ -2460,8 +2694,10 @@ def _pump_sheet_context(request, *, event=None, error='', mode=None, overrides=N
         'duration_seconds': int(seconds),
         'duration_hours': hours,
         'duration_minutes': minutes,
+        'duration_seconds_part': secs,
         'posted_hours': overrides.get('total_hours', ''),
         'posted_minutes': overrides.get('total_minutes', ''),
+        'posted_seconds': overrides.get('total_seconds', ''),
         'left_ml': left_ml,
         'right_ml': right_ml,
         'total_ml': total_ml,
@@ -2492,9 +2728,14 @@ def _pump_error_overrides(request):
         'total_ml': (request.POST.get('total_ml') or '').strip(),
         'occurred_at': (request.POST.get('occurred_at') or '').strip(),
     }
-    if 'total_hours' in request.POST or 'total_minutes' in request.POST:
+    if (
+        'total_hours' in request.POST
+        or 'total_minutes' in request.POST
+        or 'total_seconds' in request.POST
+    ):
         overrides['total_hours'] = (request.POST.get('total_hours') or '').strip()
         overrides['total_minutes'] = (request.POST.get('total_minutes') or '').strip()
+        overrides['total_seconds'] = (request.POST.get('total_seconds') or '').strip()
     return overrides
 
 

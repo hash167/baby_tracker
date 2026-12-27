@@ -115,6 +115,8 @@
       <span class="unit">H</span>
       <span id="pump-minutes">{{ duration_minutes }}</span>
       <span class="unit">M</span>
+      <span id="pump-seconds">{{ duration_seconds_part }}</span>
+      <span class="unit">S</span>
       {% if editable %}
         <button type="button" class="pencil pump-pencil" data-edit-duration aria-label="Edit total time">✎</button>
       {% endif %}
@@ -127,12 +129,17 @@
       <input type="hidden" name="version" value="{{ event.version|default:'' }}">
       <input type="hidden" name="event_id" value="{{ event.pk|default:'' }}">
       <input type="hidden" name="occurred_at" id="pump-start-value" value="{{ start.local_value }}">
-      <label class="duration-entry" data-duration-entry{% if not posted_hours and not posted_minutes %} hidden{% endif %}>
-        Hours
-        <input name="total_hours" inputmode="numeric" value="{{ posted_hours }}" {% if not editable %}disabled{% endif %}>
-        Minutes
-        <input name="total_minutes" inputmode="numeric" value="{{ posted_minutes }}" {% if not editable %}disabled{% endif %}>
-      </label>
+      <div class="duration-entry" data-duration-entry{% if not posted_hours and not posted_minutes and not posted_seconds %} hidden{% endif %}>
+        <label>Hours
+          <input name="total_hours" inputmode="numeric" value="{{ posted_hours }}" {% if not editable %}disabled{% endif %}>
+        </label>
+        <label>Minutes
+          <input name="total_minutes" inputmode="numeric" value="{{ posted_minutes }}" {% if not editable %}disabled{% endif %}>
+        </label>
+        <label>Seconds
+          <input name="total_seconds" inputmode="numeric" value="{{ posted_seconds }}" {% if not editable %}disabled{% endif %}>
+        </label>
+      </div>
       <button type="button" class="sleep-row" data-toggle-picker="start" aria-expanded="false"{% if not editable %} disabled{% endif %}>
         <span>Start Time</span>
         <span data-start-label>{{ start_label }}</span>
@@ -141,7 +148,7 @@
       <div class="wheel" data-picker="start" hidden>
         {% include "tracker/sleep_wheel.html" with picked=start %}
       </div>
-      <p class="sleep-row static-row"><span>Total Time</span><span id="pump-total-time">{{ duration_hours }} H {{ duration_minutes }} M</span></p>
+      <p class="sleep-row static-row"><span>Total Time</span><span id="pump-total-time">{{ duration_hours }} H {{ duration_minutes }} M {{ duration_seconds_part }} S</span></p>
       <div data-amount-panel="sides" {% if mode != 'sides' %}hidden{% endif %}>
         <label>Left Side Amount
           <input name="left_ml" inputmode="decimal" autocomplete="off" data-pump-ml="left" value="{{ left_ml }}" {% if not editable %}disabled{% endif %}>
