@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+
+{% block title %}Babies · Baby Tracker{% endblock %}
+
+{% block content %}
+<section class="card">
+  <h1>Babies</h1>
+  <p class="muted">Everyone in this household can open every baby. Your selected baby is saved to your account.</p>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  <ul class="baby-list">
+    {% for row in babies %}
+      <li class="baby-row{% if baby and row.baby.pk == baby.pk %} is-active{% endif %}">
+        <div class="baby-row-head">
+          <p class="baby-row-name">{{ row.baby.name }}</p>
+          {% if baby and row.baby.pk == baby.pk %}
+            <p class="muted">Selected</p>
+          {% else %}
+            <form method="post" action="{% url 'baby-select' row.baby.pk %}" hx-boost="false">
+              {% csrf_token %}
+              <input type="hidden" name="next" value="{% url 'baby-list' %}">
+              <button type="submit">Switch to {{ row.baby.name }}</button>
+            </form>
+          {% endif %}
+        </div>
+        <form method="post" action="{% url 'baby-rename' row.baby.pk %}" hx-boost="false" class="baby-rename">
+          {% csrf_token %}
+          <input type="hidden" name="version" value="{{ row.baby.version }}">
+          <label>Name
+            <input name="name" value="{{ row.baby.name }}" maxlength="200" required autocomplete="off">
+          </label>
+          {% if row.rename_error %}<p class="error" role="alert">{{ row.rename_error }}</p>{% endif %}
+          <button type="submit">Rename</button>
+        </form>
+      </li>
+    {% empty %}
+      <li>No baby in this household yet.</li>
+    {% endfor %}
+  </ul>
+  <h2>Add a baby</h2>
+  <form method="post" action="{% url 'baby-create' %}" hx-boost="false">
+    {% csrf_token %}
+    <label>Name
+      <input name="name" value="{{ create_name }}" maxlength="200" required autocomplete="off">
+    </label>
+    <button type="submit">Add baby</button>
+  </form>
+</section>
+{% endblock %}

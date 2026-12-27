@@ -27,7 +27,28 @@
     <header class="app-header">
       <div class="avatar" aria-hidden="true">{% if nav_baby %}{{ nav_baby.name|slice:":1" }}{% else %}B{% endif %}</div>
       <div class="who">
-        <p class="baby-name">{% if nav_baby %}{{ nav_baby.name }}{% else %}Baby{% endif %}</p>
+        <details class="baby-switcher">
+          <summary class="baby-name" aria-label="Switch baby">
+            {% if nav_baby %}{{ nav_baby.name }}{% else %}Baby{% endif %}
+          </summary>
+          <div class="baby-switcher-panel">
+            <p class="muted">Selected baby</p>
+            {% for item in nav_babies %}
+              {% if nav_baby and item.pk == nav_baby.pk %}
+                <p class="baby-switcher-current" aria-current="true">{{ item.name }}</p>
+              {% else %}
+                <form method="post" action="{% url 'baby-select' item.pk %}" hx-boost="false">
+                  {% csrf_token %}
+                  <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                  <button type="submit" class="baby-switcher-choice">{{ item.name }}</button>
+                </form>
+              {% endif %}
+            {% empty %}
+              <p class="muted">No baby yet.</p>
+            {% endfor %}
+            <a href="{% url 'baby-list' %}">Add or rename a baby</a>
+          </div>
+        </details>
         <p class="when-date">{{ nav_membership.household.name }} · {{ nav_today }}</p>
         <p class="who-user" id="home-username">{{ request.user.username }}</p>
       </div>
@@ -42,6 +63,7 @@
           <summary class="icon-button header-icon" aria-label="More">{% include "tracker/icon_more.html" %}</summary>
           <div class="more-panel">
             <a href="{% url 'timeline' %}">History ranges</a>
+            <a href="{% url 'baby-list' %}">Babies</a>
             <a href="{% url 'session-list' %}">Account</a>
             {% if can_import %}<a href="{% url 'import-home' %}">Import</a>{% endif %}
             {% if can_admin_portal %}<a href="{% url 'portal' %}">Admin</a>{% endif %}

@@ -78,6 +78,100 @@ body.app-shell {
   white-space: nowrap;
 }
 
+.baby-switcher {
+  position: relative;
+}
+
+.baby-switcher summary {
+  list-style: none;
+  cursor: pointer;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+}
+
+.baby-switcher summary::-webkit-details-marker {
+  display: none;
+}
+
+.baby-switcher-panel {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 0.35rem);
+  z-index: 7;
+  min-width: min(18rem, calc(100vw - 2rem));
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0.6rem;
+  display: grid;
+  gap: 0.35rem;
+}
+
+.baby-switcher-panel .muted,
+.baby-switcher-current {
+  margin: 0;
+}
+
+.baby-switcher-current {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  font-weight: 700;
+}
+
+.baby-switcher-choice {
+  width: 100%;
+  min-height: 44px;
+  margin: 0;
+  text-align: left;
+  background: #2b303f;
+}
+
+.baby-switcher-panel a {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--text);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.baby-list {
+  list-style: none;
+  margin: 1rem 0;
+  padding: 0;
+}
+
+.baby-row {
+  border-top: 1px solid var(--line);
+  padding: 0.85rem 0;
+}
+
+.baby-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.baby-row-name {
+  margin: 0;
+  font-weight: 700;
+  font-size: 1.1rem;
+}
+
+.baby-row.is-active .baby-row-name {
+  color: #ffffff;
+}
+
+.baby-rename button,
+.baby-row-head button,
+.baby-row-head form {
+  margin: 0;
+}
+
 .when-date,
 .who-user {
   margin: 0;

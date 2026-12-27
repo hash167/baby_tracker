@@ -360,12 +360,18 @@ def test_activity_rows_open_edit_sheets_without_htmx_boost(client):
     """
     _household, baby, parent = _parent(client, username='synth_activity_boost')
     now = datetime.now(UTC)
+    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     for index in range(4):
-        stamp = now - timedelta(minutes=10 + index)
+        stamp = now - timedelta(seconds=index + 1)
+        sleep_start = max(
+            today_start + timedelta(seconds=1), stamp - timedelta(minutes=5)
+        )
+        if sleep_start >= stamp:
+            sleep_start = stamp - timedelta(seconds=1)
         save_sleep(
             actor=parent,
             baby=baby,
-            occurred_at=stamp - timedelta(minutes=30),
+            occurred_at=sleep_start,
             ended_at=stamp,
             notes='',
             idempotency_key=f'boost-sleep-{index}',

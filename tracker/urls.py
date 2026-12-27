@@ -57,6 +57,10 @@ urlpatterns = [
         name='import-rollback',
     ),
     path('import/<uuid:batch_id>/file/', views.import_file, name='import-file'),
+    path('babies/', views.baby_list, name='baby-list'),
+    path('babies/create/', views.baby_create, name='baby-create'),
+    path('babies/<uuid:baby_id>/rename/', views.baby_rename, name='baby-rename'),
+    path('babies/<uuid:baby_id>/select/', views.baby_select, name='baby-select'),
     path('portal/', views.portal, name='portal'),
     path(
         'portal/members/<uuid:membership_id>/',
