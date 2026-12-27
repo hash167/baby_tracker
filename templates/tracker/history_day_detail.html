@@ -1,0 +1,73 @@
+<div class="day-detail-head">
+  <h2>{{ day|date:"l, N j, Y" }}</h2>
+  <a class="week-range-link" href="{{ range_url }}">Rolling summary</a>
+</div>
+
+{% if day_detail.cards %}
+  <div class="day-summary-list">
+    {% for card in day_detail.cards %}
+      <section class="day-summary-card day-summary-{{ card.tone }}" aria-label="{{ card.title }} summary">
+        <span class="blob blob-{% if card.tone == 'bottle' %}feed{% else %}{{ card.tone }}{% endif %}" aria-hidden="true">
+          {% if card.icon == 'breast' %}{% include "tracker/icon_breast.html" %}
+          {% elif card.icon == 'bottle' %}{% include "tracker/icon_bottle.html" %}
+          {% elif card.icon == 'pump' %}{% include "tracker/icon_pump.html" %}
+          {% elif card.icon == 'diaper' %}{% include "tracker/icon_diaper.html" %}
+          {% elif card.icon == 'sleep' %}{% include "tracker/icon_moon.html" %}
+          {% endif %}
+        </span>
+        <div class="day-summary-body">
+          <div class="day-summary-title-row">
+            <h3>{{ card.title }}</h3>
+            <span class="nara-pill nara-pill-{{ card.tone }}">{{ card.count }}</span>
+          </div>
+          {% for line in card.lines %}
+            <p class="day-summary-line">{{ line }}</p>
+          {% endfor %}
+        </div>
+      </section>
+    {% endfor %}
+  </div>
+{% endif %}
+
+<h3 class="nara-timeline-heading">Timeline</h3>
+{% if day_detail.rows %}
+  <ul class="nara-timeline">
+    {% for row in day_detail.rows %}
+      <li class="nara-timeline-item">
+        {% if row.sheet.opener == 'pump' %}
+          <a class="nara-row" href="{% url 'history' %}" hx-boost="false" data-open-pump data-pump-id="{{ row.sheet.id }}">
+        {% elif row.sheet.opener == 'sleep' %}
+          <a class="nara-row" href="{% url 'history' %}" hx-boost="false" data-open-sleep data-sleep-id="{{ row.sheet.id }}">
+        {% elif row.sheet.opener == 'diaper' %}
+          <a class="nara-row" href="{% url 'history' %}" hx-boost="false" data-open-diaper data-diaper-id="{{ row.sheet.id }}">
+        {% elif row.sheet.opener == 'feed' %}
+          <a class="nara-row" href="{% url 'history' %}" hx-boost="false" data-open-feed data-feed-kind="{{ row.sheet.feed_kind }}" data-event-id="{{ row.sheet.id }}">
+        {% else %}
+          <a class="nara-row" href="{% url 'event-history' row.pk %}">
+        {% endif %}
+          <span class="nara-row-icon nara-icon-{{ row.tone }}" aria-hidden="true">
+            {% if row.icon == 'breast' %}{% include "tracker/icon_breast.html" %}
+            {% elif row.icon == 'bottle' %}{% include "tracker/icon_bottle.html" %}
+            {% elif row.icon == 'pump' %}{% include "tracker/icon_pump.html" %}
+            {% elif row.icon == 'diaper' %}{% include "tracker/icon_diaper.html" %}
+            {% elif row.icon == 'sleep' %}{% include "tracker/icon_moon.html" %}
+            {% endif %}
+          </span>
+          <span class="nara-row-main">
+            <span class="nara-row-primary">{{ row.primary }}</span>
+            {% if row.secondary %}<span class="nara-row-secondary">{{ row.secondary }}</span>{% endif %}
+            {% if row.detail %}<span class="nara-row-detail">{{ row.detail }}</span>{% endif %}
+          </span>
+          {% if row.bar_pct is not None %}
+            <span class="meter"><span class="fill fill-{{ row.tone }}" data-bar-pct="{{ row.bar_pct }}"></span></span>
+          {% endif %}
+          {% if row.metric %}<span class="nara-metric">{{ row.metric }}</span>{% endif %}
+          <span class="chevron" aria-hidden="true">›</span>
+        </a>
+        {% if row.notes %}<p class="nara-row-note">{{ row.notes }}</p>{% endif %}
+      </li>
+    {% endfor %}
+  </ul>
+{% else %}
+  <p class="empty">Nothing recorded for this day.</p>
+{% endif %}

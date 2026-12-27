@@ -1,22 +1,22 @@
 {% load care %}
-<div data-range="{{ range_key }}" data-kind="{{ kind }}">
+<div data-range="{{ range_key }}" data-kind="{{ kind }}" data-filter-qs="{{ filter_partial_qs }}">
   <nav class="kind-switch" aria-label="Entry type">
     {% for key, label in kind_choices %}
-      <a href="{% url 'history' %}?range={{ range_key }}{% if key %}&amp;kind={{ key }}{% endif %}"
-         hx-get="{% url 'timeline-partial' %}?range={{ range_key }}{% if key %}&amp;kind={{ key }}{% endif %}"
+      <a href="{% url 'history' %}?range={{ range_key }}{% if key %}&amp;kind={{ key }}{% endif %}{% if notes_only %}&amp;notes=1{% endif %}"
+         hx-get="{% url 'timeline-partial' %}?range={{ range_key }}{% if key %}&amp;kind={{ key }}{% endif %}{% if notes_only %}&amp;notes=1{% endif %}"
          hx-target="#range-panel"
          hx-swap="innerHTML"
-         hx-push-url="{% url 'history' %}?range={{ range_key }}{% if key %}&amp;kind={{ key }}{% endif %}"
-         {% if kind == key %}aria-current="page"{% endif %}>{{ label }}</a>
+         hx-push-url="{% url 'history' %}?range={{ range_key }}{% if key %}&amp;kind={{ key }}{% endif %}{% if notes_only %}&amp;notes=1{% endif %}"
+         {% if kind == key and selected_categories|length <= 1 %}aria-current="page"{% endif %}>{{ label }}</a>
     {% endfor %}
   </nav>
   <div class="range-switch" role="group" aria-label="Time range">
     {% for key, label in range_choices %}
-      <a href="{% url 'history' %}?range={{ key }}{% if kind %}&amp;kind={{ kind }}{% endif %}"
-         hx-get="{% url 'timeline-partial' %}?range={{ key }}{% if kind %}&amp;kind={{ kind }}{% endif %}"
+      <a href="{% url 'history' %}?range={{ key }}{% if filter_partial_qs %}&amp;{{ filter_partial_qs }}{% endif %}"
+         hx-get="{% url 'timeline-partial' %}?range={{ key }}{% if filter_partial_qs %}&amp;{{ filter_partial_qs }}{% endif %}"
          hx-target="#range-panel"
          hx-swap="innerHTML"
-         hx-push-url="{% url 'history' %}?range={{ key }}{% if kind %}&amp;kind={{ kind }}{% endif %}"
+         hx-push-url="{% url 'history' %}?range={{ key }}{% if filter_partial_qs %}&amp;{{ filter_partial_qs }}{% endif %}"
          {% if range_key == key %}aria-current="page"{% endif %}>{{ label }}</a>
     {% endfor %}
   </div>

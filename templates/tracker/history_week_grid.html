@@ -1,0 +1,32 @@
+<div class="week-grid-card">
+  <div class="week-grid-body">
+    <div class="week-hours" aria-hidden="true">
+      {% for hour, label, major in week_grid.hours %}
+        <span class="week-hour{% if major %} is-major{% endif %}">{{ label }}</span>
+      {% endfor %}
+    </div>
+    <div class="week-columns">
+      <div class="week-night week-night-top" aria-hidden="true"></div>
+      <div class="week-night week-night-bottom" aria-hidden="true"></div>
+      {% for col in week_grid.columns %}
+        <a class="week-col" href="{{ col.day_url }}" aria-label="View {{ col.iso }}">
+          {% for block in col.blocks %}
+            <span class="week-block week-block-{{ block.category }}"
+                  data-top-pct="{{ block.top_pct }}"
+                  data-height-pct="{{ block.height_pct }}"
+                  title="{{ block.title }}"></span>
+          {% endfor %}
+        </a>
+      {% endfor %}
+    </div>
+  </div>
+  <div class="week-grid-foot">
+    <span class="week-legend">
+      <span class="legend-dot legend-feed"></span>Feed
+      <span class="legend-dot legend-pump"></span>Pump
+      <span class="legend-dot legend-diaper"></span>Diaper
+      <span class="legend-dot legend-sleep"></span>Sleep
+    </span>
+    <a class="week-range-link" href="{{ range_url }}">Rolling summary</a>
+  </div>
+</div>

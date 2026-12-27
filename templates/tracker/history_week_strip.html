@@ -1,0 +1,101 @@
+<div class="history-nara-head">
+  <div class="history-nara-title">
+    {% if baby %}<p class="history-baby-name">{{ baby.name }}</p>{% endif %}
+    <p class="history-today-date">{{ history_today_label }}</p>
+  </div>
+  <div class="history-nara-controls">
+    <a class="history-mode-btn{% if history_mode == 'week' %} is-active{% endif %}"
+       href="{{ week_strip.week_url }}"
+       {% if history_mode == 'week' %}aria-current="page"{% endif %}>Week</a>
+    <button type="button"
+            class="filter-trigger{% if filters_count %} has-filters{% endif %}"
+            data-open-history-filters>
+      <span>Filters</span>
+      {% if filters_count %}
+        <span class="filter-badge" aria-label="{{ filters_count }} active">{{ filters_count }}</span>
+      {% endif %}
+    </button>
+  </div>
+</div>
+
+<nav class="week-strip" aria-label="Seven-day calendar">
+  <a class="week-arrow" href="{{ week_strip.prev_url }}" aria-label="Previous week">‹</a>
+  <div class="week-days">
+    {% for item in week_strip.days %}
+      <a class="week-day{% if item.selected %} is-selected{% endif %}{% if item.is_today %} is-today{% endif %}"
+         href="{{ item.url }}"
+         {% if item.selected %}aria-current="date"{% endif %}>
+        <span class="week-day-month">{{ item.month }}</span>
+        <span class="week-day-name">{{ item.weekday }}</span>
+        <span class="week-day-num">{{ item.day_num }}</span>
+      </a>
+    {% endfor %}
+  </div>
+  {% if week_strip.has_next %}
+    <a class="week-arrow" href="{{ week_strip.next_url }}" aria-label="Next week">›</a>
+  {% else %}
+    <span class="week-arrow is-disabled" aria-hidden="true">›</span>
+  {% endif %}
+</nav>
+
+<dialog id="history-filters-dialog" class="sheet-dialog filter-dialog" aria-labelledby="history-filters-title">
+  <form method="get" action="{% url 'history' %}" class="filter-form">
+    <div class="sheet-bar filter-bar">
+      <button type="button" class="sheet-x" data-close-history-filters aria-label="Close filters">×</button>
+      <h2 id="history-filters-title">Filters</h2>
+      <button type="submit" class="filter-apply">Apply</button>
+    </div>
+
+    {% if selected_day_iso %}
+      <input type="hidden" name="day" value="{{ selected_day_iso }}">
+      <input type="hidden" name="week" value="{{ week_end_iso }}">
+    {% elif history_mode == 'week' %}
+      <input type="hidden" name="view" value="week">
+      <input type="hidden" name="week" value="{{ week_end_iso }}">
+    {% elif range_mode %}
+      <input type="hidden" name="range" value="{{ range_key }}">
+    {% endif %}
+
+    <ul class="filter-list">
+      <li>
+        <label class="filter-row">
+          <span class="filter-icon filter-icon-notes" aria-hidden="true">
+            <svg class="glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="4" y="4" width="16" height="16" rx="3" />
+              <line x1="8" y1="9" x2="16" y2="9" />
+              <line x1="8" y1="13" x2="14" y2="13" />
+            </svg>
+          </span>
+          <span class="filter-label">Notes</span>
+          <input type="checkbox" name="notes" value="1"{% if notes_only %} checked{% endif %}>
+          <span class="filter-check" aria-hidden="true"></span>
+        </label>
+      </li>
+    </ul>
+
+    <hr class="filter-divider">
+
+    <ul class="filter-list">
+      {% for cat_key, cat_label in filter_categories %}
+        <li>
+          <label class="filter-row">
+            <span class="filter-icon filter-icon-{{ cat_key }}" aria-hidden="true">
+              {% if cat_key == 'feed' %}{% include "tracker/icon_bottle.html" %}
+              {% elif cat_key == 'pump' %}{% include "tracker/icon_pump.html" %}
+              {% elif cat_key == 'diaper' %}{% include "tracker/icon_diaper.html" %}
+              {% elif cat_key == 'sleep' %}{% include "tracker/icon_moon.html" %}
+              {% endif %}
+            </span>
+            <span class="filter-label">{{ cat_label }}</span>
+            <input type="checkbox" name="kinds" value="{{ cat_key }}"{% if cat_key in selected_categories %} checked{% endif %}>
+            <span class="filter-check" aria-hidden="true"></span>
+          </label>
+        </li>
+      {% endfor %}
+    </ul>
+
+    {% if filters_count %}
+      <p class="filter-clear-row"><a href="{{ clear_filters_url }}">Clear filters</a></p>
+    {% endif %}
+  </form>
+</dialog>

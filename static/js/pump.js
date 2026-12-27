@@ -41,6 +41,7 @@
     return {
       hours: Math.floor(whole / 3600),
       minutes: Math.floor((whole % 3600) / 60),
+      seconds: whole % 60,
     };
   }
 
@@ -77,10 +78,14 @@
     var parts = clock(shown);
     var hours = node.querySelector('#pump-hours');
     var minutes = node.querySelector('#pump-minutes');
+    var secondsEl = node.querySelector('#pump-seconds');
     var label = node.querySelector('#pump-total-time');
     if (hours) hours.textContent = String(parts.hours);
     if (minutes) minutes.textContent = String(parts.minutes);
-    if (label) label.textContent = parts.hours + ' H ' + parts.minutes + ' M';
+    if (secondsEl) secondsEl.textContent = String(parts.seconds);
+    if (label) {
+      label.textContent = parts.hours + ' H ' + parts.minutes + ' M ' + parts.seconds + ' S';
+    }
     sumAmounts(node);
   }
 
@@ -117,7 +122,7 @@
   function bindTick() {
     stopTick();
     tick();
-    tickTimer = window.setInterval(tick, 1000);
+    tickTimer = window.setInterval(tick, 250);
   }
 
   function fillKey(form) {

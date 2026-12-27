@@ -7,14 +7,20 @@
 <section id="history-tab" class="tab-panel card" data-tab="history"
          data-marker="{{ marker }}"
          data-marker-url="{% url 'timeline-marker' %}"
-         {% if range_mode %}
-         data-kind="{{ kind }}"
+         {% if range_mode %}data-kind="{{ kind }}"{% endif %}
+         {% if partial_url %}
+         data-partial-url="{{ partial_url }}"
+         {% elif range_mode %}
          data-partial-url="{% url 'timeline-partial' %}?range={{ range_key }}{% if kind %}&amp;kind={{ kind }}{% endif %}"
          {% else %}
          data-partial-url="{% url 'timeline-partial' %}?day={{ day|date:'Y-m-d' }}"
          {% endif %}>
   <h1>History</h1>
-  {% if baby %}<p class="muted">{{ baby.name }}</p>{% endif %}
+  {% if nav_membership and week_strip %}
+    {% include "tracker/history_week_strip.html" %}
+  {% elif baby %}
+    <p class="muted">{{ baby.name }}</p>
+  {% endif %}
   {% if nav_membership %}
   <p class="history-actions">
     <button type="button" data-open-feed>Feed</button>
@@ -25,7 +31,15 @@
   </p>
   {% endif %}
 
-  {% if range_mode %}
+  {% if history_mode == 'week' %}
+    <div id="nara-week-grid">
+      {% include "tracker/history_week_grid.html" %}
+    </div>
+  {% elif history_mode == 'day' %}
+    <div id="nara-day-detail">
+      {% include "tracker/history_day_detail.html" %}
+    </div>
+  {% elif range_mode %}
     <div id="range-panel">
       {% include "tracker/range_panel.html" %}
     </div>
