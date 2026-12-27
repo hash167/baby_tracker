@@ -545,6 +545,12 @@ class BabyProfile(AuditableModel):
 
     def clean(self):
         super().clean()
+        name = (self.name or '').strip()
+        if not name:
+            raise ValidationError({'name': 'Enter a baby name.'})
+        if len(name) > 200:
+            raise ValidationError({'name': 'Use at most 200 characters.'})
+        self.name = name
         if self.household_id is None:
             return
         if self._state.adding:

@@ -15,6 +15,7 @@ from django.utils import timezone as dj_timezone
 
 from tracker.models import (
     AuditableModel,
+    BabyProfile,
     Event,
     Household,
     open_invite_email_conflict,
@@ -43,6 +44,15 @@ class Membership(AuditableModel):
     )
     role = models.CharField(max_length=16, choices=Role.choices)
     is_active = models.BooleanField(default=True)
+    # Per-user selected baby. Null means "use the household's first baby".
+    # Soft-deleted babies stay referenced; readers fall back to the first live baby.
+    active_baby = models.ForeignKey(
+        BabyProfile,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='active_memberships',
+    )
 
     class Meta:
         constraints = [
@@ -51,6 +61,23 @@ class Membership(AuditableModel):
                 name='one_membership_per_household_user',
             ),
         ]
+
+    def clean(self):
+        super().clean()
+        if not self.active_baby_id:
+            return
+        baby = (
+            BabyProfile.all_objects.filter(pk=self.active_baby_id)
+            .values('household_id')
+            .first()
+        )
+        if baby is None:
+            raise ValidationError({'active_baby': 'Baby does not exist.'})
+        household_id = self.household_id
+        if household_id is not None and str(baby['household_id']) != str(household_id):
+            raise ValidationError(
+                {'active_baby': 'Baby belongs to a different household.'}
+            )
 
     def __str__(self):
         return f'Membership {self.pk}'

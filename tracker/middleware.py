@@ -15,6 +15,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from tracker.access import drop_tracked_session
+from tracker.babies import active_baby_for
 from tracker.days import zone_or_utc
 from tracker.extra_models import AccountControl
 from tracker.policy import membership_for
@@ -27,6 +28,7 @@ class HouseholdMiddleware:
     def __call__(self, request):
         request.membership = None
         request.household = None
+        request.baby = None
         # Django admin keeps its own staff login. Household sessions are
         # bound by the product login, which admin does not call.
         if request.path.startswith('/admin/'):
@@ -53,6 +55,7 @@ class HouseholdMiddleware:
                     return _reject(request)
                 request.membership = membership
                 request.household = membership.household
+                request.baby = active_baby_for(membership)
                 user.role = membership.role
                 household_login = True
                 timezone.activate(zone_or_utc(membership.household.timezone))

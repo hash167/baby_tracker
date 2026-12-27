@@ -59,6 +59,14 @@ from tracker.access import (
     user_for_login,
 )
 from tracker.activity import SUMMARY_LABELS, activity_board, sheet, summary_range
+from tracker.babies import (
+    active_baby_for,
+    baby_in_household,
+    create_baby,
+    household_babies,
+    rename_baby,
+    select_active_baby,
+)
 from tracker.bottles import last_bottle_ml
 from tracker.clock import ensure_aware, reject_if_too_far_future
 from tracker.days import validate_iana_timezone, zone_or_utc
@@ -850,8 +858,186 @@ def portal_invite_reissue(request, invitation_id):
     return redirect('portal')
 
 
+def _baby_manage_or_deny(request):
+    denied = _require(request, next_url=reverse('baby-list'))
+    if denied:
+        return denied
+    if not can_view(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    return None
+
+
+def _baby_list_context(request, *, error='', create_name='', rename_errors=None):
+    rename_errors = rename_errors or {}
+    babies = []
+    for item in household_babies(request.household):
+        babies.append(
+            {
+                'baby': item,
+                'rename_error': rename_errors.get(str(item.pk), ''),
+            }
+        )
+    active = _baby(request)
+    return {
+        'babies': babies,
+        'baby': active,
+        'error': error,
+        'create_name': create_name,
+        'active_tab': 'account',
+    }
+
+
+@require_safe
+def baby_list(request):
+    denied = _baby_manage_or_deny(request)
+    if denied:
+        return denied
+    return render(request, 'tracker/babies.html', _baby_list_context(request))
+
+
+@require_POST
+def baby_create(request):
+    denied = _baby_manage_or_deny(request)
+    if denied:
+        return denied
+    if not can_create(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    name = request.POST.get('name') or ''
+    try:
+        baby = create_baby(
+            actor=request.user,
+            household=request.household,
+            name=name,
+        )
+        select_active_baby(
+            actor=request.user,
+            membership=request.membership,
+            baby=baby,
+        )
+    except ValidationError as exc:
+        return render(
+            request,
+            'tracker/babies.html',
+            _baby_list_context(
+                request,
+                error=_validation_message(exc),
+                create_name=name,
+            ),
+            status=400,
+        )
+    _refresh_baby(request)
+    messages.success(request, f'Added {baby.name}.')
+    return redirect('baby-list')
+
+
+@require_POST
+def baby_rename(request, baby_id):
+    denied = _baby_manage_or_deny(request)
+    if denied:
+        return denied
+    if not can_create(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    baby = baby_in_household(request.household, baby_id)
+    if baby is None:
+        raise Http404()
+    name = request.POST.get('name') or ''
+    version_raw = (request.POST.get('version') or '').strip()
+    try:
+        expected = int(version_raw) if version_raw else baby.version
+    except ValueError:
+        return render(
+            request,
+            'tracker/babies.html',
+            _baby_list_context(
+                request,
+                rename_errors={
+                    str(baby.pk): 'This baby changed. Reload and try again.'
+                },
+            ),
+            status=400,
+        )
+    try:
+        rename_baby(
+            actor=request.user,
+            baby=baby,
+            name=name,
+            expected_version=expected,
+        )
+    except VersionConflict:
+        return render(
+            request,
+            'tracker/babies.html',
+            _baby_list_context(
+                request,
+                rename_errors={
+                    str(baby.pk): 'This baby changed. Reload and try again.'
+                },
+            ),
+            status=409,
+        )
+    except ValidationError as exc:
+        return render(
+            request,
+            'tracker/babies.html',
+            _baby_list_context(
+                request,
+                rename_errors={str(baby.pk): _validation_message(exc)},
+            ),
+            status=400,
+        )
+    _refresh_baby(request)
+    messages.success(request, f'Renamed to {baby.name}.')
+    return redirect('baby-list')
+
+
+@require_POST
+def baby_select(request, baby_id):
+    denied = _require(request, next_url=reverse('home'))
+    if denied:
+        return denied
+    if not can_view(request.membership):
+        return HttpResponseForbidden('You cannot do that.')
+    baby = baby_in_household(request.household, baby_id)
+    if baby is None:
+        raise Http404()
+    try:
+        select_active_baby(
+            actor=request.user,
+            membership=request.membership,
+            baby=baby,
+        )
+    except ValidationError as exc:
+        raise Http404() from exc
+    _refresh_baby(request)
+    return redirect(_safe_next(request, request.POST.get('next')))
+
+
 def _baby(request):
-    return request.household.babies.order_by('created_at').first()
+    baby = getattr(request, 'baby', None)
+    if baby is not None:
+        return baby
+    membership = getattr(request, 'membership', None)
+    baby = active_baby_for(membership)
+    request.baby = baby
+    return baby
+
+
+def _refresh_baby(request):
+    membership = getattr(request, 'membership', None)
+    if membership is not None:
+        membership.refresh_from_db()
+        request.membership = membership
+    request.baby = active_baby_for(membership)
+    return request.baby
+
+
+def _validation_message(exc: ValidationError) -> str:
+    if getattr(exc, 'message_dict', None):
+        parts = []
+        for field_messages in exc.message_dict.values():
+            parts.extend(field_messages)
+        return ' '.join(parts)
+    return ' '.join(exc.messages)
 
 
 def _parse_when(request):
@@ -1216,9 +1402,12 @@ _LOOKUP_ERRORS = (ValidationError, ValueError)
 def _diaper_error_event(request, event_id):
     if not event_id:
         return None
+    baby = _baby(request)
+    if baby is None:
+        return None
     try:
         return Event.objects.filter(
-            pk=event_id, household=request.household, kind=Event.Kind.DIAPER
+            pk=event_id, baby=baby, kind=Event.Kind.DIAPER
         ).first()
     except _LOOKUP_ERRORS:
         return None
@@ -1516,7 +1705,12 @@ def event_history(request, event_id):
         return denied
     if not can_view(request.membership):
         return HttpResponseForbidden('You cannot do that.')
-    event = Event.objects.filter(pk=event_id, household=request.household).first()
+    baby = _baby(request)
+    event = None
+    if baby is not None:
+        event = Event.objects.filter(
+            pk=event_id, household=request.household, baby=baby
+        ).first()
     if event is None:
         raise Http404()
     return render(
@@ -1552,8 +1746,13 @@ def _soft_delete_event(event, *, actor, expected_version):
 
 def _event_for(request, event_id, *, allow_deleted=False):
     manager = Event.all_objects if allow_deleted else Event.objects
+    baby = _baby(request)
+    if baby is None:
+        raise Http404()
     try:
-        event = manager.filter(pk=event_id, household=request.household).first()
+        event = manager.filter(
+            pk=event_id, household=request.household, baby=baby
+        ).first()
     except _LOOKUP_ERRORS:
         raise Http404() from None
     if event is None:
@@ -2688,7 +2887,7 @@ def export_csv(request):
     if denied:
         return denied
     household = request.household
-    body = csv_for_household(household)
+    body = csv_for_household(household, baby=_baby(request))
     record_functional_attributes(
         event_type='export',
         outcome='success',
@@ -2707,7 +2906,7 @@ def export_json(request):
     if denied:
         return denied
     household = request.household
-    body = json_for_household(household)
+    body = json_for_household(household, baby=_baby(request))
     record_functional_attributes(
         event_type='export',
         outcome='success',
@@ -2747,9 +2946,13 @@ def _import_or_deny(request):
 
 
 def _import_batch(request, batch_id):
+    baby = _baby(request)
+    if baby is None:
+        return None
     return ImportBatch.objects.filter(
         pk=batch_id,
         household=request.household,
+        baby=baby,
     ).first()
 
 
@@ -2767,6 +2970,10 @@ def _preview_page(request) -> int:
 
 def _import_home_context(request, baby, *, error=''):
     qs = ImportBatch.objects.filter(household=request.household).order_by('-created_at')
+    if baby is not None:
+        qs = qs.filter(baby=baby)
+    else:
+        qs = qs.none()
     status_filter = (request.GET.get('status') or '').strip()
     if status_filter == ImportBatch.Status.COMMITTED:
         qs = qs.filter(status=ImportBatch.Status.COMMITTED)

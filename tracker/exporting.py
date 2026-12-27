@@ -188,10 +188,18 @@ def _household_events(household, babies, *, prefetch_segments=False):
     return list(queryset)
 
 
-def csv_for_household(household) -> str:
-    """One Nara-style CSV for every active baby and event in the household."""
+def _export_babies(household, baby=None):
+    if baby is None:
+        return _household_babies(household)
+    if baby.household_id != household.pk or baby.deleted_at is not None:
+        return []
+    return [baby]
+
+
+def csv_for_household(household, *, baby=None) -> str:
+    """Nara-style CSV. Pass `baby` to export only that baby's timeline."""
     zone = ZoneInfo(household.timezone)
-    babies = _household_babies(household)
+    babies = _export_babies(household, baby)
     events = _household_events(household, babies, prefetch_segments=True)
     buffer = io.StringIO(newline='')
     writer = csv.DictWriter(buffer, fieldnames=COLUMNS, extrasaction='ignore')
@@ -204,9 +212,12 @@ def csv_for_household(household) -> str:
     return buffer.getvalue()
 
 
-def json_for_household(household) -> str:
-    """Structured export. No passwords, session keys, or secrets."""
-    babies = _household_babies(household)
+def json_for_household(household, *, baby=None) -> str:
+    """Structured export. No passwords, session keys, or secrets.
+
+    Pass `baby` to export only that baby's timeline.
+    """
+    babies = _export_babies(household, baby)
     events = _household_events(household, babies)
     payload = {
         'exported_at': timezone.now().isoformat(),
