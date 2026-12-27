@@ -1,8 +1,8 @@
 # Observability
 
-Tracing export is off unless `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is set. An unset endpoint does not crash the process. The base ConfigMap leaves it unset. The app does not read a Honeycomb API key.
+Tracing export is off unless `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is set. An unset endpoint does not crash the process. Local and test runs leave it unset. The app does not read a Honeycomb API key.
 
-Apply `deploy/k8s/otel-collector.yaml` only when Secret `baby-tracker-otel` (`HONEYCOMB_API_KEY`) exists, and then set `OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318` on the app. The collector keeps the attribute allowlist in `deploy/otel/collector.yaml`, batches spans, and retries exports. If the collector is down, the app's exporter drops the span and the HTTP request still completes.
+The base kustomization includes `deploy/k8s/otel-collector.yaml` and sets `OTEL_SERVICE_NAME=baby-tracker` and `OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318`. Create Secret `baby-tracker-otel` with key `HONEYCOMB_API_KEY` before `kubectl apply -k deploy/k8s`. The collector sends traces to `https://api.honeycomb.io`. It keeps the attribute allowlist in `deploy/otel/collector.yaml`, batches spans, and retries exports. If the collector is down, the app's exporter drops the span and the HTTP request still completes.
 
 `deploy/observability/alerts.yaml` lists the sustained triggers: 5xx ratio, database errors, save failures, import failures, and a missing backup. A single sample over the line does not fire. Alert text should stay limited to route templates, error classes, and counts.
 

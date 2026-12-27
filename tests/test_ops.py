@@ -331,12 +331,27 @@ def test_manifests_have_no_secret_values():
     config = (ROOT / 'deploy' / 'k8s' / 'configmap.yaml').read_text()
     assert 'baby-tracker.baby-tracker.svc.cluster.local' in config
     assert '100.67.' not in config
-    assert 'OTEL_EXPORTER_OTLP_ENDPOINT' not in config
+    assert 'OTEL_SERVICE_NAME: baby-tracker' in config
+    assert 'OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318' in config
     assert 'POSTGRES_DB:' not in config
     assert 'TRUSTED_PROXY_IPS:' in config
     kustomization = (ROOT / 'deploy' / 'k8s' / 'kustomization.yaml').read_text()
     assert '- bootstrap-job.yaml' not in kustomization
     assert '- migrate-job.yaml' not in kustomization
+    assert '- otel-collector.yaml' in kustomization
+    collector = (ROOT / 'deploy' / 'k8s' / 'otel-collector.yaml').read_text()
+    assert 'otlphttp/honeycomb' in collector
+    assert 'https://api.honeycomb.io' in collector
+    assert 'name: baby-tracker-otel' in collector
+    assert 'key: HONEYCOMB_API_KEY' in collector
+    policy = (ROOT / 'deploy' / 'k8s' / 'networkpolicy.yaml').read_text()
+    assert 'name: app-egress' in policy
+    assert 'name: collector-egress' in policy
+    assert 'port: 4318' in policy
+    assert 'port: 443' in policy
+    assert 'port: 53' in policy
+    allowed = allowlist_from_config(collector)
+    assert tuple(allowed) == SAFE_KEYS
     overlay_dir = ROOT / 'deploy' / 'overlays' / 'nodeport'
     overlay = (overlay_dir / 'kustomization.yaml').read_text()
     assert '../../k8s' in overlay

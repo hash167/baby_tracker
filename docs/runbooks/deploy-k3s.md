@@ -34,6 +34,7 @@ Create the Secrets first. The manifests only name them.
 - `baby-tracker-db`: `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`
 - `baby-tracker-backup`: `BACKUP_ENCRYPTION_KEY`
 - `baby-tracker-bootstrap`: `BOOTSTRAP_ADMIN_PASSWORD` only
+- `baby-tracker-otel`: `HONEYCOMB_API_KEY`
 
 `kubectl apply -k deploy/k8s` does not create the bootstrap Job. A redeploy does not need the username, email, household, or baby keys in that Secret.
 
@@ -67,7 +68,7 @@ The backup CronJob runs at 03:30 America/Los_Angeles.
 
 ## Tracing
 
-Leave `OTEL_EXPORTER_OTLP_ENDPOINT` unset when there is no collector. The app starts and serves traffic with export disabled. Do not apply `deploy/k8s/otel-collector.yaml` unless Secret `baby-tracker-otel` exists (`HONEYCOMB_API_KEY`). The app does not read that key. If the endpoint is set and the collector is down, export fails and the request still completes.
+`kubectl apply -k deploy/k8s` starts the OpenTelemetry Collector and points the app at `http://otel-collector:4318`. Create Secret `baby-tracker-otel` (`HONEYCOMB_API_KEY`) first. The app does not read that key. Local and test runs leave `OTEL_EXPORTER_OTLP_ENDPOINT` unset, and the app starts with export disabled. If the collector is down, export fails and the request still completes.
 
 ## Migrations
 

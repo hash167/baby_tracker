@@ -143,7 +143,7 @@ Django requests, psycopg queries, and outbound HTTP made with `urllib` or `urlli
 - `OTEL_EXPORTER_OTLP_ENDPOINT` (base URL; `/v1/traces` is appended)
 - or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (full traces URL)
 
-The app does not read `OTEL_EXPORTER_OTLP_HEADERS` and does not send a vendor API key. The in-cluster collector and the Honeycomb key are described in [docs/runbooks/observability.md](docs/runbooks/observability.md).
+The app does not read `OTEL_EXPORTER_OTLP_HEADERS` and does not send a vendor API key. The cluster ConfigMap sets `OTEL_SERVICE_NAME=baby-tracker` and `OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318`. The collector and Secret `baby-tracker-otel` (`HONEYCOMB_API_KEY`) are described in [docs/runbooks/observability.md](docs/runbooks/observability.md).
 
 Django span names are URLconf templates (`POST /events/{event_id}/`, `GET /healthz`). A request that does not match one of those patterns is named with the HTTP method only. Outbound HTTP has no route table in this app, so those spans are named with the method only and do not include the URL path. Database spans are named with the SQL operation (`SELECT`) and keep start and end timestamps. Query text and parameters are not exported.
 
@@ -153,7 +153,7 @@ Exported attributes are an allowlist: HTTP method, status, a URLconf route templ
 
 ## Hosting and operations
 
-Kubernetes manifests are in [`deploy/k8s/`](deploy/k8s/). They create the `baby-tracker` namespace, a private PostgreSQL 16 StatefulSet, the app Deployment and NodePort Service, a migration Job, and a backup CronJob. The bootstrap Job is a separate one-off (`deploy/k8s/bootstrap-job.yaml`), not part of that kustomization. Node addresses are a separate overlay at [`deploy/overlays/nodeport/`](deploy/overlays/nodeport/). The collector manifest is optional. Secrets are referenced by name (`baby-tracker-app`, `baby-tracker-db`, `baby-tracker-backup`, `baby-tracker-bootstrap` for the bootstrap password only, and `baby-tracker-otel` only if you run the collector). The manifests do not contain secret values. Probes use `/readyz` for readiness and `/healthz` for liveness.
+Kubernetes manifests are in [`deploy/k8s/`](deploy/k8s/). They create the `baby-tracker` namespace, a private PostgreSQL 16 StatefulSet, the app Deployment and NodePort Service, a migration Job, and a backup CronJob. The bootstrap Job is a separate one-off (`deploy/k8s/bootstrap-job.yaml`), not part of that kustomization. Node addresses are a separate overlay at [`deploy/overlays/nodeport/`](deploy/overlays/nodeport/). The collector is part of the base kustomization. Secrets are referenced by name (`baby-tracker-app`, `baby-tracker-db`, `baby-tracker-backup`, `baby-tracker-bootstrap` for the bootstrap password only, and `baby-tracker-otel` for `HONEYCOMB_API_KEY`). The manifests do not contain secret values. Probes use `/readyz` for readiness and `/healthz` for liveness.
 
 Public HTTPS is planned through an existing Cloudflare Tunnel at `https://baby.thewalawalas.com`, pointing at `http://baby-tracker.baby-tracker.svc.cluster.local:8000`. See [docs/runbooks/deploy-k3s.md](docs/runbooks/deploy-k3s.md), [docs/runbooks/cloudflare-tunnel.md](docs/runbooks/cloudflare-tunnel.md), [docs/runbooks/restore.md](docs/runbooks/restore.md), and [docs/runbooks/rollback.md](docs/runbooks/rollback.md). GitHub Actions publishes `ghcr.io/hash167/baby_tracker:<commit sha>` on a push to `main` and does not receive a kubeconfig. See [docs/decisions/0002-image-delivery.md](docs/decisions/0002-image-delivery.md).
 

@@ -72,6 +72,63 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: baby-tracker
+              app.kubernetes.io/component: app
       ports:
         - protocol: TCP
           port: 4318
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: app-egress
+  namespace: baby-tracker
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: baby-tracker
+      app.kubernetes.io/component: app
+  policyTypes:
+    - Egress
+  egress:
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: baby-tracker-postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: baby-tracker
+              app.kubernetes.io/component: otel-collector
+      ports:
+        - protocol: TCP
+          port: 4318
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: collector-egress
+  namespace: baby-tracker
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: baby-tracker
+      app.kubernetes.io/component: otel-collector
+  policyTypes:
+    - Egress
+  egress:
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - ports:
+        - protocol: TCP
+          port: 443
